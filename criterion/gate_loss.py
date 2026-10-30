@@ -1,41 +1,40 @@
-"""交易门头损失（Gate Head）。
+"""GateLoss: BCE loss for trading gate head with pos_weight.
 
-仅在 ``GATE_HEAD=True`` 时启用（默认关）。二元分类损失，判断"是否应该交易"。
+Used by training/trainer.py when CNNTransformer gate_head=True:
+  total_loss = emd_loss(logits, y_cls) + gate_lambda * gate_loss(gate, gate_label)
 
-已知实验结论（handoff Decision 4）：Gate head 在排序任务上训练效果差
-（IC -0.0401），不建议默认启用。保留代码供未来实验。
-
-注意：
-    - 输入 gate_pred: (batch, 1) logits
-    - 输入 gate_labels: (batch,) 0/1 标签
+pos_weight < 1 biases the model toward predicting 0 (skip trading).
 """
 
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
+from torch import nn
 
 
 class GateLoss(nn.Module):
-    """交易门头二元分类损失。"""
+    """Binary cross-entropy for trading gate sigmoid output.
+
+    Args:
+        pos_weight: weight for positive class (target=1). < 1 biases toward 0 (skip).
+    """
 
     def __init__(self, pos_weight: float = 0.5):
         super().__init__()
-        self.pos_weight = torch.tensor([pos_weight])
+        self.pos_weight = pos_weight
 
-    def forward(self, gate_pred: torch.Tensor, gate_labels: torch.Tensor) -> torch.Tensor:
-        """计算 BCE loss。
+    def forward(self, gate_pred: torch.Tensor, gate_target: torch.Tensor) -> torch.Tensor:
+        """Compute weighted BCE.
+
+        pos_weight applies to the positive class (target=1). When pos_weight < 1,
+        false negatives are penalized less, biasing the model toward predicting 0.
 
         Args:
-            gate_pred: (batch, 1) logits
-            gate_labels: (batch,) 0/1 标签
+            gate_pred: sigmoid output [batch], values in [0, 1]
+            gate_target: binary labels [batch], values in {0, 1}
 
         Returns:
-            标量 loss
+            scalar loss
         """
-        device = gate_pred.device
-        pos_weight = self.pos_weight.to(device)
-        return F.binary_cross_entropy_with_logits(
-            gate_pred.squeeze(-1),
-            gate_labels.float(),
-            pos_weight=pos_weight,
-        )
+        weight = torch.ones_like(gate_target)
+        weight[gate_target > 0.5] = self.pos_weight
+        return F.binary_cross_entropy(gate_pred, gate_target, weight=weight)
