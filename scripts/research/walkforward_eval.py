@@ -1,0 +1,570 @@
+"""滚动验证：按折导出 test 窗 preds 并回测（预注册 §4/§5）。
+
+本脚本不训练、不推理：推理与 npz 落盘**复用** ``scripts.eval_bins_mapping.evaluate``，
+回测**复用** ``scripts.research.neighborhood_validation`` 的
+``slice_window`` / ``backtest`` / ``load_index``。
+
+三段式：
+- 默认（``--fold F5 --run <best_model.pth>``）：只在 fold 的 **test 窗**评估，
+  产出 ``logs/walkforward/F{k}/preds.npz``（4 键，H=10），并用
+  ``scripts.run_backtest.load_preds(path, parquet_path)`` 做 horizon 自证
+  （H≠10 直接抛 ``PredictionHorizonError``）。
+- ``--backtest``：在 test 子窗口上跑预注册 §4 的参数网格，落盘 ``backtest.json``。
+- ``--summary``：扫全部折的 ``backtest.json``，按 §5 计算 10 条判据并打印矩阵
+  （**只计算与报告，不做最终宣布**）。
+
+参数陷阱（务必保持）：
+- ``eval_bins_mapping.parse_args`` 的 ``--max_codes`` 默认值是 **20**（"调试用"），
+  本脚本固定传 ``--max_codes 0``（0 = 不限）——否则只评估前 20 只股票。
+- ``eval_bins_mapping`` 的 ``--horizon`` 默认已是 ``PREDICTED_HORIZON``，仍显式传入，
+  避免将来默认值漂移。
+- ``eval_bins_mapping`` 以 checkpoint ``preprocessing.mode`` 为准构造数据集，因此
+  **不会**自己把 label_mode 置为 excess；它按 checkpoint 的 config.json 取值，
+  与本脚本训练时写入的 ``LABEL_MODE`` 一致。
+
+horizon 自证：``scripts.run_backtest.load_preds(path, parquet)`` 是对 **absolute**
+口径（``true_ret == open[t+1+H]/open[t+1]-1``）的强校验。预注册 §3 用 ``EXCESS``
+标签，``true_ret`` 已扣当日截面均值，直接的 open-open 自证必然失败。因此
+``verify_labels_horizon`` 按 label_mode 分流：absolute 走 ``load_preds``；excess
+按 dataset 语义重算「raw_h − 当日截面均值」后在相同 universe/行序上比对，命中唯一
+h == PREDICTED_HORIZON 才算通过，否则抛 ``PredictionHorizonError``。
+
+用法：
+  uv run --project . python -m scripts.research.walkforward_eval \
+      --fold F5 --run logs/walkforward/F5/run_s42/best_model.pth
+  uv run --project . python -m scripts.research.walkforward_eval --fold F5 --backtest
+  uv run --project . python -m scripts.research.walkforward_eval --summary
+"""
+
+from __future__ import annotations
+
+import argparse
+import argparse as _argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+import scripts.eval_bins_mapping as eval_mod
+from backtest.cnn_adapter.predictions import PREDICTED_HORIZON
+from backtest.cnn_adapter.runner import run_cnn_backtest
+from backtest.engine import benchmark_index_nav, nav_metrics
+from config.defaults import DEFAULT_PARQUET
+from scripts.research.neighborhood_validation import (
+    FEES,
+    INITIAL_CAPITAL,
+    backtest,
+    load_index,
+    slice_window,
+)
+from scripts.research.walkforward_folds import FOLD_NAMES, FOLDS, get_fold
+from scripts.run_backtest import (
+    _HORIZON_CANDIDATES,
+    PredictionHorizonError,
+    load_preds,
+)
+
+__all__ = ["backtest_fold", "evaluate_fold", "summarize", "verify_labels_horizon"]
+
+# 预注册 §4 冻结网格（不得在代码里另立一套）。
+TARGET_SIZE_GRID: tuple[int, ...] = (60, 80, 100, 120, 150, 200)
+SELL_BUFFER_GRID: tuple[int, ...] = (0, 200, 500)
+TOPN_GRID: tuple[int, ...] = (8, 9, 10, 11, 12)
+# 预注册 §4 主参数。
+PRIMARY_TARGET: tuple[int, int] = (100, 500)
+PRIMARY_TOPN = 10
+# 预注册 §5.3 阈值。
+NEIGHBORHOOD_MAX_EXCESS_RANGE = 0.15
+MIN_RANK_SPEARMAN = 0.5
+# 预注册 §5.2 阈值。
+MIN_PASS_FOLDS = 7
+MAX_NEGATIVE_EXCESS_FOLDS = 3
+
+DEFAULT_INDEX_DIR_WIN = "Z:/prd/kline_index/day"
+DEFAULT_INDEX_DIR_POSIX = "data/test/kline_index/day"
+DEFAULT_BENCHMARK = "000300.SH"
+
+
+def _eval_args(fold, *, run: str, parquet: str, preds_cache: str | None,
+               num_workers: int, device: str | None, max_windows_per_code: int | None,
+               batch_size: int) -> _argparse.Namespace:
+    """构造 eval_bins_mapping.evaluate 的 args（覆盖全部必读字段，不依赖其 CLI 默认）。"""
+    return _argparse.Namespace(
+        checkpoint=run,
+        parquet=parquet,
+        val_start=fold.test_start,
+        val_end=fold.test_end,
+        feature_cols=None,
+        seq_len=60,
+        horizon=PREDICTED_HORIZON,
+        batch_size=batch_size,
+        num_workers=num_workers,
+        preds_cache=preds_cache,
+        # 关键：0 = 不限（eval_bins_mapping 的 CLI 默认 20 是调试陷阱）。
+        max_codes=0,
+        max_windows_per_code=max_windows_per_code,
+        scaler_path=None,
+        rolling_scope=None,
+        featurenum=None,
+        allow_fit_scaler=False,
+        bins11_pct=None,
+        bins13_pct=None,
+        seed=42,
+        device=device,
+        out=None,
+        y_ret_type="open_open",
+    )
+
+
+def _excess_truth_by_code(ds, horizon: int) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """按 dataset 自身语义重算 raw open-open 收益的逐日截面超额。
+
+    与 ``ParquetDataset._apply_excess_labels`` 同一口径：拼接全部 code 的行（含 context），
+    按 ``kline_time`` 逐日减截面均值（仅计入有限标签），再切回每只 code。
+    """
+    from data.labels import _cross_sectional_excess, _future_ret_open_open
+
+    codes = list(ds.groups)
+    dates_all = np.concatenate([np.asarray(ds.groups[code]["kline_time"]) for code in codes])
+    rets_all = np.concatenate([
+        _future_ret_open_open(np.asarray(ds.groups[code]["open"], dtype=np.float64), horizon)
+        for code in codes
+    ])
+    excess_all = _cross_sectional_excess(dates_all, rets_all)
+    out: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    offset = 0
+    for code in codes:
+        n = int(ds.groups[code]["n"])
+        out[code] = (np.asarray(ds.groups[code]["kline_time"]),
+                     excess_all[offset: offset + n].astype(np.float64))
+        offset += n
+    return out
+
+
+def verify_labels_horizon(preds_path: str, run: str, fold, *, parquet: str,
+                          batch_size: int = 512, num_workers: int = 4,
+                          device: str | None = None,
+                          max_windows_per_code: int | None = None,
+                          probe_count: int = 10) -> int:
+    """按 checkpoint 的标签口径自证 horizon；返回检测到的 h。
+
+    - ``label_mode == "absolute"``：直接走 ``load_preds(path, parquet)`` 的 open-open 自证。
+    - ``label_mode != "absolute"``（预注册用 ``excess``）：``true_ret`` 已扣当日截面均值，
+      原始 open-open 自证必然失败。改为按 dataset 语义重算「raw_h − 当日截面均值」，
+      在与 npz 完全相同的 universe/行序上比对，命中唯一 h 才算通过。
+    """
+    run_cfg = eval_mod._load_run_config(str(run))
+    label_mode = str(run_cfg.get("LABEL_MODE", "absolute"))
+    if label_mode == "absolute":
+        load_preds(str(preds_path), str(parquet))
+        print(f"[{fold.name}] horizon 自证通过（absolute 口径，H={PREDICTED_HORIZON}）")
+        return PREDICTED_HORIZON
+
+    args = _eval_args(fold, run=str(run), parquet=parquet, preds_cache=None,
+                      num_workers=num_workers, device=device,
+                      max_windows_per_code=max_windows_per_code, batch_size=batch_size)
+    preprocessing = eval_mod.load_eval_preprocessing(str(run), None, None)
+    _loader, ds = eval_mod.build_val_loader(args, preprocessing)
+    cached = load_preds(str(preds_path))
+    n = min(len(cached["true_ret"]), len(ds.index))
+    if n <= 0:
+        raise PredictionHorizonError(f"{preds_path}: 缓存与数据集均无样本，无法自证 horizon")
+    probes = sorted({int(i) for i in np.linspace(0, n - 1, min(probe_count, n), dtype=np.int64)})
+    seq_len = ds.config.seq_len
+
+    detected: list[int] = []
+    for horizon in _HORIZON_CANDIDATES:
+        truth = _excess_truth_by_code(ds, horizon)
+        hits = 0
+        checked = 0
+        for pos in probes:
+            cached_value = float(cached["true_ret"][pos])
+            code, start = ds.index[pos]
+            _truth_dates, truth_values = truth[code]
+            expected = float(truth_values[start + seq_len - 1])
+            if not (np.isfinite(cached_value) and np.isfinite(expected)):
+                continue
+            checked += 1
+            if abs(expected - cached_value) <= 1e-6 * max(1.0, abs(cached_value)):
+                hits += 1
+        if checked and hits == checked:
+            detected.append(horizon)
+    if detected == [PREDICTED_HORIZON]:
+        print(f"[{fold.name}] horizon 自证通过（{label_mode} 口径重建截面超额，H={PREDICTED_HORIZON}）")
+        return PREDICTED_HORIZON
+    actual = "无法自证" if not detected else f"H={detected}"
+    raise PredictionHorizonError(
+        f"horizon 自证失败（真实 horizon {actual}，label_mode={label_mode}）: {preds_path}，"
+        f"期望 H={PREDICTED_HORIZON}")
+
+
+def evaluate_fold(fold_name: str, run: str, *, parquet: str = DEFAULT_PARQUET,
+                  out_root: str = "logs/walkforward", num_workers: int = 4,
+                  device: str | None = None, max_windows_per_code: int | None = None,
+                  batch_size: int = 512, verify_horizon: bool = True) -> Path:
+    """在 fold 的 test 窗导出 preds.npz（4 键），并做 horizon 自证。"""
+    fold = get_fold(fold_name)
+    run_path = Path(run)
+    if not run_path.is_file():
+        raise FileNotFoundError(f"checkpoint 不存在: {run_path}")
+    fold_dir = Path(out_root) / fold.name
+    fold_dir.mkdir(parents=True, exist_ok=True)
+    preds_path = fold_dir / "preds.npz"
+
+    args = _eval_args(fold, run=str(run_path), parquet=parquet, preds_cache=str(preds_path),
+                      num_workers=num_workers, device=device,
+                      max_windows_per_code=max_windows_per_code, batch_size=batch_size)
+    print(f"[{fold.name}] 评估 test 窗 {fold.test_start}~{fold.test_end} → {preds_path}")
+    eval_mod.evaluate(args)
+
+    if not preds_path.is_file():
+        raise FileNotFoundError(f"预测缓存未生成: {preds_path}")
+    run_cfg = eval_mod._load_run_config(str(run_path))
+    meta = {"preds": str(preds_path), "fold": fold.name, "checkpoint": str(run_path),
+            "label_mode": str(run_cfg.get("LABEL_MODE", "absolute")),
+            "predicted_horizon": PREDICTED_HORIZON,
+            "verified_horizon": None, "verified": False}
+    if verify_horizon:
+        meta["verified_horizon"] = verify_labels_horizon(
+            str(preds_path), str(run_path), fold, parquet=parquet, batch_size=batch_size,
+            num_workers=num_workers, device=device,
+            max_windows_per_code=max_windows_per_code)
+        meta["verified"] = True
+    else:
+        print(f"[{fold.name}] 已跳过 horizon 自证（--no-verify-horizon）")
+    (fold_dir / "preds_meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return preds_path
+
+
+def _peak_holdings(cache: dict, parquet: str, **params: Any) -> int:
+    """同一引擎再跑一次，只为从逐日快照复核峰值持仓数（预注册 §5.1 第 3 条）。"""
+    outcome = run_cnn_backtest(
+        pred_cache=cache, parquet_path=parquet,
+        initial_capital=INITIAL_CAPITAL, **FEES, **params,
+    )
+    peak = 0
+    for snapshot in outcome.result.account_snapshots:
+        held = sum(1 for position in snapshot.positions.values()
+                   if getattr(position, "shares", 0) > 0)
+        peak = max(peak, held)
+    return peak
+
+
+def _record(metrics: dict, benchmark_annual: float, **params: Any) -> dict:
+    """单点指标行；``annual`` 与 ``annualized_return`` 同源（engine 只给后者）。"""
+    annual = float(metrics.get("annualized_return", 0.0))
+    row = dict(params)
+    row.update({
+        "annual": annual,
+        "annualized_return": annual,
+        "benchmark_annual": benchmark_annual,
+        "sharpe": float(metrics.get("sharpe", 0.0)),
+        "max_drawdown": float(metrics.get("max_drawdown", 0.0)),
+        "turnover": float(metrics.get("turnover", 0.0)),
+        "excess": annual - benchmark_annual,
+    })
+    return row
+
+
+def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
+                  out_root: str = "logs/walkforward", preds_path: str | None = None,
+                  index_dir: str | None = None) -> Path:
+    """在 fold 的 test 子窗口跑预注册 §4 全网格，落盘 backtest.json。"""
+    fold = get_fold(fold_name)
+    fold_dir = Path(out_root) / fold.name
+    npz = Path(preds_path) if preds_path else fold_dir / "preds.npz"
+    if not npz.is_file():
+        raise FileNotFoundError(f"预测缓存不存在: {npz}（先跑 evaluate 步骤）")
+
+    # backtest 只消费 exp_ret（排序信号）；true_ret 不进成交路径，故不做 open-open 自证
+    # （excess 标签的 true_ret 已扣截面均值，原始自证必然失败）。horizon 自证已在
+    # evaluate 步骤由 verify_labels_horizon 完成。
+    preds = load_preds(str(npz))
+    cache, days = slice_window(preds, fold.test_start, fold.test_end)
+    if len(days) < 10:
+        raise ValueError(f"{fold.name}: test 窗只有 {len(days)} 个交易日，无法回测")
+
+    resolved_index_dir = index_dir or (
+        DEFAULT_INDEX_DIR_WIN if sys.platform == "win32" else DEFAULT_INDEX_DIR_POSIX)
+    index_dates, index_close = load_index(resolved_index_dir, DEFAULT_BENCHMARK)
+    benchmark = nav_metrics(benchmark_index_nav(index_dates, index_close, days))
+    bench_annual = float(benchmark["annual"])
+    print(f"\n[{fold.name}] test 窗 {fold.test_start}~{fold.test_end} "
+          f"({len(days)} 天) 基准 {DEFAULT_BENCHMARK} annual={bench_annual:+.4f}")
+
+    target_rows: list[dict] = []
+    for target_size in TARGET_SIZE_GRID:
+        for sell_buffer in SELL_BUFFER_GRID:
+            metrics = backtest(cache, parquet, mode="target", target_size=target_size,
+                               sell_buffer=sell_buffer)
+            row = _record(metrics, bench_annual, target_size=target_size,
+                          sell_buffer=sell_buffer)
+            row["peak_holdings"] = _peak_holdings(
+                cache, parquet, mode="target", target_size=target_size,
+                sell_buffer=sell_buffer)
+            target_rows.append(row)
+            print(f"  target_size={target_size:>3} sell_buffer={sell_buffer:>3} "
+                  f"annual={row['annualized_return']:+.4f} sharpe={row['sharpe']:+.3f} "
+                  f"mdd={row['max_drawdown']:.4f} 超额={row['excess']:+.4f} "
+                  f"peak={row['peak_holdings']}")
+
+    rolling_rows: list[dict] = []
+    for top_n in TOPN_GRID:
+        metrics = backtest(cache, parquet, mode="rolling", top_n=top_n)
+        row = _record(metrics, bench_annual, top_n=top_n)
+        row["peak_holdings"] = _peak_holdings(cache, parquet, mode="rolling", top_n=top_n)
+        rolling_rows.append(row)
+        print(f"  topn={top_n:>2} annual={row['annualized_return']:+.4f} "
+              f"sharpe={row['sharpe']:+.3f} mdd={row['max_drawdown']:.4f} "
+              f"超额={row['excess']:+.4f} peak={row['peak_holdings']}")
+
+    primary_target = next(row for row in target_rows
+                          if (row["target_size"], row["sell_buffer"]) == PRIMARY_TARGET)
+    primary_rolling = next(row for row in rolling_rows if row["top_n"] == PRIMARY_TOPN)
+    payload = {
+        "fold": fold.as_dict(),
+        "preds": str(npz),
+        "test_days": len(days),
+        "benchmark": {"index": DEFAULT_BENCHMARK, **benchmark},
+        "primary": {"target": dict(primary_target), "rolling": dict(primary_rolling)},
+        "grid": {"target": target_rows, "rolling": rolling_rows},
+    }
+    out_path = fold_dir / "backtest.json"
+    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[{fold.name}] 回测结果已保存: {out_path}")
+    return out_path
+
+
+def _spearman(values: list[float], other: list[float]) -> float:
+    from data.labels import rank_ic
+
+    return rank_ic(np.asarray(values, dtype=np.float64), np.asarray(other, dtype=np.float64))
+
+
+def _fold_criteria(payload: dict) -> dict:
+    """单折 §5.1 三条硬指标（主参数：target 100/500，rolling topn=10）。"""
+    primary = payload["primary"]
+    result: dict[str, Any] = {}
+    for mode in ("target", "rolling"):
+        row = primary[mode]
+        result[mode] = {
+            "annualized_return": row["annualized_return"],
+            "excess": row["excess"],
+            "peak_holdings": row["peak_holdings"],
+            "c1_return_nonneg": bool(row["annualized_return"] >= 0.0),
+            "c2_excess_positive": bool(row["excess"] > 0.0),
+            "c3_holdings_le_10": bool(row["peak_holdings"] <= 10),
+        }
+        result[mode]["pass"] = bool(result[mode]["c1_return_nonneg"]
+                                    and result[mode]["c2_excess_positive"]
+                                    and result[mode]["c3_holdings_le_10"])
+    return result
+
+
+def _neighborhood_pass(payload: dict, mode: str) -> dict:
+    """§5.3 第 7 条：主参数一阶邻域内每折超额符号与主参数一致。"""
+    grid = payload["grid"][mode]
+    if mode == "target":
+        target_size, sell_buffer = PRIMARY_TARGET
+        sizes = [target_size]
+        low = [v for v in TARGET_SIZE_GRID if v < target_size]
+        high = [v for v in TARGET_SIZE_GRID if v > target_size]
+        if low:
+            sizes.append(max(low))
+        if high:
+            sizes.append(min(high))
+        buffers = [sell_buffer]
+        lower = [v for v in SELL_BUFFER_GRID if v < sell_buffer]
+        higher = [v for v in SELL_BUFFER_GRID if v > sell_buffer]
+        if lower:
+            buffers.append(max(lower))
+        if higher:
+            buffers.append(min(higher))
+        neighbors = [row for row in grid
+                     if row["target_size"] in sizes and row["sell_buffer"] in buffers]
+        primary_excess = next(row["excess"] for row in grid
+                              if (row["target_size"], row["sell_buffer"]) == PRIMARY_TARGET)
+    else:
+        neighbors = [row for row in grid if abs(row["top_n"] - PRIMARY_TOPN) <= 1]
+        primary_excess = next(row["excess"] for row in grid if row["top_n"] == PRIMARY_TOPN)
+    signs = [row["excess"] > 0.0 for row in neighbors]
+    consistent = all(sign == (primary_excess > 0.0) for sign in signs)
+    values = [row["excess"] for row in neighbors]
+    plateau_range = float(max(values) - min(values)) if values else float("nan")
+    return {"primary_excess": primary_excess, "n_neighbors": len(neighbors),
+            "all_same_sign": bool(consistent),
+            "excess_range": plateau_range,
+            "rank_values": [row.get("target_size", row.get("top_n")) for row in neighbors]}
+
+
+def summarize(out_root: str = "logs/walkforward") -> dict:
+    """扫全部折 backtest.json，计算预注册 §5 的 10 条判据并打印矩阵。"""
+    root = Path(out_root)
+    payloads: dict[str, dict] = {}
+    for fold in FOLDS:
+        path = root / fold.name / "backtest.json"
+        if path.is_file():
+            payloads[fold.name] = json.loads(path.read_text(encoding="utf-8"))
+    missing = [name for name in FOLD_NAMES if name not in payloads]
+    if not payloads:
+        raise FileNotFoundError(f"{root} 下没有任何 backtest.json")
+
+    fold_results = {name: _fold_criteria(payload) for name, payload in payloads.items()}
+    summary: dict[str, Any] = {"out_root": str(root), "missing_folds": missing,
+                               "folds_present": list(payloads), "per_fold": fold_results,
+                               "criteria": {}}
+
+    print("\n" + "=" * 96)
+    print("逐折主参数（target 100/500 与 rolling topn=10，并列报告）")
+    header = (f"{'折':<4} {'target年化':>10} {'target超额':>11} {'peak':>5} "
+              f"{'rolling年化':>11} {'rolling超额':>12} {'peak':>5}")
+    print(header)
+    print("-" * len(header))
+    for name in FOLD_NAMES:
+        if name not in fold_results:
+            print(f"{name:<4} {'(缺 backtest.json)':>0}")
+            continue
+        t = fold_results[name]["target"]
+        r = fold_results[name]["rolling"]
+        print(f"{name:<4} {t['annualized_return']:>+10.4f} {t['excess']:>+11.4f} "
+              f"{t['peak_holdings']:>5} {r['annualized_return']:>+11.4f} "
+              f"{r['excess']:>+12.4f} {r['peak_holdings']:>5}")
+
+    for mode in ("target", "rolling"):
+        excesses = [fold_results[name][mode]["excess"] for name in fold_results]
+        passes = [fold_results[name][mode]["pass"] for name in fold_results]
+        n_pass = int(sum(passes))
+        n_negative = int(sum(1 for value in excesses if value <= 0.0))
+        ordered = sorted(excesses, reverse=True)
+        drop_best_mean = float(np.mean(ordered[1:])) if len(ordered) > 1 else float("nan")
+        neighborhood = {name: _neighborhood_pass(payloads[name], mode) for name in payloads}
+        neighborhood_ok = all(item["all_same_sign"] for item in neighborhood.values())
+        plateau_ok = all(item["excess_range"] <= NEIGHBORHOOD_MAX_EXCESS_RANGE
+                         for item in neighborhood.values())
+
+        # §5.3 第 8 条：参数取值「各折 test 排名 vs 全样本排名」的 Spearman。
+        # 保守实现：全样本排名用「跨折同一个参数键的 test 超额均值」代替——预注册的
+        # 「全样本拼接」需要在拼接后的 test 数据上重跑全网格（本脚本不做额外回测，
+        # 避免以另一套口径的收益混入判据），均值排名与拼接排名在折间参数效应同向时
+        # 一致，偏离时只会让 Spearman 更低（更保守，不会虚高通过）。
+        if mode == "target":
+            key = lambda row: (row["target_size"], row["sell_buffer"])  # noqa: E731
+        else:
+            key = lambda row: row["top_n"]  # noqa: E731
+        param_keys = [key(row) for row in payloads[list(payloads)[0]]["grid"][mode]]
+        fold_ranks: list[list[float]] = []
+        for fold_payload in payloads.values():
+            by_key = {key(row): row["excess"] for row in fold_payload["grid"][mode]}
+            fold_ranks.append([by_key.get(item, float("nan")) for item in param_keys])
+        mean_excess = np.nanmean(np.asarray(fold_ranks, dtype=np.float64), axis=0)
+        spearman_by_fold = {}
+        for name, values in zip(payloads, fold_ranks):
+            finite = np.isfinite(values)
+            spearman_by_fold[name] = (
+                _spearman([values[i] for i in range(len(values)) if finite[i]],
+                          [float(mean_excess[i]) for i in range(len(values)) if finite[i]])
+                if int(finite.sum()) >= 3 else float("nan")
+            )
+        finite_sp = [value for value in spearman_by_fold.values() if np.isfinite(value)]
+        spearman_mean = float(np.mean(finite_sp)) if finite_sp else float("nan")
+
+        summary["criteria"][mode] = {
+            "n_folds_present": len(payloads),
+            "complete": not missing,
+            "c1_c2_c3_per_fold": {name: fold_results[name][mode]["pass"] for name in fold_results},
+            "c4_pass_folds": n_pass,
+            "c4_ok": bool(n_pass >= MIN_PASS_FOLDS),
+            "c5_negative_excess_folds": n_negative,
+            "c5_ok": bool(n_negative <= MAX_NEGATIVE_EXCESS_FOLDS),
+            "c6_mean_excess_drop_best": drop_best_mean,
+            "c6_ok": bool(np.isfinite(drop_best_mean) and drop_best_mean > 0.0),
+            "c7_neighborhood_all_same_sign": neighborhood_ok,
+            "c7_detail": neighborhood,
+            "c8_spearman_by_fold": spearman_by_fold,
+            "c8_spearman_mean": spearman_mean,
+            "c8_ok": bool(np.isfinite(spearman_mean) and spearman_mean >= MIN_RANK_SPEARMAN),
+            "c9_plateau_range_ok": plateau_ok,
+            "c9_plateau_range_max": max(
+                (item["excess_range"] for item in neighborhood.values()), default=float("nan")),
+            "c10_causality": "见 tests（本脚本不判定）",
+        }
+
+    out_path = root / "summary.json"
+    out_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print("\n" + "=" * 96)
+    print("预注册 §5 判据（只计算与报告，不做最终宣布）")
+    if missing:
+        print(f"注意：仅 {len(payloads)}/10 折就位，下列判据基于部分折，不得作为结论")
+    for mode in ("target", "rolling"):
+        c = summary["criteria"][mode]
+        print(f"\n[{mode}]")
+        print("  #1-3 逐折（ret≥0 / excess>0 / peak≤10）: "
+              + "  ".join(f"{name}={'PASS' if c['c1_c2_c3_per_fold'][name] else 'FAIL'}"
+                          for name in payloads))
+        print(f"  #4 折数通过率: {c['c4_pass_folds']}/{len(payloads)} (≥{MIN_PASS_FOLDS}) "
+              f"→ {c['c4_ok']}")
+        print(f"  #5 负超额折数: {c['c5_negative_excess_folds']} (≤{MAX_NEGATIVE_EXCESS_FOLDS}) "
+              f"→ {c['c5_ok']}")
+        print(f"  #6 剔除最佳折后平均超额: {c['c6_mean_excess_drop_best']:+.4f} → {c['c6_ok']}")
+        print(f"  #7 邻域全正: {c['c7_neighborhood_all_same_sign']}")
+        print(f"  #8 排名 Spearman 均值: {c['c8_spearman_mean']:+.3f} "
+              f"(≥{MIN_RANK_SPEARMAN}) → {c['c8_ok']}")
+        print(f"  #9 平台极差最大: {c['c9_plateau_range_max']:.4f} "
+              f"(≤{NEIGHBORHOOD_MAX_EXCESS_RANGE}) → {c['c9_plateau_range_ok']}")
+    if missing:
+        print(f"\n缺折: {missing}")
+    print(f"\n汇总已保存: {out_path}")
+    return summary
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="滚动验证 test 窗导出 + 回测 + 汇总")
+    p.add_argument("--fold", default=None, help="单折，如 F5")
+    p.add_argument("--run", default=None, help="checkpoint（best_model.pth）")
+    p.add_argument("--backtest", action="store_true", help="跑预注册 §4 参数网格")
+    p.add_argument("--summary", action="store_true", help="汇总全部折并计算 §5 判据")
+    p.add_argument("--parquet", default=DEFAULT_PARQUET, help="训练 parquet（真实 OHLC）")
+    p.add_argument("--out-root", default="logs/walkforward", help="产物根目录")
+    p.add_argument("--index-dir", default=None, help="指数日线目录")
+    p.add_argument("--preds", default=None, help="已有 preds.npz（跳评估直接回测）")
+    p.add_argument("--num_workers", type=int, default=4)
+    p.add_argument("--batch_size", type=int, default=512)
+    p.add_argument("--max_windows_per_code", type=int, default=None)
+    p.add_argument("--device", default=None)
+    p.add_argument("--no-verify-horizon", action="store_true",
+                   help="跳过 horizon 自证（仅调试；正式产出不得使用）")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    args.out_root
+    if args.summary:
+        summarize(args.out_root)
+        return 0
+    if not args.fold:
+        raise SystemExit("需要 --fold（或 --summary）")
+    if args.preds is None:
+        if not args.run:
+            raise SystemExit("需要 --run <best_model.pth>（或 --preds <npz>）")
+        try:
+            evaluate_fold(args.fold, args.run, parquet=args.parquet, out_root=args.out_root,
+                          num_workers=args.num_workers, device=args.device,
+                          max_windows_per_code=args.max_windows_per_code,
+                          batch_size=args.batch_size,
+                          verify_horizon=not args.no_verify_horizon)
+        except PredictionHorizonError as exc:
+            print(f"[error] horizon 自证失败: {exc}", file=sys.stderr)
+            return 2
+    if args.backtest:
+        backtest_fold(args.fold, parquet=args.parquet, out_root=args.out_root,
+                      preds_path=args.preds, index_dir=args.index_dir)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

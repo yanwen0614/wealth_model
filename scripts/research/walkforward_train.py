@@ -1,0 +1,481 @@
+"""滚动验证：按折训练单个模型（预注册 §3）。
+
+**这是独立训练循环，不是 ``training.Trainer``**——预注册要求早停指标为
+**val RankIC**，而现有 ``Trainer``（``training/trainer.py``）只支持 val loss 早停
+（``EarlyStopping`` 以 ``-val_loss`` 为分数），且没有可插拔 val metric 的钩子。
+按「不改主链路」的约束，本脚本自带轻量循环，**复用**下列既有组件：
+
+- 配置装配：``train.make_default_config`` / ``train.parse_args`` /
+  ``train.apply_args_to_config`` / ``train.build_parquet_data_config``；
+- 数据：``ParquetDataset.create_dataloaders``（含 relative 预处理与跨折缓存隔离）；
+- 模型/损失/优化器：``training.factory.build_model/build_criterion/build_optimizer_scheduler``；
+- 批次解包与损失调用：``training.batch._unpack_batch/_unpack_outputs/_compute_loss``；
+- checkpoint：``training.checkpoint.save_checkpoint``（dict 格式，eval 可读）；
+- RankIC：``data.labels.rank_ic``（逐日截面后取日均）。
+
+与 ``Trainer`` 的差异清单（逐条，便于复核）：
+
+1. 早停指标：本脚本支持 val RankIC（默认，预注册口径）或 val loss
+   （``--early_stop_metric val_loss``，降级口径必须显式选择并在报告声明）；
+   ``Trainer`` 恒为 val loss。
+2. 无混淆矩阵/训练曲线/``epoch_metrics.csv``；改为写 ``epoch_metrics.json``
+   （每 epoch train_loss / val_loss / val_rank_ic / lr）。
+3. 不做零售模式（retail）分支、不做阈值校准、不做封存清单。
+4. scheduler 步进在早停判定之后一次性 ``step()``，与 ``Trainer`` 同序。
+5. 最佳 checkpoint 由 RankIC 提升触发（而非 val loss 下降），payload 格式沿用
+   ``training.checkpoint``，因此 ``scripts.eval_bins_mapping`` 可直接读取。
+
+VAL 只用于早停；TEST 窗在本脚本中完全不读取。
+
+用法：
+  uv run --project . python -m scripts.research.walkforward_train --fold F5 --dry-run
+  uv run --project . python -m scripts.research.walkforward_train --fold F5 --seed 42
+  uv run --project . python -m scripts.research.walkforward_train --all --num_workers 0
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import os
+import platform
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+
+import train as train_entry
+from backtest.cnn_adapter.predictions import PREDICTED_HORIZON
+from config.defaults import DEFAULT_CENTERS, make_default_config
+from data.dataset import ParquetDataset
+from data.labels import rank_ic
+from scripts.research.walkforward_folds import FOLDS, Fold, get_fold, validate_folds
+from training import checkpoint as ckpt_io
+from training.batch import _compute_loss, _unpack_batch, _unpack_outputs
+from training.factory import build_criterion, build_model, build_optimizer_scheduler
+
+__all__ = ["build_fold_args", "train_fold"]
+
+CENTERS = np.asarray(DEFAULT_CENTERS, dtype=np.float64)
+DEFAULT_PARQUET = train_entry.config["PARQUET_PATH"]
+# RankIC 逐日截面最小样本数：低于此值的日子跳过（退化截面 RankIC 无意义）。
+MIN_CROSS_SECTION = 30
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="滚动验证按折训练（早停=val RankIC）")
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument("--fold", default=None, help="单折，如 F5")
+    group.add_argument("--all", action="store_true", help="依次训练全部 10 折")
+    p.add_argument("--seed", type=int, default=42, help="全局随机种子（预注册主跑 42）")
+    p.add_argument("--patience", type=int, default=5, help="早停 patience（预注册 5）")
+    p.add_argument("--epochs", type=int, default=50, help="max_epochs（预注册 50）")
+    p.add_argument("--parquet", default=DEFAULT_PARQUET, help="训练 parquet 路径")
+    p.add_argument("--out-root", default="logs/walkforward", help="产物根目录")
+    p.add_argument("--run-suffix", default=None, help="run 目录后缀，默认 _s<seed>")
+    p.add_argument("--num_workers", type=int, default=4, help="DataLoader workers")
+    p.add_argument("--max_codes", type=int, default=None, help="调试：仅取前 N 只股票")
+    p.add_argument("--batch_size", type=int, default=256, help="batch（预注册 256）")
+    p.add_argument("--lr", type=float, default=3e-4, help="AdamW lr（预注册 3e-4）")
+    p.add_argument("--early_stop_metric", choices=["rank_ic", "val_loss"], default="rank_ic",
+                   help="早停指标；val_loss 为降级口径，须在报告声明")
+    p.add_argument("--no_cache", action="store_true", help="关闭 feature memmap 缓存")
+    p.add_argument("--cache_dir", default=None, help="缓存根目录")
+    p.add_argument("--rebuild_cache", action="store_true", help="强制重建缓存")
+    p.add_argument("--dry-run", action="store_true", help="只打印配置与样本数估计，不训练")
+    p.add_argument("extra", nargs="*", help="其余参数透传给 train.parse_args")
+    return p
+
+
+def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, argparse.Namespace]:
+    """拆成 (本脚本参数, train.parse_args 参数)。"""
+    ours, rest = _build_parser().parse_known_args(argv)
+    extra = list(rest) + list(ours.extra)
+    if "--parquet" not in extra:
+        extra = ["--parquet", ours.parquet, *extra]
+    base = train_entry.parse_args(extra)
+    return ours, base
+
+
+def build_fold_args(base: argparse.Namespace, fold: Fold, *, seed: int, patience: int,
+                    epochs: int, lr: float, batch_size: int, num_workers: int,
+                    max_codes: int | None = None) -> argparse.Namespace:
+    """在 train 参数基础上写死单折窗口与预注册超参（生产口径）。"""
+    args = argparse.Namespace(**vars(base))
+    args.train_start = fold.train_start
+    args.train_end = fold.train_end
+    args.val_start = fold.val_start
+    args.val_end = fold.val_end
+    # TEST 窗刻意不下传：训练栈拿不到 test 日期，物理上不可能误用。
+    args.test_start = None
+    args.test_end = None
+    args.seed = seed
+    args.patience = patience
+    args.epochs = epochs
+    args.lr = lr
+    args.batch_size = batch_size
+    args.num_workers = num_workers
+    args.max_codes = max_codes
+    args.normalize = "relative"
+    args.rolling_scope = "e5"
+    args.label_mode = "excess"
+    args.scheduler = "CosineWarmup"
+    args.warmup_epochs = 3
+    args.cs_rank = True
+    args.mkt_factors = True
+    args.feature_cols = None
+    args.featurenum = None
+    args.smoke = False
+    args.no_val = False
+    args.dual_head = False
+    args.pure_reg = False
+    args.gate_head = False
+    args.sample_weight = False
+    return args
+
+
+def _val_targets(dataset: ParquetDataset) -> tuple[np.ndarray, np.ndarray]:
+    """按 ``dataset.index`` 顺序取每个窗口的 (决策日, 真实 future_ret)。
+
+    标签日位置 = ``s + seq_len - 1``（与 ``ParquetDataset.__getitem__`` 同口径）；
+    收益取 ``groups[code]["future_ret"]``（label_mode=excess 时即截面超额）。
+    """
+    seq_len = dataset.config.seq_len
+    dates = np.empty(len(dataset.index), dtype="datetime64[ns]")
+    rets = np.empty(len(dataset.index), dtype=np.float64)
+    for i, (code, start) in enumerate(dataset.index):
+        group = dataset.groups[code]
+        label_pos = start + seq_len - 1
+        dates[i] = np.datetime64(group["kline_time"][label_pos])
+        rets[i] = float(group["future_ret"][label_pos])
+    return dates, rets
+
+
+def _daily_rank_ic(dates: np.ndarray, scores: np.ndarray, rets: np.ndarray,
+                   min_size: int = MIN_CROSS_SECTION) -> tuple[float, int]:
+    """逐日截面 RankIC 的日均值；返回 (mean_ic, 有效天数)。"""
+    daily: list[float] = []
+    for day in np.unique(dates):
+        mask = (dates == day) & np.isfinite(scores) & np.isfinite(rets)
+        if int(mask.sum()) < min_size:
+            continue
+        daily.append(rank_ic(scores[mask], rets[mask]))
+    if not daily:
+        return float("nan"), 0
+    return float(np.mean(daily)), len(daily)
+
+
+@torch.no_grad()
+def _validate(model: torch.nn.Module, loader, criterion, device: str,
+              dates: np.ndarray, rets: np.ndarray) -> dict[str, Any]:
+    """一次 val 前向：返回 (val_loss, val_accuracy, RankIC, 有效截面天数)。"""
+    model.eval()
+    total_loss = 0.0
+    correct = 0
+    total = 0
+    offset = 0
+    exp_ret = np.full(len(dates), np.nan, dtype=np.float64)
+    for batch in loader:
+        data, labels, y_ret, _sw, _gate = _unpack_batch(batch)
+        data, labels = data.to(device), labels.to(device)
+        y_ret_dev = y_ret.to(device) if y_ret is not None else None
+        logits, ret_pred, _gate_pred = _unpack_outputs(model(data))
+        loss = _compute_loss(criterion, logits, ret_pred, labels, y_ret_dev)
+        n = int(data.size(0))
+        total_loss += float(loss.item()) * n
+        _, preds = torch.max(logits, 1)
+        correct += int((preds == labels).sum().item())
+        total += n
+        probs = torch.softmax(logits, dim=1).cpu().numpy().astype(np.float64)
+        exp_ret[offset: offset + n] = probs @ CENTERS
+        offset += n
+    if offset != len(dates):
+        raise RuntimeError(f"验证样本数不匹配: loader={offset} vs index={len(dates)}")
+    ic, ndays = _daily_rank_ic(dates, exp_ret, rets)
+    return {"loss": total_loss / max(total, 1), "accuracy": correct / max(total, 1),
+            "rank_ic": ic, "ic_days": ndays, "n": total}
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, (np.floating, np.integer)):
+        return value.item()
+    return value
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=_json_safe),
+                    encoding="utf-8")
+
+
+def _file_identity(path: str) -> dict:
+    stat = os.stat(path)
+    import pyarrow.parquet as pq
+
+    return {"path": os.path.realpath(path), "size": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns, "row_count": pq.ParquetFile(path).metadata.num_rows}
+
+
+def _git_head() -> str | None:
+    import subprocess
+
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _script_sha256() -> str:
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def _estimate_windows(parquet_path: str, seq_len: int, horizon: int) -> dict:
+    """dry-run 样本数估计：只读 code 列统计每股行数，按可用窗口上限估算。
+
+    估算口径（**上界**）：每股窗口数 ≈ max(0, 行数 − seq_len − horizon)；
+    实际还要再扣 ``is_trading=False`` 行与 context 行，真实值只会更小。
+    """
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(parquet_path, columns=["code"])
+    counts = table.column("code").to_pandas().value_counts()
+    per_code = counts.to_numpy()
+    usable = np.maximum(per_code - seq_len - horizon, 0)
+    return {"parquet_rows": int(table.num_rows), "n_codes": int(len(per_code)),
+            "windows_upper_bound": int(usable.sum()),
+            "windows_per_code_median": float(np.median(usable)) if len(usable) else 0.0}
+
+
+def _setup_logging(run_dir: Path) -> logging.Logger:
+    logger = logging.getLogger("walkforward_train")
+    logger.setLevel(logging.INFO)
+    logger.handlers.clear()
+    formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+    file_handler = logging.FileHandler(run_dir / "training.log", encoding="utf-8")
+    file_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+    stream = logging.StreamHandler(sys.stdout)
+    stream.setFormatter(formatter)
+    logger.addHandler(stream)
+    return logger
+
+
+def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespace) -> Path | None:
+    """训练单折；返回产物目录（dry-run 返回 None）。"""
+    args = build_fold_args(base_args, fold, seed=opts.seed, patience=opts.patience,
+                           epochs=opts.epochs, lr=opts.lr, batch_size=opts.batch_size,
+                           num_workers=opts.num_workers, max_codes=opts.max_codes)
+    suffix = opts.run_suffix if opts.run_suffix is not None else f"_s{opts.seed}"
+    run_dir = Path(opts.out_root) / fold.name / f"run{suffix}"
+
+    cfg = make_default_config()
+    train_entry.apply_args_to_config(cfg, args)
+    cfg["CNNTransformerConfig"]["seq_len"] = cfg["SEQ_LEN"]
+    cfg["CACHE_ENABLED"] = not opts.no_cache
+    cfg["CACHE_DIR"] = opts.cache_dir
+    cfg["REBUILD_CACHE"] = opts.rebuild_cache
+    cfg["run_log_dir"] = str(run_dir)
+    cfg["TEST_START"] = None
+    cfg["TEST_END"] = None
+
+    print("=" * 78)
+    print(f"[{fold.name}] train {fold.train_start}~{fold.train_end} | "
+          f"val {fold.val_start}~{fold.val_end} | test {fold.test_start}~{fold.test_end}（不读取）")
+    print(f"  seed={opts.seed} patience={opts.patience} epochs={opts.epochs} "
+          f"early_stop={opts.early_stop_metric} batch={opts.batch_size} lr={opts.lr}")
+    print(f"  normalize={cfg['NORMALIZE']} label_mode={cfg['LABEL_MODE']} "
+          f"cs_rank={cfg['CS_RANK']} mkt_factors={cfg['MKT_FACTORS']} "
+          f"cache={cfg['CACHE_ENABLED']} run_dir={run_dir}")
+    print("=" * 78)
+
+    if opts.dry_run:
+        estimate = _estimate_windows(cfg["PARQUET_PATH"], cfg["SEQ_LEN"], cfg["HORIZON"])
+        print(f"[dry-run {fold.name}] 样本数估计（上界）: {estimate}")
+        return None
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    logger = _setup_logging(run_dir)
+    train_entry.set_all_seeds(opts.seed)
+
+    parquet_cfg = train_entry.build_parquet_data_config(cfg)
+    train_loader, val_loader, scaler_stats = ParquetDataset.create_dataloaders(
+        parquet_cfg,
+        train_start=cfg["TRAIN_START"],
+        train_end=cfg["TRAIN_END"],
+        val_start=cfg["VAL_START"],
+        val_end=cfg["VAL_END"],
+        scaler_path=cfg["SCALER_PATH"],
+    )
+    if val_loader is None:
+        raise ValueError("滚动验证必须有验证集")
+    train_dataset = train_loader.dataset
+    val_dataset = val_loader.dataset
+    if len(train_dataset) == 0 or len(val_dataset) == 0:
+        raise ValueError(f"{fold.name}: 训练集/验证集为空（train={len(train_dataset)} "
+                         f"val={len(val_dataset)}）")
+
+    actual_featurenum = train_entry.resolve_featurenum(args.featurenum, train_dataset.num_features)
+    metadata = train_entry.build_preprocessing_metadata(
+        cfg["NORMALIZE"], scaler_stats, train_dataset.feature_cols, actual_featurenum,
+        cfg["SEQ_LEN"], cfg["CNNTransformerConfig"]["num_classes"], seed=opts.seed,
+        feature_cols_out=train_dataset.feature_cols_out,
+    )
+    if cfg["CS_RANK"]:
+        metadata["cs_rank"] = True
+        metadata["cs_rank_features"] = list(train_dataset.cs_rank_features)
+    if cfg["MKT_FACTORS"]:
+        metadata["mkt_factors"] = True
+        metadata["mkt_factor_list"] = list(train_dataset.mkt_factor_features)
+    cfg["preprocessing"] = metadata
+    cfg["CNNTransformerConfig"]["featurenum"] = actual_featurenum
+    log_config = {k: _json_safe(v) for k, v in cfg.items()}
+    _write_json(run_dir / "config.json", log_config)
+
+    logger.info("训练集样本数: %d, 验证集样本数: %d, featurenum=%d",
+                len(train_dataset), len(val_dataset), actual_featurenum)
+
+    model, model_cfg = build_model(cfg, actual_featurenum=actual_featurenum)
+    criterion = build_criterion(cfg)
+    optimizer, scheduler = build_optimizer_scheduler(model, cfg)
+    device = cfg["DEVICE"]
+    logger.info("模型: featurenum=%d seq_len=%d classes=%d params=%d device=%s",
+                model_cfg.featurenum, model_cfg.seq_len, model_cfg.num_classes,
+                sum(p.numel() for p in model.parameters()), device)
+
+    val_dates, val_rets = _val_targets(val_dataset)
+    logger.info("验证集标签日数: %d（RankIC 逐日截面下限 %d）",
+                len(np.unique(val_dates)), MIN_CROSS_SECTION)
+
+    best_path = run_dir / "best_model.pth"
+    best_score = -np.inf
+    best_epoch = -1
+    stale = 0
+    history: list[dict] = []
+    early_stop_metric = opts.early_stop_metric
+    # 降级标记：预注册 §3 允许在 RankIC 不可用（验证截面全小于下限）时回退 val loss，
+    # 但必须在产物与报告里显式声明，不得静默。指标在第 1 个 epoch 后一次性定档，
+    # 之后不再切换（避免「前半用 RankIC、后半用 loss」的不可比混合口径）。
+    degraded = False
+    resolved_metric = early_stop_metric
+    for epoch in range(opts.epochs):
+        model.train()
+        train_loss = 0.0
+        train_correct = 0
+        train_total = 0
+        for batch in train_loader:
+            data, labels, y_ret, sample_weight, _gate_labels = _unpack_batch(batch)
+            data, labels = data.to(device), labels.to(device)
+            y_ret = y_ret.to(device) if y_ret is not None else None
+            sample_weight = sample_weight.to(device) if sample_weight is not None else None
+            optimizer.zero_grad()
+            logits, ret_pred, _gate = _unpack_outputs(model(data))
+            loss = _compute_loss(criterion, logits, ret_pred, labels, y_ret,
+                                 sample_weight=sample_weight)
+            loss.backward()
+            optimizer.step()
+            n = int(data.size(0))
+            train_loss += float(loss.item()) * n
+            _, preds = torch.max(logits, 1)
+            train_correct += int((preds == labels).sum().item())
+            train_total += n
+
+        train_loss /= max(train_total, 1)
+        val_res = _validate(model, val_loader, criterion, device, val_dates, val_rets)
+        lr_now = optimizer.param_groups[0]["lr"]
+        if epoch == 0 and early_stop_metric == "rank_ic":
+            usable = bool(np.isfinite(val_res["rank_ic"]) and val_res["ic_days"] > 0)
+            if not usable:
+                degraded = True
+                resolved_metric = "val_loss"
+                logger.warning("验证截面不足（%d 天有效），RankIC 不可用 → 早停降级为 val_loss",
+                               val_res["ic_days"])
+        score = val_res["rank_ic"] if resolved_metric == "rank_ic" else -val_res["loss"]
+        record = {"epoch": epoch + 1, "train_loss": train_loss,
+                  "train_acc": train_correct / max(train_total, 1),
+                  "val_loss": val_res["loss"], "val_acc": val_res["accuracy"],
+                  "val_rank_ic": val_res["rank_ic"], "val_ic_days": val_res["ic_days"],
+                  "lr": lr_now, "score": score}
+        history.append(record)
+        logger.info("epoch %d/%d train_loss=%.5f val_loss=%.5f val_acc=%.4f "
+                    "val_rank_ic=%.4f(days=%d) lr=%.2e", epoch + 1, opts.epochs, train_loss,
+                    val_res["loss"], val_res["accuracy"], val_res["rank_ic"],
+                    val_res["ic_days"], lr_now)
+
+        improved = bool(np.isfinite(score) and score > best_score + 1e-6)
+        if improved:
+            best_score = score
+            best_epoch = epoch + 1
+            stale = 0
+            ckpt_io.save_checkpoint(str(best_path), model, optimizer, scheduler, epoch=epoch,
+                                    config=log_config)
+            logger.info("  ↑ 最佳模型已更新（score=%.6f）→ %s", score, best_path)
+        else:
+            stale += 1
+            logger.info("  未改善 %d/%d", stale, opts.patience)
+            if stale >= opts.patience:
+                logger.info("早停触发（metric=%s, best_epoch=%d, score=%.6f）",
+                            resolved_metric, best_epoch, best_score)
+                scheduler.step()
+                break
+
+        if scheduler is not None:
+            scheduler.step()
+
+    if best_epoch <= 0:
+        logger.error("本轮没有任何 epoch 改善（score 全为非有限值），best_model.pth 未生成")
+    _write_json(run_dir / "epoch_metrics.json",
+                {"metric": resolved_metric, "requested_metric": early_stop_metric,
+                 "degraded": degraded, "best_epoch": best_epoch,
+                 "best_score": None if not np.isfinite(best_score) else best_score,
+                 "epochs_run": len(history), "history": history})
+
+    identity = {
+        "fold": fold.as_dict(),
+        "seed": opts.seed,
+        "patience": opts.patience,
+        "epochs": opts.epochs,
+        "early_stop_metric": resolved_metric,
+        "early_stop_metric_requested": early_stop_metric,
+        "early_stop_degraded": degraded,
+        "best_epoch": best_epoch,
+        "best_score": None if not np.isfinite(best_score) else best_score,
+        "parquet": _file_identity(cfg["PARQUET_PATH"]),
+        "predicted_horizon": PREDICTED_HORIZON,
+        "label_mode": cfg["LABEL_MODE"],
+        "normalize": cfg["NORMALIZE"],
+        "seq_len": cfg["SEQ_LEN"],
+        "featurenum": actual_featurenum,
+        "n_train": len(train_dataset),
+        "n_val": len(val_dataset),
+        "cache_enabled": cfg["CACHE_ENABLED"],
+        "cache_dir": cfg["CACHE_DIR"],
+        "python": platform.python_version(),
+        "torch": torch.__version__,
+        "cuda": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+        "git_head": _git_head(),
+        "train_script_sha256": _script_sha256(),
+    }
+    _write_json(run_dir / "run_identity.json", identity)
+    logger.info("训练完成: %s（best_epoch=%d）", run_dir, best_epoch)
+    return run_dir
+
+
+def main(argv: list[str] | None = None) -> int:
+    opts, base_args = _parse(argv)
+    validate_folds()
+    folds = list(FOLDS) if opts.all else [get_fold(opts.fold)]
+    if opts.all and opts.dry_run:
+        print(f"[dry-run] 将依次处理 {len(folds)} 折: {[f.name for f in folds]}")
+    for fold in folds:
+        train_fold(fold, base_args, opts)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
