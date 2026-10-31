@@ -11,8 +11,12 @@ from dataclasses import replace
 import numpy as np
 
 from scripts.research.walkforward_folds import (
+    ACCEPTANCE_FOLD_NAMES,
+    ACCEPTANCE_FOLDS,
+    BURNED_SAMPLE_START,
     COVERAGE_END,
     COVERAGE_START,
+    DIAGNOSTIC_FOLDS,
     FOLDS,
     TRAIN_START,
     get_fold,
@@ -164,6 +168,33 @@ class TestValTargets(unittest.TestCase):
         self.assertEqual(out_dates[0], np.datetime64("2024-01-03"))
         self.assertEqual(out_dates[1], np.datetime64("2024-01-04"))
         np.testing.assert_allclose(out_rets, [0.3, 0.4])
+
+
+class TestAcceptanceSplit(unittest.TestCase):
+    """验收折/诊断折划分（预注册 §2.1）：test 窗触达烧样本红线的折不得进入验收。"""
+
+    def test_acceptance_folds_all_end_before_burned_sample(self):
+        for fold in ACCEPTANCE_FOLDS:
+            self.assertLess(fold.test_end, BURNED_SAMPLE_START, f"{fold.name} 不应为验收折")
+
+    def test_diagnostic_folds_are_exactly_the_rest(self):
+        self.assertEqual(ACCEPTANCE_FOLD_NAMES, ("F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"))
+        self.assertEqual(tuple(f.name for f in DIAGNOSTIC_FOLDS), ("F9", "F10"))
+        self.assertEqual(len(ACCEPTANCE_FOLDS) + len(DIAGNOSTIC_FOLDS), len(FOLDS))
+
+    def test_acceptance_coverage_is_contiguous(self):
+        """验收折的 test 窗必须首尾相接，覆盖 2021-10-01 ~ 2025-09-30。"""
+        ordered = sorted(ACCEPTANCE_FOLDS, key=lambda f: f.test_start)
+        self.assertEqual(ordered[0].test_start, "2021-10-01")
+        self.assertEqual(ordered[-1].test_end, "2025-09-30")
+        for prev, nxt in zip(ordered, ordered[1:], strict=False):
+            self.assertEqual(prev.test_end, _minus_one_day(nxt.test_start))
+
+
+def _minus_one_day(value: str) -> str:
+    from datetime import date, timedelta
+
+    return (date.fromisoformat(value) - timedelta(days=1)).isoformat()
 
 
 class TestDailyRankIc(unittest.TestCase):

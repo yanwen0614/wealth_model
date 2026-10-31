@@ -39,7 +39,6 @@ h == PREDICTED_HORIZON 才算通过，否则抛 ``PredictionHorizonError``。
 from __future__ import annotations
 
 import argparse
-import argparse as _argparse
 import json
 import sys
 from pathlib import Path
@@ -59,7 +58,12 @@ from scripts.research.neighborhood_validation import (
     load_index,
     slice_window,
 )
-from scripts.research.walkforward_folds import FOLD_NAMES, FOLDS, get_fold
+from scripts.research.walkforward_folds import (
+    ACCEPTANCE_FOLD_NAMES,
+    ACCEPTANCE_FOLDS,
+    DIAGNOSTIC_FOLDS,
+    get_fold,
+)
 from scripts.run_backtest import (
     _HORIZON_CANDIDATES,
     PredictionHorizonError,
@@ -82,6 +86,10 @@ MIN_RANK_SPEARMAN = 0.5
 MIN_PASS_FOLDS = 7
 MAX_NEGATIVE_EXCESS_FOLDS = 3
 
+# 年化基数：策略侧 core ``MetricMethodology`` 默认 242 天；基准必须同源，
+# 否则 excess 跨基数相减会制造 0.3~2.0 pp 的伪超额（见 annualized_from_nav）。
+STRATEGY_DAYS_PER_YEAR = 242
+
 DEFAULT_INDEX_DIR_WIN = "Z:/prd/kline_index/day"
 DEFAULT_INDEX_DIR_POSIX = "data/test/kline_index/day"
 DEFAULT_BENCHMARK = "000300.SH"
@@ -89,9 +97,9 @@ DEFAULT_BENCHMARK = "000300.SH"
 
 def _eval_args(fold, *, run: str, parquet: str, preds_cache: str | None,
                num_workers: int, device: str | None, max_windows_per_code: int | None,
-               batch_size: int) -> _argparse.Namespace:
+               batch_size: int) -> argparse.Namespace:
     """构造 eval_bins_mapping.evaluate 的 args（覆盖全部必读字段，不依赖其 CLI 默认）。"""
-    return _argparse.Namespace(
+    return argparse.Namespace(
         checkpoint=run,
         parquet=parquet,
         val_start=fold.test_start,
@@ -168,17 +176,23 @@ def verify_labels_horizon(preds_path: str, run: str, fold, *, parquet: str,
     preprocessing = eval_mod.load_eval_preprocessing(str(run), None, None)
     _loader, ds = eval_mod.build_val_loader(args, preprocessing)
     cached = load_preds(str(preds_path))
-    n = min(len(cached["true_ret"]), len(ds.index))
+    # 必须是同一个 universe/行序，否则 true_ret 与重算值整体错位，
+    # 用 min() 取前缀会静默掩盖错位并可能自证通过。
+    if len(cached["true_ret"]) != len(ds.index):
+        raise PredictionHorizonError(
+            f"{preds_path}: 缓存样本数 {len(cached['true_ret'])} 与数据集窗口数 "
+            f"{len(ds.index)} 不一致，无法按行序对齐自证 horizon（重建参数可能漂移）")
+    n = len(ds.index)
     if n <= 0:
-        raise PredictionHorizonError(f"{preds_path}: 缓存与数据集均无样本，无法自证 horizon")
+        raise PredictionHorizonError(f"{preds_path}: 数据集无样本，无法自证 horizon")
     probes = sorted({int(i) for i in np.linspace(0, n - 1, min(probe_count, n), dtype=np.int64)})
     seq_len = ds.config.seq_len
 
-    detected: list[int] = []
+    # 每样本只接受「唯一命中」的 horizon；多命中（价格在两段完全持平）视为
+    # 该样本不具区分力而弃权，与 run_backtest._detect_cached_horizon 同口径。
+    per_sample: dict[int, list[int]] = {pos: [] for pos in probes}
     for horizon in _HORIZON_CANDIDATES:
         truth = _excess_truth_by_code(ds, horizon)
-        hits = 0
-        checked = 0
         for pos in probes:
             cached_value = float(cached["true_ret"][pos])
             code, start = ds.index[pos]
@@ -186,17 +200,25 @@ def verify_labels_horizon(preds_path: str, run: str, fold, *, parquet: str,
             expected = float(truth_values[start + seq_len - 1])
             if not (np.isfinite(cached_value) and np.isfinite(expected)):
                 continue
-            checked += 1
             if abs(expected - cached_value) <= 1e-6 * max(1.0, abs(cached_value)):
-                hits += 1
-        if checked and hits == checked:
-            detected.append(horizon)
-    if detected == [PREDICTED_HORIZON]:
-        print(f"[{fold.name}] horizon 自证通过（{label_mode} 口径重建截面超额，H={PREDICTED_HORIZON}）")
+                per_sample[pos].append(horizon)
+
+    votes: list[int] = []
+    for pos in probes:
+        unique = per_sample[pos]
+        if len(unique) == 1:
+            votes.append(unique[0])
+    if not votes:
+        raise PredictionHorizonError(
+            f"horizon 自证失败（真实 horizon 无法判定：全部探针样本停牌/缺失或不具区分力）: "
+            f"{preds_path}，期望 H={PREDICTED_HORIZON}")
+    distinct = sorted(set(votes))
+    if len(distinct) == 1 and distinct[0] == PREDICTED_HORIZON:
+        print(f"[{fold.name}] horizon 自证通过（{label_mode} 口径重建截面超额，"
+              f"H={PREDICTED_HORIZON}，{len(votes)}/{len(probes)} 探针投票）")
         return PREDICTED_HORIZON
-    actual = "无法自证" if not detected else f"H={detected}"
     raise PredictionHorizonError(
-        f"horizon 自证失败（真实 horizon {actual}，label_mode={label_mode}）: {preds_path}，"
+        f"horizon 自证失败（真实 horizon H={distinct}，label_mode={label_mode}）: {preds_path}，"
         f"期望 H={PREDICTED_HORIZON}")
 
 
@@ -253,6 +275,23 @@ def _peak_holdings(cache: dict, parquet: str, **params: Any) -> int:
     return peak
 
 
+def annualized_from_nav(nav: Any, trading_days_per_year: int = STRATEGY_DAYS_PER_YEAR) -> float:
+    """按指定年化基数把净值序列折成年化收益。
+
+    为什么不用 ``backtest.engine.nav_metrics["annual"]``：它硬编码 252 天，
+    而策略侧 ``account_evaluation`` 走 core ``MetricMethodology``（默认 242 天）。
+    两个基数直接相减会制造 0.3~2.0 pp 的伪超额（收益越高偏差越大），
+    足以让接近 0 的超额发生符号翻转，必须与策略同源。
+    """
+    nav = np.asarray(nav, dtype=np.float64)
+    if len(nav) < 2:
+        return 0.0
+    n = len(nav) - 1
+    if not np.isfinite(nav[0]) or nav[0] <= 0 or not np.isfinite(nav[-1]):
+        return 0.0
+    return float((nav[-1] / nav[0]) ** (trading_days_per_year / n) - 1.0)
+
+
 def _record(metrics: dict, benchmark_annual: float, **params: Any) -> dict:
     """单点指标行；``annual`` 与 ``annualized_return`` 同源（engine 只给后者）。"""
     annual = float(metrics.get("annualized_return", 0.0))
@@ -265,6 +304,7 @@ def _record(metrics: dict, benchmark_annual: float, **params: Any) -> dict:
         "max_drawdown": float(metrics.get("max_drawdown", 0.0)),
         "turnover": float(metrics.get("turnover", 0.0)),
         "excess": annual - benchmark_annual,
+        "days_per_year": STRATEGY_DAYS_PER_YEAR,
     })
     return row
 
@@ -290,10 +330,13 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     resolved_index_dir = index_dir or (
         DEFAULT_INDEX_DIR_WIN if sys.platform == "win32" else DEFAULT_INDEX_DIR_POSIX)
     index_dates, index_close = load_index(resolved_index_dir, DEFAULT_BENCHMARK)
-    benchmark = nav_metrics(benchmark_index_nav(index_dates, index_close, days))
-    bench_annual = float(benchmark["annual"])
+    bench_nav = benchmark_index_nav(index_dates, index_close, days)
+    # 与策略同基数（core MetricMethodology 默认 242），不用 nav_metrics 的硬编码 252。
+    bench_annual = annualized_from_nav(bench_nav)
+    bench_annual_252 = float(nav_metrics(bench_nav)["annual"])
     print(f"\n[{fold.name}] test 窗 {fold.test_start}~{fold.test_end} "
-          f"({len(days)} 天) 基准 {DEFAULT_BENCHMARK} annual={bench_annual:+.4f}")
+          f"({len(days)} 天) 基准 {DEFAULT_BENCHMARK} annual={bench_annual:+.4f}"
+          f"（{STRATEGY_DAYS_PER_YEAR} 天口径；252 天口径为 {bench_annual_252:+.4f}）")
 
     target_rows: list[dict] = []
     for target_size in TARGET_SIZE_GRID:
@@ -328,7 +371,11 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         "fold": fold.as_dict(),
         "preds": str(npz),
         "test_days": len(days),
-        "benchmark": {"index": DEFAULT_BENCHMARK, **benchmark},
+        "benchmark": {"index": DEFAULT_BENCHMARK,
+                      "annual": bench_annual,
+                      "annual_252_basis": bench_annual_252,
+                      "days_per_year": STRATEGY_DAYS_PER_YEAR,
+                      "nav_points": len(bench_nav)},
         "primary": {"target": dict(primary_target), "rolling": dict(primary_rolling)},
         "grid": {"target": target_rows, "rolling": rolling_rows},
     }
@@ -401,20 +448,29 @@ def _neighborhood_pass(payload: dict, mode: str) -> dict:
 
 
 def summarize(out_root: str = "logs/walkforward") -> dict:
-    """扫全部折 backtest.json，计算预注册 §5 的 10 条判据并打印矩阵。"""
+    """扫验收折 backtest.json，计算预注册 §5 的 10 条判据并打印矩阵。
+
+    只消费 ``ACCEPTANCE_FOLDS``（F1–F8，test 窗全部早于 2026-01-01）；
+    F9/F10 的 test 窗跨入 2026-01~08 烧样本，预注册 §2.1 明令不得进入判据计算，
+    因此即使它们存在 ``backtest.json`` 也只打印为诊断、不参与任何判据。
+    """
     root = Path(out_root)
     payloads: dict[str, dict] = {}
-    for fold in FOLDS:
+    for fold in ACCEPTANCE_FOLDS:
         path = root / fold.name / "backtest.json"
         if path.is_file():
             payloads[fold.name] = json.loads(path.read_text(encoding="utf-8"))
-    missing = [name for name in FOLD_NAMES if name not in payloads]
+    missing = [name for name in ACCEPTANCE_FOLD_NAMES if name not in payloads]
     if not payloads:
-        raise FileNotFoundError(f"{root} 下没有任何 backtest.json")
+        raise FileNotFoundError(f"{root} 下没有任何验收折 backtest.json（F1–F8）")
 
+    diagnostic_present = [fold.name for fold in DIAGNOSTIC_FOLDS
+                          if (root / fold.name / "backtest.json").is_file()]
     fold_results = {name: _fold_criteria(payload) for name, payload in payloads.items()}
     summary: dict[str, Any] = {"out_root": str(root), "missing_folds": missing,
-                               "folds_present": list(payloads), "per_fold": fold_results,
+                               "folds_present": list(payloads),
+                               "diagnostic_folds_excluded": diagnostic_present,
+                               "per_fold": fold_results,
                                "criteria": {}}
 
     print("\n" + "=" * 96)
@@ -423,7 +479,7 @@ def summarize(out_root: str = "logs/walkforward") -> dict:
               f"{'rolling年化':>11} {'rolling超额':>12} {'peak':>5}")
     print(header)
     print("-" * len(header))
-    for name in FOLD_NAMES:
+    for name in ACCEPTANCE_FOLD_NAMES:
         if name not in fold_results:
             print(f"{name:<4} {'(缺 backtest.json)':>0}")
             continue
@@ -432,6 +488,9 @@ def summarize(out_root: str = "logs/walkforward") -> dict:
         print(f"{name:<4} {t['annualized_return']:>+10.4f} {t['excess']:>+11.4f} "
               f"{t['peak_holdings']:>5} {r['annualized_return']:>+11.4f} "
               f"{r['excess']:>+12.4f} {r['peak_holdings']:>5}")
+    if diagnostic_present:
+        print(f"[诊断折已排除出判据] {diagnostic_present}（test 窗跨 2026-01~08 烧样本，"
+              f"预注册 §2.1）")
 
     for mode in ("target", "rolling"):
         excesses = [fold_results[name][mode]["excess"] for name in fold_results]
@@ -498,7 +557,8 @@ def summarize(out_root: str = "logs/walkforward") -> dict:
     print("\n" + "=" * 96)
     print("预注册 §5 判据（只计算与报告，不做最终宣布）")
     if missing:
-        print(f"注意：仅 {len(payloads)}/10 折就位，下列判据基于部分折，不得作为结论")
+        print(f"注意：验收折仅 {len(payloads)}/{len(ACCEPTANCE_FOLD_NAMES)} 就位"
+              f"（缺 {missing}），下列判据基于部分折，不得作为结论")
     for mode in ("target", "rolling"):
         c = summary["criteria"][mode]
         print(f"\n[{mode}]")
@@ -542,7 +602,6 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    args.out_root
     if args.summary:
         summarize(args.out_root)
         return 0

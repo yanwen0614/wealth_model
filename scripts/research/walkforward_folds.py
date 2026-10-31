@@ -10,6 +10,12 @@
 
 ``test`` 窗 10 折两两不重叠、首尾相接覆盖 2021-10-01~2026-09-30。
 
+**验收只用 F1–F8**：其 test 窗全部早于 2026-01-01，不触碰 2026-01~08 烧样本红线。
+F9/F10 的 test 窗跨入烧样本区间，仅作诊断，不得进入判据计算（见预注册 §2.1）。
+
+数据可用边界：F60 止于 2026-08-31，标签需 t+11 个交易日 → 可算标签日最晚 2026-08-14，
+故 F10 的 test 窗实际被截断到 2026-08-14（见预注册 §2.2）。
+
 用法：
   uv run --project . python -m scripts.research.walkforward_folds \
       --out logs/walkforward/folds.json
@@ -24,8 +30,12 @@ from datetime import date, timedelta
 from pathlib import Path
 
 __all__ = [
+    "ACCEPTANCE_FOLDS",
+    "ACCEPTANCE_FOLD_NAMES",
+    "BURNED_SAMPLE_START",
     "COVERAGE_END",
     "COVERAGE_START",
+    "DIAGNOSTIC_FOLDS",
     "FOLDS",
     "TRAIN_START",
     "Fold",
@@ -37,6 +47,8 @@ TRAIN_START = "2013-01-01"
 # 10 个 test 窗拼接后的理论覆盖区间（预注册 §2「合计…覆盖 2021-10 ~ 2026-09」）。
 COVERAGE_START = "2021-10-01"
 COVERAGE_END = "2026-09-30"
+# 烧样本红线起点：test 窗触达该日期及之后的折只能作诊断，不得用于验收（预注册 §2.1）。
+BURNED_SAMPLE_START = "2026-01-01"
 
 
 @dataclass(frozen=True)
@@ -81,6 +93,14 @@ def _as_date(value: str) -> date:
 
 def _next_day(value: str) -> str:
     return (_as_date(value) + timedelta(days=1)).isoformat()
+
+
+# test_end 早于烧样本红线起点 → 验收折（预注册 §2.1）。
+ACCEPTANCE_FOLDS: tuple[Fold, ...] = tuple(
+    fold for fold in FOLDS if _as_date(fold.test_end) < _as_date(BURNED_SAMPLE_START)
+)
+DIAGNOSTIC_FOLDS: tuple[Fold, ...] = tuple(fold for fold in FOLDS if fold not in ACCEPTANCE_FOLDS)
+ACCEPTANCE_FOLD_NAMES: tuple[str, ...] = tuple(fold.name for fold in ACCEPTANCE_FOLDS)
 
 
 def get_fold(name: str) -> Fold:

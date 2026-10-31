@@ -64,6 +64,9 @@ CENTERS = np.asarray(DEFAULT_CENTERS, dtype=np.float64)
 DEFAULT_PARQUET = train_entry.config["PARQUET_PATH"]
 # RankIC 逐日截面最小样本数：低于此值的日子跳过（退化截面 RankIC 无意义）。
 MIN_CROSS_SECTION = 30
+# 预注册 §3.1：每股票训练窗口均匀下采样上限（纯算力约束；None = 全量）。
+# 全量 9.2M 窗口约 56 分钟/epoch，8 折不可行；250 窗口/股 → 约 1.3M，时序覆盖不变。
+DEFAULT_MAX_WINDOWS_PER_CODE: int | None = 250
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -79,6 +82,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run-suffix", default=None, help="run 目录后缀，默认 _s<seed>")
     p.add_argument("--num_workers", type=int, default=4, help="DataLoader workers")
     p.add_argument("--max_codes", type=int, default=None, help="调试：仅取前 N 只股票")
+    p.add_argument("--max_windows_per_code", type=int, default=DEFAULT_MAX_WINDOWS_PER_CODE,
+                   help=f"每股训练窗口均匀下采样上限（预注册 §3.1，默认 {DEFAULT_MAX_WINDOWS_PER_CODE}；"
+                        "传 0 表示不限=全量，约 56 分钟/epoch）")
     p.add_argument("--batch_size", type=int, default=256, help="batch（预注册 256）")
     p.add_argument("--lr", type=float, default=3e-4, help="AdamW lr（预注册 3e-4）")
     p.add_argument("--early_stop_metric", choices=["rank_ic", "val_loss"], default="rank_ic",
@@ -103,7 +109,8 @@ def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, argparse.Namespa
 
 def build_fold_args(base: argparse.Namespace, fold: Fold, *, seed: int, patience: int,
                     epochs: int, lr: float, batch_size: int, num_workers: int,
-                    max_codes: int | None = None) -> argparse.Namespace:
+                    max_codes: int | None = None,
+                    max_windows_per_code: int | None = DEFAULT_MAX_WINDOWS_PER_CODE) -> argparse.Namespace:
     """在 train 参数基础上写死单折窗口与预注册超参（生产口径）。"""
     args = argparse.Namespace(**vars(base))
     args.train_start = fold.train_start
@@ -120,6 +127,8 @@ def build_fold_args(base: argparse.Namespace, fold: Fold, *, seed: int, patience
     args.batch_size = batch_size
     args.num_workers = num_workers
     args.max_codes = max_codes
+    # 预注册 §3.1：每股票均匀下采样到该窗口数（纯算力约束，不改变时序覆盖）。
+    args.max_windows_per_code = max_windows_per_code
     args.normalize = "relative"
     args.rolling_scope = "e5"
     args.label_mode = "excess"
@@ -268,9 +277,12 @@ def _setup_logging(run_dir: Path) -> logging.Logger:
 
 def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespace) -> Path | None:
     """训练单折；返回产物目录（dry-run 返回 None）。"""
+    # 0 = 不限（全量窗口），与 ParquetDataConfig 的 None 语义对齐。
+    windows_cap = None if not opts.max_windows_per_code else int(opts.max_windows_per_code)
     args = build_fold_args(base_args, fold, seed=opts.seed, patience=opts.patience,
                            epochs=opts.epochs, lr=opts.lr, batch_size=opts.batch_size,
-                           num_workers=opts.num_workers, max_codes=opts.max_codes)
+                           num_workers=opts.num_workers, max_codes=opts.max_codes,
+                           max_windows_per_code=windows_cap)
     suffix = opts.run_suffix if opts.run_suffix is not None else f"_s{opts.seed}"
     run_dir = Path(opts.out_root) / fold.name / f"run{suffix}"
 
