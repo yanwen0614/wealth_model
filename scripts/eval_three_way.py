@@ -19,16 +19,21 @@
   - 不改训练链路；只读评估。
   - val 与 test 日期边界由 CLI 显式给出，默认与现有缓存一致。
   - 阈值只在 val 上定，绝不在 test 上二次择优。
+  - ``--horizon`` 默认 ``backtest.cnn_adapter.predictions.PREDICTED_HORIZON``（当前 10）；
+    产出的预测缓存 ``true_ret`` 必须与该常量一致，否则 ``scripts/run_backtest.load_preds``
+    的 horizon 自证会拒绝该 npz；显式传其它值会告警并产出 H≠PREDICTED_HORIZON 的缓存。
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import warnings
 from argparse import Namespace
 
 import numpy as np
 
+from backtest.cnn_adapter.predictions import PREDICTED_HORIZON
 from data.labels import rank_ic
 from data.schema import validate_prediction_cache_arrays
 
@@ -154,11 +159,11 @@ def calibrate_threshold(exp: np.ndarray, true: np.ndarray,
 
 
 def absolute_return(exp: np.ndarray, true: np.ndarray, dates: np.ndarray,
-                    topn: int = 20, horizon: int = 5,
+                    topn: int = 20, horizon: int = PREDICTED_HORIZON,
                     min_xs: int = MIN_CROSS_SECTION) -> dict:
     """等权 TopN 组合绝对收益（逐决策日 + 非重叠经济口径）。
 
-    - 逐决策日组合收益 = 当日 TopN 的 mean(true_ret)（5 日 open-open 收益）。
+    - 逐决策日组合收益 = 当日 TopN 的 mean(true_ret)（horizon 日 open-open 收益）。
     - 经济口径（非重叠）：每 horizon+1 个决策日取一次，复利得净值（避免持有期重叠重复计数）。
     - 同时报告重叠口径净值仅作参考。
     """
@@ -336,6 +341,18 @@ def format_report(val_m: dict, test_m: dict, calib: dict, meta: dict) -> str:
     return "\n".join(lines)
 
 
+def warn_on_horizon_mismatch(horizon: int) -> None:
+    """显式 H≠PREDICTED_HORIZON 时告警：产出缓存会被下游 horizon 自证拒绝。"""
+    if horizon != PREDICTED_HORIZON:
+        warnings.warn(
+            f"--horizon {horizon} ≠ PREDICTED_HORIZON={PREDICTED_HORIZON}："
+            "本次产出的预测缓存 true_ret 为 H≠谱系常量，"
+            "scripts/run_backtest.load_preds 的 horizon 自证会拒绝该缓存",
+            UserWarning,
+            stacklevel=2,
+        )
+
+
 def parse_args():
     p = argparse.ArgumentParser(description="严格 train/val/test 三分评估 + 阈值样本外校准")
     p.add_argument("--val_start", default=VAL_START)
@@ -349,7 +366,9 @@ def parse_args():
     p.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
     p.add_argument("--parquet", default="Z:/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet")
     p.add_argument("--seq_len", type=int, default=60)
-    p.add_argument("--horizon", type=int, default=5)
+    p.add_argument("--horizon", type=int, default=PREDICTED_HORIZON,
+                   help=f"预测 horizon（默认 {PREDICTED_HORIZON}，与 adapter 谱系常量一致）；"
+                        "产出缓存的 true_ret 必须与 PREDICTED_HORIZON 一致，否则下游 run_backtest 自证会拒绝")
     p.add_argument("--batch_size", type=int, default=1024)
     p.add_argument("--num_workers", type=int, default=0)
     p.add_argument("--max_codes", type=int, default=0, help="0=全市场（推理模式）")
@@ -369,6 +388,7 @@ def parse_args():
 
 def main():
     args = parse_args()
+    warn_on_horizon_mismatch(args.horizon)
     if args.run_inference:
         common = {"parquet": args.parquet, "seq_len": args.seq_len, "horizon": args.horizon,
                   "batch_size": args.batch_size, "num_workers": args.num_workers, "device": args.device,

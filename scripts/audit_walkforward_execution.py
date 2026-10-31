@@ -181,6 +181,9 @@ def main() -> None:
     parser.add_argument("--evaluation-label-mode", choices=("absolute", "excess"), default="absolute")
     args = parser.parse_args()
     raw = np.load(args.preds, allow_pickle=False)
+    # 不传 parquet：本脚本已用 _verify_label_endpoints 按 --evaluation-label-mode
+    # 逐样本核验 open[t+1]→open[t+11]（excess 模式先扣当日截面均值），
+    # 而 load_preds 的 horizon 自证只认 absolute 口径，传 parquet 会在 excess 下误拒。
     preds = load_preds(str(args.preds))
     pred_days = np.unique(raw["dates"]).astype("datetime64[D]")
     start, end = str(pred_days[0]), str(pred_days[-1])

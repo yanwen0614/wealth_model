@@ -22,6 +22,7 @@ import sys
 import time
 
 import numpy as np
+import pandas as pd
 
 from backtest.cnn_adapter.common import (
     UNIFIED_BUY_RATE,
@@ -62,10 +63,174 @@ ADAPTER_ENGINE_NAME = "cnn_adapter"
 ADAPTER_EVAL_VERSION = "scripts/run_backtest@n01"
 
 
-def load_preds(path: str) -> dict:
-    z = np.load(path, allow_pickle=False)
-    arrays = {key: z[key] for key in PREDICTION_CACHE_KEYS if key in z.files}
+class PredictionHorizonError(ValueError):
+    """预测缓存 true_ret 的真实 horizon 与谱系常量不符/无法自证。"""
+
+
+# 自证候选 horizon：谱系常量优先，其余仅用于诊断「缓存真实是哪个 H」。
+_HORIZON_CANDIDATES = (PREDICTED_HORIZON, 5, 20, 1, 3, 60)
+# 复算是 float 计算 vs 缓存（生成侧 future_ret 曾以 float32 落盘）→ 必须留 float32 量化余量：
+# 相对 1e-6 足以吸收 float32 尾差，同时远小于 H=5 与 H=10 的收益差（通常 1e-3~1e-1）。
+_HORIZON_TOL_ABS = 1e-8
+_HORIZON_TOL_REL = 1e-6
+# 候选样本池：确定性均匀取样（首/中/末必然覆盖），最多复算 10 个可复算样本。
+_HORIZON_PROBE_POOL = 40
+_HORIZON_PROBE_MAX = 10
+
+
+def _horizon_probe_indices(n: int) -> list[int]:
+    """确定性均匀取样下标（升序去重，含首末）；空缓存返回空列表。"""
+    if n <= 0:
+        return []
+    count = min(n, _HORIZON_PROBE_POOL)
+    return sorted({int(i) for i in np.linspace(0, n - 1, count, dtype=np.int64)})
+
+
+def _probe_budget(indices: list[int]) -> list[int]:
+    """从候选下标里再均匀抽 ``_HORIZON_PROBE_MAX`` 个（覆盖首/中/末，不只看前段）。"""
+    if len(indices) <= _HORIZON_PROBE_MAX:
+        return list(indices)
+    picked = sorted({int(i) for i in np.linspace(0, len(indices) - 1, _HORIZON_PROBE_MAX, dtype=np.int64)})
+    return [indices[i] for i in picked]
+
+
+def _close_enough(value: float, cached: float) -> bool:
+    """复算值 vs 缓存值：绝对/相对混合容差（吸收 float32 落盘量化）。"""
+    return abs(value - cached) <= _HORIZON_TOL_ABS + _HORIZON_TOL_REL * abs(cached)
+
+
+def _read_open_paths(parquet_path: str, codes: list[str]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """只读 4 列（code/kline_time/open/is_trading）并按 code 过滤，返回 {code: (dates, open)}。
+
+    成本：`pyarrow` 列裁剪 + ``filters=[("code", "in", codes)]`` 只物化涉及的少数 code
+    的 row group，不读整张 70 列宽表（12M 行全表 ≈ GB 级；本路径典型为 10 只 × 数千行）。
+    停牌合成行（``is_trading=False``，OHLC=NaN）在返回前剔除；每个 code 内按日期升序。
+    """
+    import pyarrow.parquet as pq
+
+    unique = sorted({str(code) for code in codes})
+    if not unique:
+        return {}
+    table = pq.read_table(parquet_path, columns=["code", "kline_time", "open", "is_trading"],
+                          filters=[("code", "in", unique)])
+    frame = table.to_pandas()
+    frame = frame[frame["is_trading"]]
+    frame = frame.assign(kline_time=pd.to_datetime(frame["kline_time"]))
+    frame = frame.sort_values(["code", "kline_time"])
+    paths: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for code, group in frame.groupby("code", sort=False):
+        paths[str(code)] = (
+            group["kline_time"].to_numpy().astype("datetime64[D]"),
+            group["open"].to_numpy(dtype=np.float64),
+        )
+    return paths
+
+
+def _probe_sample_return(dates: np.ndarray, open_arr: np.ndarray, day: np.datetime64,
+                         horizon: int) -> float | None:
+    """复算 ``open[t+1+h]/open[t+1]-1``；t/t+1/t+1+h 任一缺失或价格非正返回 None。"""
+    if horizon < 1:
+        return None
+    pos = int(np.searchsorted(dates, day, side="left"))
+    if pos >= len(dates) or dates[pos] != day:
+        return None
+    if pos + 1 + horizon >= len(open_arr):
+        return None
+    base = open_arr[pos + 1]
+    target = open_arr[pos + 1 + horizon]
+    if not np.isfinite(base) or not np.isfinite(target) or base <= 0:
+        return None
+    return float(target / base - 1.0)
+
+
+def _as_day(value) -> np.datetime64:
+    """日期统一到 datetime64[D]（npz 常见 datetime64[us]）。"""
+    return np.datetime64(value, "D")
+
+
+def _detect_cached_horizon(dates: np.ndarray, codes: np.ndarray, true_ret: np.ndarray,
+                           parquet_path: str) -> int | None:
+    """用 parquet 真值复算样本，返回缓存实际 horizon（无法判定返回 None）。
+
+    流程：在确定性均匀下标（首/中/末）里再抽 ``_HORIZON_PROBE_MAX`` 个跨区间的样本，
+    逐个跳过 ``true_ret`` 非有限 / parquet 无该 code / 无法复算的行，对每个可复算样本
+    找能命中的候选 h：
+
+    - 所有命中结论一致 → 返回该 h；
+    - 出现互相冲突的结论（同一缓存混装不同 horizon）→ 无法判定；
+    - 没有任何样本可复算 → 无法判定。
+    """
+    indices = _probe_budget(_horizon_probe_indices(len(true_ret)))
+    if not indices:
+        return None
+    paths = _read_open_paths(parquet_path, [str(codes[i]) for i in indices])
+    detected: list[int] = []
+    for pos in indices:
+        cached = float(true_ret[pos])
+        if not np.isfinite(cached):
+            continue
+        arrays = paths.get(str(codes[pos]))
+        if arrays is None:
+            continue
+        day = _as_day(dates[pos])
+        hits = [h for h in _HORIZON_CANDIDATES
+                if (value := _probe_sample_return(arrays[0], arrays[1], day, h)) is not None
+                and _close_enough(value, cached)]
+        if len(hits) != 1:
+            # 无命中 → 不可复算；多命中（价格在这两段完全持平）→ 不具区分力，都不是证据。
+            continue
+        detected.append(hits[0])
+        if len(set(detected)) > 1:
+            return None
+    if not detected:
+        return None
+    return detected[0]
+
+
+def verify_predicted_horizon(path: str, arrays: dict, parquet_path: str) -> None:
+    """强校验：缓存 ``true_ret`` 的真实 horizon 必须等于 ``PREDICTED_HORIZON``。
+
+    口径：``future_ret[t] = open[t+1+horizon]/open[t+1]-1``（``data.labels`` 同一公式）。
+    不符/无法自证抛 ``PredictionHorizonError``；调用方（CLI）转为 ``parser.error``。
+    """
+    detected = _detect_cached_horizon(np.asarray(arrays["dates"]), np.asarray(arrays["codes"]),
+                                      np.asarray(arrays["true_ret"], dtype=np.float64), parquet_path)
+    if detected == PREDICTED_HORIZON:
+        logger.info("预测缓存 horizon 自证通过: %s (H=%d)", path, PREDICTED_HORIZON)
+        return
+    actual = "无法自证 horizon（样本均停牌/缺失，无法判定）" if detected is None else f"H={detected}"
+    raise PredictionHorizonError(
+        f"预测缓存 horizon 自证失败（真实 horizon 为 {actual}）: {path}，"
+        f"期望 H={PREDICTED_HORIZON}（backtest.cnn_adapter.predictions.PREDICTED_HORIZON）；"
+        f"该参数不改变回测标签口径，回测始终按 H={PREDICTED_HORIZON} 计收益，"
+        f"用 H≠{PREDICTED_HORIZON} 的缓存会产出标称与真实不一致的 metrics。"
+        f"请用与 PREDICTED_HORIZON 一致的生成脚本重建缓存；"
+        f"若该缓存为 excess 标签（true_ret 已扣当日截面均值）或区间内样本均停牌/缺失，自证不适用")
+
+
+def load_preds(path: str, parquet_path: str | None = None) -> dict:
+    """读预测缓存 npz 并做 horizon 自证（T 强校验）。
+
+    自证口径（``parquet_path`` 非 None 时）：确定性取首/中/末等最多 40 个候选下标，
+    跳过 ``is_trading=False`` / t、t+1、t+1+H 缺 open 的样本，最多复算 10 个样本，
+    与缓存 ``true_ret`` 比较 ``open[t+1+h]/open[t+1]-1``：
+
+    - 命中 h=``PREDICTED_HORIZON`` → 通过；
+    - 命中其它 h → 报错并把检测到的 h 写进提示；
+    - 全部不可复算/不一致 → 报错提示「无法自证 horizon」并列出缓存路径与期望值。
+
+    成本：只读 parquet 的 4 列（code/kline_time/open/is_trading）并按涉及的少数
+    code 过滤，不读整张 70 列宽表；每次调用一次 parquet 扫描（典型 10 只 × 数千行）。
+
+    ``parquet_path`` 为 None 时退化为 warning（保留旧调用点向后兼容，不做静态自证）。
+    """
+    with np.load(path, allow_pickle=False) as z:
+        arrays = {key: z[key] for key in PREDICTION_CACHE_KEYS if key in z.files}
     validate_prediction_cache_arrays(arrays, path)
+    if parquet_path is None:
+        logger.warning("未提供 parquet，跳过预测缓存 horizon 自证（%s）", path)
+    else:
+        verify_predicted_horizon(path, arrays, parquet_path)
     return {"exp_ret": arrays["exp_ret"].astype(np.float64), "true_ret": arrays["true_ret"].astype(np.float64),
             "dates": arrays["dates"], "codes": arrays["codes"]}
 
@@ -123,7 +288,7 @@ def run_adapter_rolling(args, out_dir: str) -> None:
                "min_commission": args.min_commission,
                "index": args.benchmark_index, "models": {}}
     for path in args.preds:
-        preds = load_preds(path)
+        preds = load_preds(path, parquet_path=args.parquet)
         name = os.path.splitext(os.path.basename(path))[0]
         trade_days = np.unique(preds["dates"])
         bench, bm = _resolve_benchmark(args, trade_days)
@@ -180,7 +345,7 @@ def run_adapter_target(args, out_dir: str) -> None:
                 "min_edge_tail_ratio": args.min_edge_tail_ratio,
                 "stop_half": args.stop_half, "stop_full": args.stop_full, "models": {}}
     for path in args.preds:
-        preds = load_preds(path)
+        preds = load_preds(path, parquet_path=args.parquet)
         name = os.path.splitext(os.path.basename(path))[0]
         trade_days = np.unique(preds["dates"])
         bench, bm = _resolve_benchmark(args, trade_days)
@@ -227,7 +392,9 @@ def run_adapter_target(args, out_dir: str) -> None:
 
 
 def main(argv=None):
-    args = parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    _validate_horizon_flag(parser, args)
     if args.ohlc is not None:
         logger.warning("--ohlc 已废弃并被忽略（adapter 直读 --parquet 真实 OHLC，不走 ohlc 路径表）")
     if args.full_ohlc is not None:
@@ -241,13 +408,25 @@ def main(argv=None):
     os.makedirs(out_dir, exist_ok=True)
     if not args.parquet:
         raise ValueError("默认 adapter 路径需要 --parquet 指定 train parquet")
-    if args.mode == "target":
-        run_adapter_target(args, out_dir)
-        return
-    run_adapter_rolling(args, out_dir)
+    try:
+        if args.mode == "target":
+            run_adapter_target(args, out_dir)
+            return
+        run_adapter_rolling(args, out_dir)
+    except PredictionHorizonError as exc:
+        # horizon 自证失败：按 argparse 用法错误退出，提示含缓存路径/真实 H/期望 H。
+        parser.error(str(exc))
 
 
-def parse_args(argv=None):
+def _validate_horizon_flag(parser: argparse.ArgumentParser, args) -> None:
+    """--horizon 不参与回测：只接受与 adapter 谱系常量一致的显式声明（不一致立即报错）。"""
+    if args.horizon is not None and args.horizon != PREDICTED_HORIZON:
+        parser.error(f"--horizon 已锁定为 {PREDICTED_HORIZON}"
+                     f"（backtest.cnn_adapter.predictions.PREDICTED_HORIZON）：该参数不改变回测标签口径，"
+                     f"收到 --horizon {args.horizon}")
+
+
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="逐日回测报告（adapter 唯一路径；直读 parquet 真实 OHLC）")
     p.add_argument("--preds", nargs="+", required=True, help="preds npz 路径（exp_ret/true_ret/dates/codes），多个做模型对比")
     p.add_argument("--parquet", default=None, help="adapter 默认路径必填：train parquet（真实 OHLC）")
@@ -293,12 +472,13 @@ def parse_args(argv=None):
     p.add_argument("--full_ohlc", default=None, help="[已废弃] 旧全期日频矩阵 npz；显式传入仅告警并忽略")
     p.add_argument("--ohlc", default=None, help="[已废弃] 旧 ohlc 路径表 npz；显式传入仅告警并忽略")
     p.add_argument("--out_dir", default=None, help="默认 logs/backtest_<时间戳>")
-    args = p.parse_args(argv)
-    # --horizon 不参与回测：只接受与 adapter 谱系常量一致的显式声明（不一致立即报错，不静默忽略）。
-    if args.horizon is not None and args.horizon != PREDICTED_HORIZON:
-        p.error(f"--horizon 已锁定为 {PREDICTED_HORIZON}"
-                f"（backtest.cnn_adapter.predictions.PREDICTED_HORIZON）：该参数不改变回测标签口径，"
-                f"收到 --horizon {args.horizon}")
+    return p
+
+
+def parse_args(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    _validate_horizon_flag(parser, args)
     return args
 
 

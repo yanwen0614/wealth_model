@@ -20,8 +20,11 @@ scaler/mode 解析（与 eval_bins_mapping.load_eval_preprocessing 一致）：
   4. fallback 比例：<run_log_dir>/config.json -> preprocessing.rolling_audit（fallback_ratio/
      fallback_values/rolling_values；仅 rolling 有，per_code/relative 无此键）。
   5. winsor 统计：同一 rolling_audit（constant_iqr_values/missing_values/neutral_fallback_values）。
-回测口径（引用 backtest/engine.py，不重实现）：T 日决策→T+1 open 买入→T+6 open 卖出
-  （horizon=5，open-open 口径，详见 backtest/engine.py 模块 docstring 与 run_backtest.py NOTE）。
+回测口径（引用 backtest/engine.py，不重实现）：T 日决策→T+1 open 买入→T+1+horizon open 卖出
+  （horizon = ``backtest.cnn_adapter.predictions.PREDICTED_HORIZON``＝10，open-open 口径，
+  详见 backtest/engine.py 模块 docstring 与 run_backtest.py NOTE）。产出的预测缓存
+  ``true_ret`` 与 OHLC 路径表必须同用该常量，否则 ``scripts/run_backtest.load_preds``
+  的 horizon 自证会拒绝该缓存。
 
 E0–E5 / relative 评估命令（checkpoint 路径已按 scope 隔离，位置参数直接透传）：
   bash scripts/run_eval_full.sh logs/rolling_e0/<run>/best_model.pth 2026-01-01 2026-08-31
@@ -72,6 +75,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from backtest.cnn_adapter.cache import save_prediction_cache, validate_ohlc_path_arrays
+from backtest.cnn_adapter.predictions import PREDICTED_HORIZON
 from config.defaults import DEFAULT_BINS, DEFAULT_CENTERS, DEFAULT_PARQUET
 from data.dataset import ParquetDataConfig, ParquetDataset, _RollingDatasetState
 from data.scaler import PerCodeGroupedScaler, RelativeScaler
@@ -169,7 +173,7 @@ def build_scaler(
         ParquetDataConfig(
             parquet_path=parquet,
             seq_len=60,
-            horizon=5,
+            horizon=PREDICTED_HORIZON,
             bins=list(DEFAULT_BINS),
             batch_size=256,
             num_workers=0,
@@ -232,7 +236,7 @@ def run_inference(
         ParquetDataConfig(
             parquet_path=parquet,
             seq_len=seq_len,
-            horizon=5,
+            horizon=PREDICTED_HORIZON,
             bins=list(DEFAULT_BINS),
             batch_size=batch_size,
             num_workers=0,
@@ -356,7 +360,7 @@ def main():
         # T10 统一：OHLC 经 adapter market 单事实源直读 parquet 构建
         #（build_ohlc_path 为 market.build_ohlc_path_table 薄包装），
         # 落盘前经 validate_ohlc_path_arrays 校验，行数/日期与 parquet 一致。
-        ohlc = build_ohlc_path(parquet, start, end, horizon=5)
+        ohlc = build_ohlc_path(parquet, start, end, horizon=PREDICTED_HORIZON)
         validate_ohlc_path_arrays(ohlc, ohlc_out)
         os.makedirs(os.path.dirname(os.path.abspath(ohlc_out)), exist_ok=True)
         np.savez(ohlc_out, **ohlc)
@@ -370,7 +374,7 @@ def parse_args():
         description="全流程评估：scaler → 推理缓存 → OHLC 路径表。"
         "五项取数：IC/ICIR、top-bottom spread、换手成本后收益（run_backtest 逐笔费用模型）、"
         "fallback 比例与 winsor 统计（config.json preprocessing.rolling_audit）；"
-        "回测口径 T决策→T+1 open买→T+6 open卖见 backtest/engine.py。",
+        "回测口径 T决策→T+1 open买→T+1+PREDICTED_HORIZON open卖见 backtest/engine.py。",
     )
     p.add_argument("--checkpoint", default=None, help="best_model.pth，默认取最新")
     p.add_argument("--parquet", default=None, help="parquet 路径，默认从 config.json 读")

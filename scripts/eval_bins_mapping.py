@@ -11,6 +11,10 @@
 约束：不改 train.py 默认链路，不改 BINS/num_classes(52)；
   training/metrics.py 的 num_classes 默认 6 已过时，本脚本一律显式传参。
 
+horizon：``--horizon`` 默认 ``backtest.cnn_adapter.predictions.PREDICTED_HORIZON``（当前 10）。
+  产出缓存的 ``true_ret`` 必须与该常量一致，否则 ``scripts/run_backtest.load_preds`` 的
+  horizon 自证会拒绝该 npz；显式传其它值会告警并产出 H≠PREDICTED_HORIZON 的缓存。
+
 用法：
   uv run --project . python -m scripts.eval_bins_mapping --max_codes 20
   uv run --project . python -m scripts.eval_bins_mapping --checkpoint logs/run_xxx/best_model.pth
@@ -22,12 +26,14 @@ import glob
 import json
 import os
 import random
+import warnings
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
 from backtest.cnn_adapter.cache import save_prediction_cache
+from backtest.cnn_adapter.predictions import PREDICTED_HORIZON
 from config.defaults import DEFAULT_BINS, DEFAULT_CENTERS
 from data.dataset import ParquetDataConfig, ParquetDataset, _RollingDatasetState
 from data.labels import rank_ic
@@ -302,6 +308,14 @@ def build_val_loader(args, preprocessing: EvalPreprocessing) -> tuple[DataLoader
 @torch.no_grad()
 def evaluate(args) -> dict:
     set_seed(args.seed)
+    if args.horizon != PREDICTED_HORIZON:
+        warnings.warn(
+            f"--horizon {args.horizon} ≠ PREDICTED_HORIZON={PREDICTED_HORIZON}："
+            "本次产出的预测缓存 true_ret 为 H≠谱系常量，"
+            "scripts/run_backtest.load_preds 的 horizon 自证会拒绝该缓存",
+            UserWarning,
+            stacklevel=2,
+        )
     ckpt_path = resolve_checkpoint(args.checkpoint)
     print(f"[eval] checkpoint: {ckpt_path}")
     preprocessing = load_eval_preprocessing(ckpt_path, args.scaler_path, getattr(args, "rolling_scope", None))
@@ -539,7 +553,9 @@ def parse_args():
     p.add_argument("--feature_cols", nargs="*", default=None,
                    help="特征列列表；默认 None 自动推导")
     p.add_argument("--seq_len", type=int, default=60)
-    p.add_argument("--horizon", type=int, default=5)
+    p.add_argument("--horizon", type=int, default=PREDICTED_HORIZON,
+                   help=f"预测 horizon（默认 {PREDICTED_HORIZON}，与 adapter 谱系常量一致）；"
+                        "产出缓存的 true_ret 必须与 PREDICTED_HORIZON 一致，否则下游 run_backtest 自证会拒绝")
     p.add_argument("--batch_size", type=int, default=512)
     p.add_argument("--num_workers", type=int, default=0)
     p.add_argument("--preds_cache", default=None, help="逐样本预测缓存 npz 路径 (exp_ret/true_ret/dates/codes，codes 为逐样本股票代码)")
