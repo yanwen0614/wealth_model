@@ -36,6 +36,10 @@ uv run --project . python train.py [选项]
 | `--batch_size N` | 256 | batch size |
 | `--lr LR` | 3e-4 | 学习率 |
 | `--patience N` | 10 | 早停耐心轮数 |
+| `--scheduler NAME` | `CosineWarmup` | LR 调度器（可选 `CosineAnnealingWarmRestarts` / `ReduceLROnPlateau`） |
+| `--normalize MODE` | `relative` | 归一化模式（`relative` / `per_code` / `rolling`） |
+| `--no-cs_rank` / `--no-mkt-factors` | 开 | 关闭后 `F` 从 80 回落到 53 |
+| `--featurenum N` | 实测派生 | 显式≠实测值直接 raise |
 | `--num_workers N` | 4 | DataLoader worker 数 |
 | `--seq_len N` | 60 | 序列长度 |
 | `--horizon N` | 10 | 预测 horizon（日） |
