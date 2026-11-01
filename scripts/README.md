@@ -112,7 +112,7 @@ uv run --project . python scripts/eval_bins_mapping.py [选项]
 uv run --project . python scripts/build_ohlc_path.py [选项]
 ```
 
-为逐日回测生成 (code, 标签日) → 买入价 / 卖出价 / 持仓天数 的 npz 表。
+生成 (code, 标签日) → 买入价 / 卖出价 / 持仓天数的 npz 表。**当前 adapter 回测直读 parquet 真实 OHLC，本表仅历史兼容**（`CnnMarketDataProvider(ohlc_path=...)` 传入即 DeprecationWarning）。
 
 | 选项 | 默认 | 说明 |
 |------|------|------|
@@ -154,19 +154,20 @@ uv run --project . python scripts/plot_topn_curve.py \
 
 ## `scripts/run_backtest.py` — 逐日回测
 
-回测时序固定为 T 日决策、T+1 open 买入、T+1+horizon open 卖出（默认 horizon=10，即 T+11 open）。输入预测缓存和 OHLC 路径表必须
+回测时序固定为 T 日决策、T+1 open 买入、T+1+horizon open 卖出（默认 horizon=10，即 T+11 open）。输入预测缓存与 `--parquet` 必须
 来自同一 open-open 口径；旧 close-close 缓存不可混用。
 
 ```
 uv run --project . python scripts/run_backtest.py \
   --preds logs/preds_a.npz logs/preds_b.npz \
-  --ohlc logs/ohlc_path_val.npz
+  --parquet "Z:/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet" \
+  --index_dir Z:/prd/kline_index/day --topn 10 --out_dir logs/bt_check
 ```
 
 | 选项 | 说明 |
 |------|------|
 | `--preds` | 一个或多个 preds npz |
-| `--ohlc` | `build_ohlc_path.py` 产出的 ohlc 路径表 |
+| `--ohlc` | **已废弃**：adapter 直读 `--parquet` 真实 OHLC，显式传入仅告警并忽略 |
 | `--mode` | `rolling`（默认 TopN 固定持有）或 `target`（目标持仓数） |
 | `--target_size N` | target 模式下的目标持仓数 |
 | `--sell_buffer N` | target 模式的缓冲池大小（默认 500） |
