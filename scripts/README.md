@@ -183,8 +183,9 @@ uv run --project . python scripts/run_backtest.py \
 | `--transfer_rate F` | 过户费费率（默认 0.00001，双边） |
 | `--cost_rate F` | **已废弃**：显式传入仅告警并忽略 |
 
-费用为逐笔 A 股模型：买入佣金 `max(成交额×buy_rate, min_commission)`；卖出费用
-`max(成交额×sell_rate, min_commission) + 成交额×stamp_rate`。
+费用为逐笔 A 股模型（常量见 `backtest/cnn_adapter/common.py` `UNIFIED_*`）：买入
+`max(成交额×buy_rate, min_commission) + 成交额×transfer_rate`；卖出
+`max(成交额×sell_rate, min_commission) + 成交额×stamp_rate + 成交额×transfer_rate`。
 
 基准为大盘指数 close-to-close 涨跌幅（不收费率），超额 = 策略 annual − 指数 annual；
 指数文件缺失显式报错，区间无数据则告警并跳过基准。输出：`metrics.json`（含 benchmark、
