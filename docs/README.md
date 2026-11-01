@@ -31,7 +31,6 @@
 | `neighborhood_validation_20261031.md` | 2025 参数邻域验证实测：`target` 高原全正但单点排名不稳、`rolling` 全负；复现脚本在 `scripts/research/` |
 | `data_boundary_20261101.md` | 训练数据可用边界实测：F60 止于 2026-08-31、可算标签日止于 2026-08-14、延伸不可行的原因 |
 
-
 ### `review_20261030/` — 本轮工程整理的结论
 
 **入口 = `review_20261030/README.md`**
