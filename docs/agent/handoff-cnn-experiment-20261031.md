@@ -22,8 +22,9 @@
 - 仍不算达标：只有 115 个样本外交易日、信号源头 checkpoint 已丢失无法重生成、
   收益集中在少数月份（2025-08 单月贡献绝对收益大头）
 
-**下一轮最高优先级**：给 `run_backtest.load_preds()` 加 horizon 自证。11 个 npz 里 6 个是 H=5，
-而它不校验 —— 喂错会静默产出口径错误的 metrics（见 §5.7）。
+**horizon 自证已落地**（`343cc71`）：`run_backtest.load_preds()` 现会对 `true_ret` 复算校验真实 horizon，
+不符直接 `parser.error`；`eval_bins_mapping.py` / `eval_three_way.py` / `run_eval_pipeline.py` 的 `--horizon`
+默认已统一为 `PREDICTED_HORIZON=10`。仍存在的坑见 §5.7。
 
 ---
 
@@ -146,7 +147,7 @@ ValueError: self-check 失败：因子整列NaN（非白名单） pe
   只能用于调试链路，**不得用于验收判定**。
 - 若确实需要新信号，只能重新训练 + 导出 npz（见 §4.3 链路说明），不能从现有 npz 拼接。
 
-#### npz 真实 horizon（必须核对，`run_backtest` 不校验）
+#### npz 真实 horizon（下表是 `load_preds` 加自证之前的存量测量；现在 `load_preds` 会自动拦 H≠10）
 
 用 parquet 真实 OHLC 反推 `true_ret`（对照 `open[t+1+h]/open[t+1]-1`，h=5 与 h=10），
 11 个 npz 实测结果：
@@ -158,15 +159,13 @@ ValueError: self-check 失败：因子整列NaN（非白名单） pe
 
 （判定依据是「两个假设的误差差 6 个数量级以上」，不是阈值调参；上表分类无歧义。）
 
-**陷阱**：`run_backtest` 的 `load_preds()` 只校验四键与长度，**不校验 `true_ret` 的真实 horizon**。
-把上表下半部分（H=5）喂给它，会产出一份 `provenance.horizon="10"`、`config_hash` 含 10 的
-metrics.json，但底层标签是 H=5 —— 看上去合规、实际口径错。
-本轮只用 `preds_fullA_2025.npz`（已确认 H=10）。
+**已修复**：`load_preds(path, parquet_path)` 现在会复算 `open[t+1+h]/open[t+1]-1` 与缓存 `true_ret` 比对，
+H≠`PREDICTED_HORIZON` 时抛 `PredictionHorizonError` 并由 CLI 转 `parser.error`；仅当不传 `parquet_path` 时退化为 warning。
+把上表下半部分（H=5）喂给带 `--parquet` 的调用会被拦下。
 
-**重新生成 npz 时必须显式 `--horizon 10`**：`scripts/eval_bins_mapping.py` 的 `--horizon`
-默认仍是 5，不传就会产出 H=5 缓存（同 `scripts/eval_three_way.py`、`scripts/run_eval_pipeline.py`）。
-
-**根治方案见 §5.7**（给 `load_preds` 加 horizon 自证，是下一轮最高优先级项）。
+**重新生成 npz**：`scripts/eval_bins_mapping.py` / `eval_three_way.py` / `run_eval_pipeline.py` 的 `--horizon`
+默认均为 `backtest.cnn_adapter.predictions.PREDICTED_HORIZON`（当前 10）；显式传其它值会告警，
+且下游 `load_preds` 自证会拒绝该缓存。
 
 ### 4.2 核心判据（这是本轮的定义）
 
@@ -255,8 +254,8 @@ rolling `topn=10` → 年化 **-44.51%**、超额 **-42.65%**；同期基准 `00
 
 - `run_backtest.py` **默认指数目录不存在**，必须显式 `--index_dir Z:/prd/kline_index/day`
 - `--horizon` 只能是 10（不传或传 10 等价，其它值直接报错退出）
-- **`run_backtest` 不校验 `--preds` 的真实 horizon**：它只看 `exp_ret/true_ret/dates/codes` 四键，
-  不会发现 `true_ret` 是 H=5 还是 H=10。用错缓存会产出一份「标称 H=10、实际 H=5」的 metrics
+- **`run_backtest` 会校验 `--preds` 的真实 horizon**（`343cc71` 起）：`load_preds(path, parquet_path)` 复算样本比对，
+  H≠10 直接 `parser.error`。**前提是传了 `--parquet`**——不传则退化为 warning 静默放行（§5.7）
 - 历史 `config_hash` 与改动前不可比（`horizon` 入参变过），跨版本对比用 `data_fingerprint`
 
 细节与实测证据见 §5.6。第 3 条的具体清单见 §4.1 下方「npz 真实 horizon」表。
@@ -423,28 +422,19 @@ uv run --project . python -m scripts.run_backtest `
 - 已实测：rolling top10 在 `preds_fullA_2026.npz` 上改动前后 P&L 逐项相同
   （annual -0.4451 / sharpe -2.513 / mdd 0.4136 / final_nav 695813.51 / 超额 -0.4265），只有 `config_hash` 变
 
-### 5.7 下一轮优先做：给 `load_preds` 加 horizon 自证
+### 5.7 horizon 自证现状（已实现，343cc71）
 
-**这是本轮遗留的最高优先级项**，因为它会静默污染任何后续实验，且不会被任何现有测试拦住。
+`scripts/run_backtest.py` 的 `load_preds(path, parquet_path)` 会先做 horizon 自证：
 
-问题：`scripts/run_backtest.py` 的 `load_preds()` 只校验 `exp_ret/true_ret/dates/codes` 四键与长度，
-**不校验 `true_ret` 的真实 horizon**。11 个 npz 里 6 个是 H=5（见 §4.1 表），
-喂进去会产出一份 `provenance.horizon="10"`、`config_hash` 含 10 的 metrics.json，但底层标签是 H=5。
+- 确定性挑最多 40 个候选下标，跳过 `is_trading=False` / t、t+1、t+1+H 缺 `open` 的样本，最多复算 10 个；
+- 逐个比 `open[t+1+h]/open[t+1]-1` 与缓存 `true_ret`，命中 `PREDICTED_HORIZON` 才通过；
+- 命中其它 h 或全部不可复算 → 抛 `PredictionHorizonError`，CLI 转 `parser.error`（提示含缓存路径、检测到的 h、期望 h）；
+- `parquet_path=None` 时退化为 warning（仅向后兼容的旧调用点，不做静态自证）。
 
-为什么是本次改动让它变危险：`PREDICTED_HORIZON` 从 5 改成 10 之前，常量与 H=5 缓存至少自洽；
-改成 10 之后，H=5 缓存被贴上 H=10 标签 —— **从「不精确」变成「主动错标」**。
+**残留风险**：不传 `parquet_path` 的调用点仍会静默放行 H≠10 缓存。新脚本一律显式传 parquet。
+`preds_fullA_2025.npz` 的源头 checkpoint 已丢失（§4.1），校验只能靠自证，不能靠重生成。
 
-建议实现（二选一，前者强、后者弱）：
-
-1. **自证**：`load_preds()` 读 parquet 复算 2–3 个样本的 `open[t+1+h]/open[t+1]-1`，
-   与缓存的 `true_ret` 对齐；h 取 `PREDICTED_HORIZON` 时误差应 ≤1e-8，
-   否则 `parser.error` 提示「缓存真实 horizon 与谱系常量不符」
-2. **告警**：消费 H≠10 缓存时打 warning（弱，但零风险）
-
-注意：`preds_fullA_2025.npz` 的源头 checkpoint 已丢失（§4.1），
-**不要试图通过「重新生成一份正确的」来绕过这个问题** —— 只能是加校验。
-
-完整风险清单（含 R2 生成脚本默认 5、R3 双字面量）见
+完整历史风险清单（含 R2 生成脚本默认 5、R3 双字面量）见
 `docs/agent/task/20261031_1700_test-baseline-drift_archive/REPORT.md` 的「遗留风险」章。
 
 ---
@@ -460,7 +450,7 @@ uv run --project . python -m scripts.run_backtest `
 5. 不加回方向择时门（已有三类独立负向证据）
 6. 不猜丢失文件内容、不把「无法评价」写成「可评价」
 7. **不把单点最优当结论**（这是本轮的核心判据，见 §4.2）
-8. **不拿 H=5 缓存当 H=10 用**：喂 `--preds` 前先核对真实 horizon（§4.1 表）；`load_preds` 不会替你拦
+8. **不拿 H=5 缓存当 H=10 用**：`load_preds` 会自证，但**只在传了 `--parquet` 时**；不带 parquet 的调用仍静默放行（§5.7）
 9. 不在样本内窗口（2025-01~06）上报告「有效」；邻域实验必须切到 `TRAIN_END=2025-06-30` 之后
 
 ---
