@@ -15,6 +15,8 @@ from typing import Any, cast
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from data.cached_dataset import (
@@ -55,18 +57,194 @@ def resolve_feature_cols(pf: pq.ParquetFile, cfg: Any) -> tuple[list[str], list[
 
 
 def read_parquet_table(cfg: Any, feature_cols: list[str], all_cols: list[str]) -> pd.DataFrame:
-    """仅读必需列（含 mkt 额外列）并转 pandas（原 _load_and_prepare 读取段逐行移动）。"""
+    """一次性读全表并转 pandas（reference 实现；保留作 `read_parquet_streaming` 的对照基准）。"""
     print(f"[ParquetDataset] 读取 parquet: {cfg.parquet_path}")
+    read_cols = build_read_cols(cfg, feature_cols, all_cols)
+    table = pq.read_table(cfg.parquet_path, columns=read_cols)
+    df = table.to_pandas()
+    print(f"[ParquetDataset] 原始行数: {len(df):,}, 列数: {len(df.columns)}")
+    return df
+
+
+def build_read_cols(cfg: Any, feature_cols: list[str], all_cols: list[str]) -> list[str]:
+    """必需列清单（基础列 + 特征列 + mkt 额外列，保序去重）。"""
     read_cols = ["code", "kline_time", "close", "open", "is_trading"] + feature_cols
     if cfg.mkt_factors:
         for extra in ("ma_20", "high", "low", "volume", "TOT_SHARE"):
             if extra in all_cols:
                 read_cols.append(extra)
-    read_cols = list(dict.fromkeys(read_cols))
-    table = pq.read_table(cfg.parquet_path, columns=read_cols)
-    df = table.to_pandas()
-    print(f"[ParquetDataset] 原始行数: {len(df):,}, 列数: {len(df.columns)}")
+    return list(dict.fromkeys(read_cols))
+
+
+def context_limit_for(cfg: Any) -> int:
+    """context warmup 行数上限：rolling 且 role!=training 为 max(seq_len-1,251)，否则 max(seq_len-1,1)。"""
+    if cfg.normalize == "rolling" and cfg.role != "training":
+        return max(cfg.seq_len - 1, 251)
+    return max(cfg.seq_len - 1, 1)
+
+
+def _timestamp_scalar(pf: pq.ParquetFile, value: Any) -> pa.Scalar | None:
+    """把日期转成与 `kline_time` 同型的 arrow scalar；非 timestamp 列返回 None（放弃下推）。"""
+    field_type = pf.schema_arrow.field("kline_time").type
+    if not pa.types.is_timestamp(field_type) or field_type.tz is not None:
+        return None
+    return pa.scalar(pd.Timestamp(value).to_datetime64(), type=field_type)
+
+
+def _filter_row_group(pf: pq.ParquetFile, row_group: int, columns: list[str],
+                      predicate: pc.Expression | None) -> pa.Table:
+    """读单个 row group 并按 arrow predicate 过滤（顺序保持文件物理顺序）。"""
+    table = pf.read_row_group(row_group, columns=columns)
+    if predicate is not None:
+        table = table.filter(predicate)
+    return table
+
+
+def resolve_context_cutoff(pf: pq.ParquetFile, cfg: Any, start: pd.Timestamp | None) -> pd.Timestamp | None:
+    """求 context warmup 下推下界：全体 code 在 start 前最后 context_limit 行的最早日期。
+
+    只读 `is_trading/code/kline_time` 三窄列（全表压缩态约 0.5GB 内、解压后分块释放），
+    按 (code, kline_time) 排序后对每个 code 取倒数 context_limit 行的最小日期，再取全体
+    最小值。读取 `kline_time >= cutoff` 可保证每只 code 的 context 行完整，配合下游
+    `apply_time_filter_with_context` 的逐 code 精确 `tail(context_limit)` 得到与全量
+    读取逐位相同的 context 行。返回 None 表示无法下推（无 start_date / 非时间列）。
+    """
+    if start is None:
+        return None
+    start_scalar = _timestamp_scalar(pf, start)
+    if start_scalar is None:
+        return None
+    limit = context_limit_for(cfg)
+    codes: list[np.ndarray] = []
+    times: list[np.ndarray] = []
+    for row_group in range(pf.metadata.num_row_groups):
+        table = pf.read_row_group(row_group, columns=["is_trading", "code", "kline_time"])
+        mask = pc.and_(
+            pc.equal(table.column("is_trading"), True),
+            pc.less(table.column("kline_time"), start_scalar),
+        )
+        table = table.filter(mask)
+        if table.num_rows:
+            codes.append(table.column("code").to_numpy(zero_copy_only=False))
+            times.append(table.column("kline_time").to_numpy(zero_copy_only=False))
+        del table
+    if not codes:
+        return None
+    code_idx = pd.factorize(np.concatenate(codes))[0]
+    time_arr = np.concatenate(times)
+    order = np.lexsort((time_arr, code_idx))
+    sorted_codes = code_idx[order]
+    sorted_times = time_arr[order]
+    if sorted_codes.size == 0:
+        return None
+    boundaries = np.flatnonzero(np.diff(sorted_codes)) + 1
+    starts = np.concatenate(([0], boundaries))
+    ends = np.concatenate((boundaries, [sorted_codes.size]))
+    # 每个 code 取最后 limit 行的窗口起点；行数不足 limit 时整段参与（等价于取最早行）。
+    first_in_window = np.maximum(starts, ends - limit)
+    cutoff = sorted_times[first_in_window].min()
+    return None if pd.isna(cutoff) else pd.Timestamp(cutoff)  # type: ignore[arg-type]
+
+
+def read_parquet_streaming(cfg: Any, feature_cols: list[str], all_cols: list[str]) -> pd.DataFrame:
+    """按 row group 流式读取（内存峰值 ≈ 最终 DataFrame，而非全表解压峰值）。
+
+    与 `read_parquet_table` 的差异只有内存占用：行集合、行序、列序、dtype 完全一致。
+
+    三个手段（按收益排序）：
+    1. **row group 逐块读取**：每次只解压一个 row group（约 1M 行）后复制进预分配
+       的 numpy 数组，arrow 中间态在 `del table` 后立即释放；避免 `pq.read_table`
+       让全表解压态与 pandas 副本同时驻留。
+    2. **`is_trading` 箭头级过滤**：在 arrow 表上过滤后再转 numpy，省掉 pandas 全表
+       布尔掩码的整份复制。
+    3. **`kline_time` 下推**：用 `resolve_context_cutoff` 的全局下界裁掉 start 之前
+       用不到的历史（训练全集无 start_date 时自动跳过），`end_date` 同样下推。
+
+    行数需预分配，故先用窄列过一遍拿每块行数与下界，再整列读一遍填充。
+    """
+    print(f"[ParquetDataset] 读取 parquet（流式）: {cfg.parquet_path}")
+    pf = pq.ParquetFile(cfg.parquet_path)
+    read_cols = build_read_cols(cfg, feature_cols, all_cols)
+    total_rows = pf.metadata.num_rows
+    cutoff = resolve_context_cutoff(pf, cfg, pd.to_datetime(cfg.start_date) if cfg.start_date else None)
+
+    predicate: pc.Expression = pc.equal(pc.field("is_trading"), True)
+    if cutoff is not None:
+        predicate = predicate & (pc.field("kline_time") >= _timestamp_scalar(pf, cutoff))
+    if cfg.end_date:
+        predicate = predicate & (pc.field("kline_time") <= _timestamp_scalar(pf, cfg.end_date))
+
+    # 第一遍：只读窄列拿每块保留行数（order 与第二遍一致，逐块校验）。
+    per_group_rows = [
+        _filter_row_group(pf, row_group, ["is_trading", "kline_time"], predicate).num_rows
+        for row_group in range(pf.metadata.num_row_groups)
+    ]
+    kept_rows = int(sum(per_group_rows))
+    print(f"[ParquetDataset] 原始行数: {total_rows:,}, 列数: {len(read_cols)}")
+    print(f"[ParquetDataset] 流式保留行: {kept_rows:,} (drop {total_rows - kept_rows:,})")
+    if cutoff is not None:
+        print(f"[ParquetDataset] context 下推下界: {cutoff}")
+
+    # 第二遍：整列读入预分配数组；非 numpy 原生型（tz-aware timestamp / 字符串等）
+    # 走 arrow chunk 拼接，最后由 `Table.to_pandas()` 统一转成同 dtype。
+    columns: dict[str, Any] = {}
+    arrow_columns: dict[str, list[pa.Array]] = {}
+    for name in read_cols:
+        if name == "code":
+            continue
+        dtype = _numpy_dtype_for(pf, name)
+        if dtype is None:
+            arrow_columns[name] = []
+        else:
+            columns[name] = np.empty(kept_rows, dtype=dtype)
+    code_chunks: list[pa.Array] = []
+    offset = 0
+    for row_group in range(pf.metadata.num_row_groups):
+        table = _filter_row_group(pf, row_group, read_cols, predicate)
+        expected = per_group_rows[row_group]
+        if table.num_rows != expected:
+            raise RuntimeError(f"row group {row_group} 计数不一致: {expected} != {table.num_rows}")
+        if table.num_rows:
+            for name in read_cols:
+                if name == "code":
+                    continue
+                column = table.column(name)
+                if name in arrow_columns:
+                    arrow_columns[name].append(column.combine_chunks())
+                else:
+                    columns[name][offset:offset + table.num_rows] = column.to_numpy(zero_copy_only=False)
+            code_chunks.append(table.column("code").combine_chunks())
+            offset += table.num_rows
+        del table
+    if offset != kept_rows:
+        raise RuntimeError(f"流式读取行数不一致: {offset} != {kept_rows}")
+    for name, chunks in arrow_columns.items():
+        chunked = pa.chunked_array(chunks, type=pf.schema_arrow.field(name).type)
+        del chunks
+        columns[name] = _to_pandas_column(chunked)
+    columns["code"] = _to_pandas_column(pa.chunked_array(code_chunks, type=pf.schema_arrow.field("code").type))
+    del code_chunks
+    df = pd.DataFrame(columns, columns=read_cols, copy=False)
+    del columns
+    print(f"[ParquetDataset] 流式读取完成: {len(df):,} 行")
     return df
+
+
+def _numpy_dtype_for(pf: pq.ParquetFile, name: str) -> Any:
+    """目标 numpy dtype。
+
+    只有 numpy 原生 dtype 才能预分配；pandas 扩展型（tz-aware timestamp、字符串等）
+    返回 None，由调用方走 `_stream_column_as_arrow` 兜底路径。
+    """
+    dtype = pf.schema_arrow.field(name).type.to_pandas_dtype()
+    if isinstance(dtype, np.dtype):
+        return dtype
+    return None
+
+
+def _to_pandas_column(chunked: pa.ChunkedArray) -> Any:
+    """转成与 `Table.to_pandas()` 同 dtype 的 pandas 列（按 pandas 版本自适应 str/tz 等）。"""
+    return chunked.to_pandas()
 
 
 def filter_is_trading(df: pd.DataFrame) -> pd.DataFrame:
@@ -95,23 +273,34 @@ def apply_time_filter_with_context(df: pd.DataFrame, cfg: Any) -> pd.DataFrame:
 
     context 上限：rolling 且 role!=training 为 max(seq_len-1,251)，否则 max(seq_len-1,1)；
     `_transform_context=True` 行可入窗、绝不作标签日（下游 valid_starts 过滤）。
+
+    内存：context 选取只在 `[code, kline_time]` 窄帧上做（同序同语义的 pandas 代码
+    路径），再用 `take(positions)` 一次性取行；避免对全列 DataFrame 做
+    `sort_values/groupby.tail/isin/concat` 的多次整表复制（原实现峰值约 2 倍表宽）。
     """
     df["kline_time"] = pd.to_datetime(df["kline_time"])
-    df["_transform_context"] = False
     if cfg.start_date:
         start = pd.to_datetime(cfg.start_date)
-        eligible = df[df["kline_time"] >= start]
-        if cfg.normalize == "rolling" and cfg.role != "training":
-            context_limit = max(cfg.seq_len - 1, 251)
-        else:
-            context_limit = max(cfg.seq_len - 1, 1)
+        times = df["kline_time"].to_numpy()
+        pre_mask = times < start
+        eligible_mask = ~pre_mask
+        context_limit = context_limit_for(cfg)
+        pre_pos = np.flatnonzero(pre_mask)
+        narrow = df.iloc[pre_pos][["code", "kline_time"]]
+        narrow.index = pre_pos  # 位置下标，保证 context.index 即原行位置（不依赖 df.index 形态）
         context = (
-            df[df["kline_time"] < start].sort_values("kline_time")
-            .groupby("code", sort=False).tail(context_limit)
+            narrow.sort_values("kline_time").groupby("code", sort=False).tail(context_limit)
         )
-        context = context[context["code"].isin(eligible["code"].unique())].copy()
-        context["_transform_context"] = True
-        df = pd.concat([context, eligible], ignore_index=True)
+        eligible_codes = pd.unique(df.iloc[np.flatnonzero(eligible_mask)]["code"])
+        context = context[context["code"].isin(eligible_codes)]
+        context_pos = context.index.to_numpy()
+        positions = np.concatenate([context_pos, np.flatnonzero(eligible_mask)])
+        is_context = np.zeros(len(positions), dtype=bool)
+        is_context[: len(context_pos)] = True
+        df = df.take(positions).reset_index(drop=True)
+        df["_transform_context"] = is_context
+    else:
+        df["_transform_context"] = False
     if cfg.end_date:
         df = df[df["kline_time"] <= pd.to_datetime(cfg.end_date)]
     print(f"[ParquetDataset] 时间过滤后: {len(df):,} 行, 范围 {df['kline_time'].min()} -> {df['kline_time'].max()}")
@@ -243,8 +432,8 @@ def load_and_prepare(dataset: Any, scaler_stats: dict | object | None) -> None:
             apply_cache_hit(dataset, cache_data, scaler_stats, expected_identity, feature_cols)
             return
 
-    df = read_parquet_table(cfg, feature_cols, _all_cols)
-    # is_trading 已在构造时强制为 True。
+    df = read_parquet_streaming(cfg, feature_cols, _all_cols)
+    # is_trading 已由流式读取的箭头 predicate 过滤（恒为 True）；此处保留统一日志点。
     df = filter_is_trading(df)
     # 代码级黑名单紧随其后：只剔“整只股不可用”的代码，不读/不改 parquet 原文件。
     df = apply_excluded_codes_filter(cfg, df)
