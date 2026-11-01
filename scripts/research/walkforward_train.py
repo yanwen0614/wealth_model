@@ -31,6 +31,12 @@ VAL 只用于早停；TEST 窗在本脚本中完全不读取。
   uv run --project . python -m scripts.research.walkforward_train --fold F5 --dry-run
   uv run --project . python -m scripts.research.walkforward_train --fold F5 --seed 42
   uv run --project . python -m scripts.research.walkforward_train --all --num_workers 0
+
+性能可选项（默认全关，开启与否记录在 run_identity.json）：
+  --loss_on_device  criterion 搬到训练设备，消除每步损失计算的 D2H/H2D 往返；
+                    单步 loss 与 CPU 路径逐位一致（见 apply_loss_device）。
+  --batch_size N    提高单步吞吐（模型 launch-bound，256→1024 实测 GPU util 36%→76%）；
+                    改变训练动力学，lr 需按 linear scaling rule 相应调整，与既有结果不可比。
 """
 
 from __future__ import annotations
@@ -58,7 +64,7 @@ from training import checkpoint as ckpt_io
 from training.batch import _compute_loss, _unpack_batch, _unpack_outputs
 from training.factory import build_criterion, build_model, build_optimizer_scheduler
 
-__all__ = ["build_fold_args", "train_fold"]
+__all__ = ["apply_loss_device", "build_fold_args", "train_fold"]
 
 CENTERS = np.asarray(DEFAULT_CENTERS, dtype=np.float64)
 DEFAULT_PARQUET = train_entry.config["PARQUET_PATH"]
@@ -92,6 +98,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no_cache", action="store_true", help="关闭 feature memmap 缓存")
     p.add_argument("--cache_dir", default=None, help="缓存根目录")
     p.add_argument("--rebuild_cache", action="store_true", help="强制重建缓存")
+    p.add_argument("--loss_on_device", action="store_true",
+                   help="把 criterion 搬到训练设备（EMDLoss label_smoothing 的 smooth_weights "
+                        "默认留 CPU，每步 one-hot 会 D2H→CPU matmul→H2D 两次同步）；"
+                        "同 dtype 同算子，单步 loss 与 CPU 路径逐位一致")
     p.add_argument("--dry-run", action="store_true", help="只打印配置与样本数估计，不训练")
     p.add_argument("extra", nargs="*", help="其余参数透传给 train.parse_args")
     return p
@@ -145,6 +155,19 @@ def build_fold_args(base: argparse.Namespace, fold: Fold, *, seed: int, patience
     args.gate_head = False
     args.sample_weight = False
     return args
+
+
+def apply_loss_device(criterion, device: str, enabled: bool):
+    """``--loss_on_device``：把 criterion 搬到训练设备（性能项，默认关）。
+
+    EMDLoss 的 ``smooth_weights`` buffer 默认留 CPU；label_smoothing=True 时每步
+    forward 会把 GPU 上的 one-hot ``.to(CPU)`` 做 matmul 再 ``.to(GPU)``，引入两次
+    设备间同步。开启后损失计算全程在 GPU：同 dtype 同算子，单步 loss 与 CPU 路径
+    逐位一致（实测探针 abs_diff=0），仅浮点 GEMM 后端不同。device=cpu 时无操作。
+    """
+    if enabled and device != "cpu":
+        return criterion.to(device)
+    return criterion
 
 
 def _val_targets(dataset: ParquetDataset) -> tuple[np.ndarray, np.ndarray]:
@@ -300,7 +323,8 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     print(f"[{fold.name}] train {fold.train_start}~{fold.train_end} | "
           f"val {fold.val_start}~{fold.val_end} | test {fold.test_start}~{fold.test_end}（不读取）")
     print(f"  seed={opts.seed} patience={opts.patience} epochs={opts.epochs} "
-          f"early_stop={opts.early_stop_metric} batch={opts.batch_size} lr={opts.lr}")
+          f"early_stop={opts.early_stop_metric} batch={opts.batch_size} lr={opts.lr} "
+          f"loss_on_device={opts.loss_on_device}")
     print(f"  normalize={cfg['NORMALIZE']} label_mode={cfg['LABEL_MODE']} "
           f"cs_rank={cfg['CS_RANK']} mkt_factors={cfg['MKT_FACTORS']} "
           f"cache={cfg['CACHE_ENABLED']} run_dir={run_dir}")
@@ -354,8 +378,9 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
 
     model, model_cfg = build_model(cfg, actual_featurenum=actual_featurenum)
     criterion = build_criterion(cfg)
-    optimizer, scheduler = build_optimizer_scheduler(model, cfg)
     device = cfg["DEVICE"]
+    criterion = apply_loss_device(criterion, device, opts.loss_on_device)
+    optimizer, scheduler = build_optimizer_scheduler(model, cfg)
     logger.info("模型: featurenum=%d seq_len=%d classes=%d params=%d device=%s",
                 model_cfg.featurenum, model_cfg.seq_len, model_cfg.num_classes,
                 sum(p.numel() for p in model.parameters()), device)
@@ -452,6 +477,7 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
         "seed": opts.seed,
         "patience": opts.patience,
         "epochs": opts.epochs,
+        "loss_on_device": opts.loss_on_device,
         "early_stop_metric": resolved_metric,
         "early_stop_metric_requested": early_stop_metric,
         "early_stop_degraded": degraded,
