@@ -1,6 +1,8 @@
 # 全量训练 TODO（换大GPU后执行）
 
-> 背景：双头52+1已落地 `bb19df2`，冒烟20股1epoch持平（baseline Val0.0542/11.77% vs dual Val0.0549/10.73%，RankIC +0.13 vs -0.09，1epoch噪声）。970M 3GB估算80~97min/epoch，全量50epoch约75h， too重，换卡后跑。
+> 背景：双头 52+1 已落地 `bb19df2`（当时默认 F=53 口径），冒烟 20 股 1 epoch 持平（baseline Val0.0542/11.77% vs dual Val0.0549/10.73%，RankIC +0.13 vs -0.09，1 epoch 噪声）。970M 3GB 估算 80~97min/epoch，全量 50 epoch 约 75h，太重，换卡后跑。
+>
+> **状态（2026-11-01）**：本文档写于 F=53 口径；当前默认 `F=80`（`cs_rank`/`mkt_factors` 默认开），全量训练改由 8 折 walkforward 协议执行（见 `docs/research/walkforward_prereg_20261101.md`），本 TODO 未再启动。
 
 ## Step1 — 200股3epoch验证（约30min）
 ```bash
