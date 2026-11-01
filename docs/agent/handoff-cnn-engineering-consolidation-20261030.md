@@ -3,7 +3,7 @@
 **生成时间**：2026-10-30
 **生成者**：主会话（DeepSeek V4.1 Flash）
 **仓库**：`D:/code/cnn_full_20260905/cnn`；依赖仓 `D:/code/cnn_full_20260905/backtest-core`
-**本文件位置**：项目临时目录，未入库（按用户要求不写入工作区）
+**本文件位置**：`docs/agent/handoff-cnn-engineering-consolidation-20261030.md`（已入库；原件曾存项目临时目录）
 
 ---
 
