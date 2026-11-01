@@ -1,12 +1,12 @@
 # 脚本索引
 
 > 历史快照声明：本文档部分口径（`F45/horizon=5` 等）已过时，仅作历史记录。
-> 当前权威以 `docs/archive/data_contract_F53_H10_adapter.md`（代码实情裁决）为准。
+> 当前权威以 `AGENTS.md` + `data/schema.py` 为准。
 
-当前共同契约：训练数据来自 parquet，先过滤 `is_trading=False`；默认 per-code 输出 `F=45`
-（39 个有效特征+6 个 G9 mask），`48` 是原始因子集合，`55` 不是当前默认模型输入。
-序列长度 `T=60`，horizon=5，标签为 `open[t+1+horizon]/open[t+1]-1`；51 个 BINS 边界对应
-`C=52`。scaler 由训练集 fit 并保存为 `logs/scaler_per_code.pkl`，验证集复用该统计。
+当前共同契约：训练数据来自 parquet，先过滤 `is_trading=False`；默认 `relative` 输出 `F=80`
+（52 raw feature `P18+R16+N12+G6` + 1 共享 `g9_observed_mask` + 16 `cs_*` + 11 `mkt_*`；`--no-cs_rank --no-mkt-factors` 回落 `F=53`）。`48` 是 `EXPORT_FACTORS` 原始因子集合，`F=45`（39+6 mask）/`F=55` 为历史 schema。
+序列长度 `T=60`，horizon=10，标签为 `open[t+1+horizon]/open[t+1]-1`；51 个 BINS 边界对应
+`C=52`。`per_code` 模式 scaler 由训练集 fit 并保存为 `logs/scaler_per_code.pkl`，验证集复用该统计（`relative` 无 scaler）。
 
 | 脚本 | 用途 |
 |------|------|
@@ -34,7 +34,7 @@ uv run --project . python train.py [选项]
 | `--max_codes N` | 全量 | 限 N 只股票（调试用） |
 | `--epochs N` | 50 | 训练轮数 |
 | `--batch_size N` | 256 | batch size |
-| `--lr LR` | 1e-4 | 学习率 |
+| `--lr LR` | 3e-4 | 学习率 |
 | `--patience N` | 10 | 早停耐心轮数 |
 | `--num_workers N` | 4 | DataLoader worker 数 |
 | `--seq_len N` | 60 | 序列长度 |
@@ -136,7 +136,7 @@ uv run --project . python scripts/recompute_bins.py [选项]
 | `--strategy` | 默认 | 分位策略（等宽/等频/自定义） |
 
 > 口径注意：历史版本曾按 close-close 计算；该旧结果不可与当前 open-open 训练、评估或回测混用。
-> 当前口径应使用 `open[t+1+horizon]/open[t+1]-1`（默认 horizon=5），并保留 51 个 BINS 边界。
+> 当前口径应使用 `open[t+1+horizon]/open[t+1]-1`（默认 horizon=10），并保留 51 个 BINS 边界。
 
 ---
 
@@ -154,7 +154,7 @@ uv run --project . python scripts/plot_topn_curve.py \
 
 ## `scripts/run_backtest.py` — 逐日回测
 
-回测时序固定为 T 日决策、T+1 open 买入、T+6 open 卖出。输入预测缓存和 OHLC 路径表必须
+回测时序固定为 T 日决策、T+1 open 买入、T+1+horizon open 卖出（默认 horizon=10，即 T+11 open）。输入预测缓存和 OHLC 路径表必须
 来自同一 open-open 口径；旧 close-close 缓存不可混用。
 
 ```
@@ -174,12 +174,13 @@ uv run --project . python scripts/run_backtest.py \
 | `--exit_threshold F` | `--exit-on-nonpositive` 的预测阈值（默认 0.0） |
 | `--strong_buy_threshold F` | target 模式：绝对预测收益强买门槛，买入带内候选 `exp_ret >= F` 才买入，不满足者跳过留现金不补位（默认 0.0 = 关闭；负值报错；先 `strong_buy` 后涨停检查） |
 | `--capital F` | 组合本金（元），用于最低佣金折算（默认 1,000,000） |
-| `--buy_rate F` / `--sell_rate F` | 买/卖佣金费率（默认 0.00025） |
-| `--stamp_rate F` | 卖出印花税费率（默认 0.00025，单边） |
+| `--buy_rate F` / `--sell_rate F` | 买/卖佣金费率（默认 0.0002） |
+| `--stamp_rate F` | 卖出印花税费率（默认 0.0005，单边） |
 | `--min_commission F` | 单笔最低佣金（元，默认 5.0） |
 | `--topn N...` | rolling 模式各档位持仓数（默认 `5 10 20`） |
-| `--index_dir DIR` | 大盘指数日线 parquet 目录（默认 win32 `Z:/test/kline_index/day`） |
+| `--index_dir DIR` | 大盘指数日线 parquet 目录（默认 win32 `Z:/test/kline_index/day`；该路径实测不存在，当前可用 `Z:/prd/kline_index/day`） |
 | `--benchmark_index CODE` | 基准指数代码（默认 `000300.SH` 沪深300） |
+| `--transfer_rate F` | 过户费费率（默认 0.00001，双边） |
 | `--cost_rate F` | **已废弃**：显式传入仅告警并忽略 |
 
 费用为逐笔 A 股模型：买入佣金 `max(成交额×buy_rate, min_commission)`；卖出费用

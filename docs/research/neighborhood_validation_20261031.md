@@ -1,7 +1,7 @@
 # 参数邻域验证实验报告 — 2026-10-31
 
 > 按 `docs/agent/handoff-cnn-experiment-20261031.md` §4 执行。
-> 所有数字为 2026-10-31 实测，脚本 `tmp/neighborhood.py` / `tmp/stability.py` / `tmp/concentration.py`。
+> 所有数字为 2026-10-31 实测，脚本已固化在 `scripts/research/neighborhood_validation.py`（邻域扫描）/ `scripts/research/neighborhood_stability.py`（月度/季度分解、剔除最强月、排名翻转），复现命令见文末附录。
 
 ---
 
@@ -34,7 +34,7 @@
 | 基准 | 沪深300（`Z:/prd/kline_index/day/000300.SH.parquet`，close-to-close，不收费率） |
 | 费用 | 买入佣金万2、卖出佣金万2、印花税万5（卖出单边）、过户费万1（双边）、最低佣金 5 元 |
 | 本金 | 1,000,000 元 |
-| 持仓上限 | `_MAX_HOLDINGS=10`（`target_strategy.py:54` 硬编码） |
+| 持仓上限 | `_MAX_HOLDINGS=10`（`backtest/cnn_adapter/target_strategy.py` 模块级常量） |
 | 样本内外切分 | 训练区间 `TRAIN_START/END = 2013-01-01 / 2025-06-30`（`config/defaults.py`）→ **2025H2 为样本外** |
 
 ### 1.1 为什么必须切样本内外

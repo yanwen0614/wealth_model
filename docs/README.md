@@ -22,6 +22,16 @@
 | `final_delivery_20261030.md` | 策略探索最终交付说明：三年研究全部结论、有效性矩阵、数据边界、联合目标验收状态 |
 | `review_20261030/00-必读/五个问题白话回答.md` | 五问白话版：①试了哪些路 ②当前有什么 ③能不能复现 ④卡在哪 ⑤下一步（原三天汇报已并入） |
 
+### 当前活跃的四条线
+
+| 文件 | 内容 |
+|---|---|
+| `walkforward_prereg_20261101.md` | **滚动验证预注册协议**（验收唯一判据来源）：折划分 F1–F10、§5 十条判据、§8 分批策略族；跑之前冻结、跑之后不得改 |
+| `causality_audit_20261101.md` | 因果性与特征泄漏审计（验收条件第 2 条）：截断不变性/折标签不交叠/纯后视滚动三条不变量 + 17 项探针实测 |
+| `neighborhood_validation_20261031.md` | 2025 参数邻域验证实测：`target` 高原全正但单点排名不稳、`rolling` 全负；复现脚本在 `scripts/research/` |
+| `data_boundary_20261101.md` | 训练数据可用边界实测：F60 止于 2026-08-31、可算标签日止于 2026-08-14、延伸不可行的原因 |
+
+
 ### `review_20261030/` — 本轮工程整理的结论
 
 **入口 = `review_20261030/README.md`**
@@ -67,12 +77,13 @@ CA 整合树的可审代码与材料索引；"已永久丢失"一节写于 18 �
 
 历史任务目录（`task/YYYYMMDD_HHMM_<名称>/`，含 `PLAN.md` / `REVIEW_CHECKLIST.md` / `HARNESS_PROGRESS.md`）已于 2026-10-31 精简：已完结的过程记录全部删除，独有结论集中到 `task/agent_task_conclusions.md`（E0–E5 对照、费用模型与退出规则、强买门槛、换手/行业归因、checkpoint NumPy 兼容）。过程细节可查 git 历史。
 
-仅保留 2 个仍需跟踪的任务目录：
+仅保留 3 个已归档任务目录（`_archive` 后缀，过程记录只读）：
 
 | 目录 | 状态 |
 |---|---|
-| `task/20261027_staged-order-strategy/` | scope B（生产放行）仍 pending，是当前口径边界 |
-| `task/20261030_2200_workspace-consolidation/` | 审计报告要求改写后再处理，当前保持原状 |
+| `task/20261027_staged-order-strategy_archive/` | scope B（生产放行）仍 pending，是当前口径边界 |
+| `task/20261030_2200_workspace-consolidation_archive/` | 审计报告要求改写后再处理，当前保持原状 |
+| `task/20261031_1700_test-baseline-drift_archive/` | 测试基线漂移修正的 REPORT（含遗留风险清单，见 `handoff-cnn-experiment-20261031.md` §5.7） |
 
 ## 阅读顺序建议
 

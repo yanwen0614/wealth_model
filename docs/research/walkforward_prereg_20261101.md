@@ -77,7 +77,7 @@ F10 报告时必须注明「窗口被数据边界截断」，且它本身只是�
 `0.085 s/batch × 36,045 batch ≈ 56 分钟/epoch`；8 折 × 50 epoch 需 40 小时以上，无法完成。
 
 **修订内容**（只改训练集采样密度，**不改**模型/特征/标签/折划分/判据）：
-- `max_windows_per_code = 250`：`data/dataset.py:401` 的均匀采样（`np.linspace` 沿时间轴），
+- `max_windows_per_code = 250`：`data/reader.py` `build_groups` 的均匀采样（`np.linspace` 沿时间轴），
   每只股票保留 250 个窗口（约每 12 个交易日 1 个），时序覆盖完整。
   训练集降至约 1.3M 窗口 → ~10 分钟/epoch。
 - `batch_size` 保持 256（不变）。
