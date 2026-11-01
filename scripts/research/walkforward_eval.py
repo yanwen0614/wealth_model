@@ -89,6 +89,8 @@ MAX_NEGATIVE_EXCESS_FOLDS = 3
 # 年化基数：策略侧 core ``MetricMethodology`` 默认 242 天；基准必须同源，
 # 否则 excess 跨基数相减会制造 0.3~2.0 pp 的伪超额（见 annualized_from_nav）。
 STRATEGY_DAYS_PER_YEAR = 242
+# 硬约束：任意交易日持仓 ≤ 10（与 target_strategy._MAX_HOLDINGS 同值）。
+MAX_HOLDINGS = 10
 
 DEFAULT_INDEX_DIR_WIN = "Z:/prd/kline_index/day"
 DEFAULT_INDEX_DIR_POSIX = "data/test/kline_index/day"
@@ -359,10 +361,13 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         metrics = backtest(cache, parquet, mode="rolling", top_n=top_n)
         row = _record(metrics, bench_annual, top_n=top_n)
         row["peak_holdings"] = _peak_holdings(cache, parquet, mode="rolling", top_n=top_n)
+        # 预注册 §4.1：rolling 的 top_n 同时是实际持仓数，>10 直接违反硬约束。
+        row["holdings_violation"] = bool(row["peak_holdings"] > MAX_HOLDINGS)
         rolling_rows.append(row)
+        flag = "  ⇐ 持仓超限（违反硬约束）" if row["holdings_violation"] else ""
         print(f"  topn={top_n:>2} annual={row['annualized_return']:+.4f} "
               f"sharpe={row['sharpe']:+.3f} mdd={row['max_drawdown']:.4f} "
-              f"超额={row['excess']:+.4f} peak={row['peak_holdings']}")
+              f"超额={row['excess']:+.4f} peak={row['peak_holdings']}{flag}")
 
     primary_target = next(row for row in target_rows
                           if (row["target_size"], row["sell_buffer"]) == PRIMARY_TARGET)
@@ -403,7 +408,7 @@ def _fold_criteria(payload: dict) -> dict:
             "peak_holdings": row["peak_holdings"],
             "c1_return_nonneg": bool(row["annualized_return"] >= 0.0),
             "c2_excess_positive": bool(row["excess"] > 0.0),
-            "c3_holdings_le_10": bool(row["peak_holdings"] <= 10),
+            "c3_holdings_le_10": bool(row["peak_holdings"] <= MAX_HOLDINGS),
         }
         result[mode]["pass"] = bool(result[mode]["c1_return_nonneg"]
                                     and result[mode]["c2_excess_positive"]
