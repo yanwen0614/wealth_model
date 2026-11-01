@@ -112,7 +112,7 @@ F10 报告时必须注明「窗口被数据边界截断」，且它本身只是�
   一律不得作为通过候选——这是硬约束，不因收益好看而放宽。
 - 报告仍须**并列列出全部 5 档**（含违规档），并标注「持仓超限」。
 - 因此 rolling 模式的**有效候选只有 `topn ≤ 10`**（`8/9/10` 三档）。
-- `target` 模式已有 `_MAX_HOLDINGS` 硬 cap（`target_strategy.py:340`
+- `target` 模式已有 `_MAX_HOLDINGS` 硬 cap（`backtest/cnn_adapter/target_strategy.py`
   `slots = max(_MAX_HOLDINGS - held_count, 0)`），F8 实测全部档位 `peak ≤ 10`，**符合约束**。
 
 **为什么不改代码**：`top_n` 的语义是「每日换仓的前 N 名」，缩小到 10 以内是策略定义本身；

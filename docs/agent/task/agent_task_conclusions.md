@@ -2,6 +2,7 @@
 
 > 2026-10-31 精简：`docs/agent/task/` 下的过程记录（计划/进度/审查清单）已删除，只保留下列结论。
 > 每条结论为事实与数字，过程流水账见 git 历史。当前口径以代码与 `docs/per_code_normalization_spec.md` 为准。
+> **口径警示**：§1–§3 的收益数字来自旧引擎（`backtest/engine.py`）与旧 schema（`F=53`），费用/预算语义与当前 adapter 不同，不可与新引擎结果直接比较（见 `handoff-cnn-experiment-20261031.md` §5.5）。
 
 ## 1. E0–E5 归一化六臂对照（20260913_2331）
 
@@ -15,7 +16,7 @@
 
 ## 2. 回测费用模型与 target 退出规则（20260914_2303）
 
-- 费用：买佣 `max(买额×0.00025, 5)`；卖佣 `max(卖额×0.00025, 5)` + 印花税 `卖额×0.00025`；`capital` 默认 1,000,000（NAV 仍 1 起点，费用按 capital 折算）。
+- 费用（当前口径，常量见 `backtest/cnn_adapter/common.py` `UNIFIED_*`）：买佣 `max(买额×0.0002, 5)` + 过户费 `买额×0.00001`；卖佣 `max(卖额×0.0002, 5)` + 印花税 `卖额×0.0005`（卖出单边）+ 过户费 `卖额×0.00001`；`capital` 默认 1,000,000（NAV 仍 1 起点，费用按 capital 折算）。
 - target 单槽最低佣金阈值 `MIN_COMMISSION×(1+buy_rate)/buy_rate≈20005`，默认预算 10000 命中最低佣金分支；旧 `--cost_rate` 保留但 warning 后忽略。
 - 基准由全市场等权改为沪深300（000300.SH）close-to-close，年化 −3.43%（旧等权 −12.66% 弃用）。
 - 默认退出：`sell_buffer` 200→500；新增 `--exit-on-nonpositive`（`exp_ret≤exit_threshold`，默认 0.0），与 rank buffer 互斥。

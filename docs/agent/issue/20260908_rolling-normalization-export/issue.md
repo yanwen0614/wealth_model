@@ -32,7 +32,7 @@
 
 `close` 仅作为 relative/rolling 的辅助列，不能进入模型输入或输出 schema；原始 `close` 仍用于标签和回测。
 
-当前默认 schema 为 51 个 raw feature + 18 个 G9 observation mask = `F=69`；`F=45`（39+6）是历史 schema，不能复用旧 checkpoint。
+本文撰写时（2026-09-08）的 schema 为 51 个 raw feature + 18 个 G9 observation mask = `F=69`；`F=45`（39+6）是更早的历史 schema。当前默认已是 `F=80`（52 raw + 1 共享 mask + 16 cs + 11 mkt），见 `AGENTS.md` 与 `data/schema.py`。
 
 ## 三、建议处理范围
 

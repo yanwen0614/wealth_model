@@ -15,7 +15,7 @@
 | pure_reg | 纯回归 | `L = Huber(ret_pred, y_ret)`（分类头无梯度） | criterion/pure_reg_loss.py（本次新增） |
 
 共同设定（单一变量原则）：
-- 模型 CNNTransformer（d_model=256, 4 层 encoder, 45 特征×60 序列，52 类）**零改动**——forward 恒返 `(logits, ret_pred)`（model.py:130），三个损失共用同一架构
+- 模型 CNNTransformer（d_model=256, 4 层 encoder, 45 特征×60 序列，52 类）**零改动**——`CNNTransformer.forward` 恒返 `(logits, ret_pred)`，三个损失共用同一架构
 - 数据：全市场 5166 股，train 2013-01~2025-06（10,143,195 样本）/ val 2025-07~12（316,813 样本），per_code 归一化（复用 `logs/scaler_per_code.pkl`，无泄露）
 - 训练：AdamW lr=1e-4, wd=1e-5, batch 512, num_workers 0, ReduceLROnPlateau(patience=5), 早停 patience=10, epochs≤50
 - `y_ret` 定义（历史 close-close）：5 日收益 `close[t+5]/close[t]-1`，clip ±0.5；`y_cls`：52 类 digitize（BINS=linspace(-0.25,0.25,51)）

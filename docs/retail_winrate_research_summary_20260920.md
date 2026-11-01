@@ -310,7 +310,7 @@ uv run --project . python -m scripts.run_backtest --mode target \
 6. **ASL 对平衡二分类有梯度偏移**，应改用 BCEWithLogitsLoss
 
 ### 7.1 引擎 bug（已修复）
-`backtest/engine.py:384` `run_backtest_target`：
+`backtest/engine.py` `run_backtest_target`：
 ```python
 budget = (nav_pre / target_size) * capital   # 未约束可用现金
 ```

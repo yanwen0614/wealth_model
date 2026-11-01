@@ -38,7 +38,7 @@ uv run --project . python train.py [选项]
 | `--patience N` | 10 | 早停耐心轮数 |
 | `--num_workers N` | 4 | DataLoader worker 数 |
 | `--seq_len N` | 60 | 序列长度 |
-| `--horizon N` | 5 | 预测 horizon（日） |
+| `--horizon N` | 10 | 预测 horizon（日） |
 | `--dual_head` | off | 双头回归 `EMD + λ·Huber` |
 | `--pure_reg` | off | 纯回归消融（仅 Huber） |
 | `--lambda_reg λ` | 0.2 | 回归损失权重 |
