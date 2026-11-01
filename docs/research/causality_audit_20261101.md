@@ -49,13 +49,15 @@
 **读法**：`macd`/`dmi` 与「过去一日收益」高度相关、与「未来一日收益」几乎无关，
 正是趋势类后视指标的应有形态。若它们含未来信息，两列的符号关系会反过来。
 
-### 2.3 特征重建一致性（`tmp/audit_leakage/features_recompute.csv`，175 行）
+### 2.3 特征重建一致性（`tmp/audit_leakage/features_recompute.csv`，175 行 / 35 个候选实现）
 
-用 parquet 原始 OHLCV 按标准定义重建 28 个技术因子，与 F60 现有值比对：
+用 parquet 原始 OHLCV 按标准定义重建技术因子，与 F60 现有值比对（按 `cand` 聚合，取全部股票的最差 `frac_within_1e-6` 与 `best_shift`）：
 
-- **15 个因子位级一致**（`frac_within_1e-6 = 1.0`，`best_shift = 0`）：`ma_5/10/20/60`、`return_1d/5d/10d/20d`、`std_5/10/20`、`volatility_5d/10d/20d`、`boll`、`trend_duokong`、`trend_shortline`、`trend_duokong_dev`
-- **3 个近似一致**（≥0.94）：`ema_12` 0.982、`ema_26` 0.959、`sar` 0.949、`volume_ratio_5d` 0.972、`volume_ratio_10d` 0.943
-- **5 个不一致但无害**：`macd`/`dmi`/`adx`/`atr`/`kelch` 的重建 `best_shift ≠ 0`，说明**我的重建公式与源头实现不同**（TA-Lib 的 EMA 初始化、TR 平滑方式等），不是泄漏。该结论由 §2.2 的相关性检验独立证实。
+- **18 个位级一致**（`frac_within_1e-6 = 1.0` 且 `best_shift = 0`）：`ma_5`、`ma_10`、`ma_20`、`ma_60`、`return_1d`、`return_5d`、`return_10d`、`return_20d`、`std_5`、`std_10`、`std_20`、`volatility_5d`、`volatility_10d`、`volatility_20d`、`boll`、`trend_duokong`、`trend_shortline`、`trend_duokong_dev`
+- **9 个近似一致**（`frac_within_1e-6 ≥ 0.94`）：`amihud`、`ema_12`、`ema_12_smaseed`、`ema_26`、`ema_26_smaseed`、`sar`、`volume_ratio_5d`、`volume_ratio_10d`、`atr_wilder_ewm`
+- **8 个不一致但无害**：`macd`、`dmi_sma_seed` / `dmi_wilder_ewm`、`adx_sma_seed` / `adx_wilder_ewm`、`kelch_sma_seed` / `kelch_wilder_ewm`、`atr_sma_seed` 的重建 `best_shift ≠ 0` 或低于阈值，说明**我的重建公式与源头实现不同**（TA-Lib 的 EMA 初始化、TR 平滑方式等），不是泄漏。该结论由 §2.2 的相关性检验独立证实。
+
+> 统计口径：`cand` 列含 `*_sma_seed` / `*_wilder_ewm` 多实现变体（同一因子用不同初始化/平滑各试一次），故按变体计数（18 + 9 + 8 = 35），不是按因子名计数。
 
 ### 2.4 截面与市场因子
 
