@@ -117,6 +117,8 @@ exclude = [
     "research/alpha_attribution/**",
     "research/unified_recalc/**",
     "research/market_neutral/**",
+    # tmp/ 为临时脚本与试算产物目录（AGENTS.md 约定），不入生产代码质量门
+    "tmp/**",
 ]
 
 [tool.ruff.lint]

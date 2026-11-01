@@ -31,5 +31,7 @@ processed_data_train/
 processed_data_val/
 label_distribution_plots/
 research/goal_repro/runs/
+# 临时脚本与试算产物（AGENTS.md 约定），不入库
+tmp/
 .opencode/*
 !.opencode/memory/
