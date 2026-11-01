@@ -24,8 +24,8 @@
 
 | # | 项 | 判定 | 证据 |
 |---|---|---|---|
-| A1 | `future_ret[t] = open[t+1+H]/open[t+1]-1` | 通过 | `data/labels.py:_future_ret_open_open` 只用 `open_arr[1:]` / `open_arr[1+H:]`，严格向后偏移 |
-| A2 | `excess` 标签只用当日截面 | 通过 | `data/labels.py:_cross_sectional_excess` 按 `kline_time` 分组求均值，无跨日/未来项 |
+| A1 | `future_ret[t] = open[t+1+H]/open[t+1]-1` | 通过 | `data/labels.py` `_future_ret_open_open` 只用 `open_arr[1:]` / `open_arr[1+H:]`，严格向后偏移 |
+| A2 | `excess` 标签只用当日截面 | 通过 | `data/labels.py` `_cross_sectional_excess` 按 `kline_time` 分组求均值，无跨日/未来项 |
 | A3 | clip/bins 不引入未来 | 通过 | `np.clip(-0.5, 0.5)` 与 `np.digitize(BINS)` 均为逐元素无状态变换；`BINS` 是冻结常量（`config/defaults.py`） |
 
 ## 2. 特征因果性
@@ -63,19 +63,19 @@
 
 | # | 项 | 判定 | 证据 |
 |---|---|---|---|
-| B2 | `cs_<feature>` 只用当日截面 | 通过 | `data/cs_mkt.py:compute_cross_sectional_rank` 按 `kline_time` 分组 `rank(pct=True)`；未来行被扰动不改变当日 rank（由 `TestTruncationInvariance` 覆盖） |
+| B2 | `cs_<feature>` 只用当日截面 | 通过 | `data/cs_mkt.py` `compute_cross_sectional_rank` 按 `kline_time` 分组 `rank(pct=True)`；未来行被扰动不改变当日 rank（由 `TestTruncationInvariance` 覆盖） |
 | B3 | `mkt_*` 只用当日及之前 | 通过 | `compute_market_factors` 的滚动量（`mkt_mom_*`/`mkt_vol_20d`）均为后视窗口；截断不变性测试覆盖 |
-| B4 | `RelativeScaler` 用 `close[t-1]` | 通过 | `data/scaler.py:COLUMN_RULES` 的 P 组 `x/close[t-1]-1` 中 `close[t-1]` 取该行**前一交易日**的 close（`_prev_close` 实现），非当日、非未来 |
-| B5 | context warmup 行不作标签日 | 通过 | `data/reader.py:build_groups` 用 `is_ctx[label_pos]` 过滤；`TestFoldLabelDisjointness` 断言每折标签日 ∈ `[start, end]` |
+| B4 | `RelativeScaler` 用 `close[t-1]` | 通过 | `data/scaler.py` `COLUMN_RULES` 的 P 组 `x/close[t-1]-1` 中 `close[t-1]` 取该行**前一交易日**的 close（`_prev_close` 实现），非当日、非未来 |
+| B5 | context warmup 行不作标签日 | 通过 | `data/reader.py` `build_groups` 用 `is_context[label_pos]` 过滤；`TestFoldLabelDisjointness` 断言每折标签日 ∈ `[start, end]` |
 
 ## 3. 数据切分因果性
 
 | # | 项 | 判定 | 证据 |
 |---|---|---|---|
-| C1 | train/val/test 行不交叉 | 通过 | `data/dataset.py:433` 前置断言 `train_end < val_start`；`tests/unit/data/test_causality_truncation.py::TestFoldLabelDisjointness` 对 10 折逐一断言标签日不相交 |
-| C2 | 折边界严格单调 | 通过 | `scripts/research/walkforward_folds.py:validate_folds` 断言 `train_end < val_start <= val_end < test_start <= test_end` |
+| C1 | train/val/test 行不交叉 | 通过 | `data/dataset.py` `create_dataloaders` 前置断言 `train_end < val_start`；`tests/unit/data/test_causality_truncation.py::TestFoldLabelDisjointness` 对 10 折逐一断言标签日不相交 |
+| C2 | 折边界严格单调 | 通过 | `scripts/research/walkforward_folds.py` `validate_folds` 断言 `train_end < val_start <= val_end < test_start <= test_end` |
 | C3 | 训练栈拿不到 test 日期 | 通过 | `walkforward_train.build_fold_args` 把 `TEST_START/TEST_END` 置 `None`，落盘 `config.json` 实测为 `null` |
-| C4 | 特征缓存不跨折串用 | 通过 | `data/cached_dataset.py:scaler_identity` 把 `fit_start_date`/`fit_end_date` 写入 identity → 进入 `cache_key`；`tests/unit/scripts/test_walkforward_cache_isolation.py` 断言 10 折 key 两两互异 |
+| C4 | 特征缓存不跨折串用 | 通过 | `data/cached_dataset.py` `scaler_identity` 把 `fit_start_date`/`fit_end_date` 写入 identity → 进入 `cache_key`；`tests/unit/scripts/test_walkforward_cache_isolation.py` 断言 10 折 key 两两互异 |
 
 ## 4. 标签与预测对齐
 

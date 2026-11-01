@@ -55,7 +55,7 @@ CNN-Transformer 模型在 **2026 年样本外测试中所有十分位均亏损**
 
 ### 决策 5：推荐路线 C — Excess 标签口径（当前方向）
 - **原因**：模型唯一可靠的能力就是截面排序（日内去均值前后 IC 不变）。Excess 标签把问题从"预测绝对收益"改为"预测跑赢大盘"，正好对齐模型真实能力
-- 已有代码 0 行改动（`data/labels.py:110` `_cross_sectional_excess` + `data/dataset.py:254` `_apply_excess_labels`）
+- 已有代码 0 行改动（`data/labels.py` `_cross_sectional_excess` + `data/dataset.py` `_apply_excess_labels`）
 - **假设**：Excess 标签下 RankIC 应保持 ≈ baseline（EMD 损失在标签线性变换下保持排序）
 - **风险**：如果 excess 标签也失效，退路是 `--label_mode absolute`（1 行改回）
 
@@ -170,7 +170,7 @@ uv run --project . python scripts/signal_diagnostics.py \
 | 轮次 | 方向 | 改动命令 | 预期 |
 |------|------|----------|------|
 | **Round 2** | 回退 absolute 确认复现性 | `--label_mode absolute` | 应与 baseline 一致 |
-| **Round 3** | EWMA 平滑 excess 标签 | 改 `data/labels.py:110` 加指数平滑 | 减少噪声 |
+| **Round 3** | EWMA 平滑 excess 标签 | 改 `data/labels.py` `_cross_sectional_excess` 加指数平滑 | 减少噪声 |
 | **Round 4** | 去掉 cs_rank + mkt_factors | `--no-cs_rank --no-mkt_factors` | F=53，消融对比 |
 | **Round 5** | 双头模型 | 恢复 `GATE_HEAD=True` | 需 50 epoch 让 gate head 收敛 |
 
@@ -186,9 +186,9 @@ uv run --project . python scripts/signal_diagnostics.py \
 ### 关键代码文件
 | 文件 | 说明 |
 |------|------|
-| `data/labels.py:110` | `_cross_sectional_excess` 超额标签函数 |
-| `data/dataset.py:254` | `_apply_excess_labels` 数据集调用 |
-| `config/defaults.py:73` | `LABEL_MODE` 默认值 |
+| `data/labels.py` `_cross_sectional_excess` | 超额标签函数 |
+| `data/dataset.py` `_apply_excess_labels` | 数据集调用 |
+| `config/defaults.py` `_BASE_CONFIG` | `LABEL_MODE` 默认值 |
 | `backtest/cnn_adapter/order_strategy.py` | RollingIcGate 类 |
 | `scripts/decile_diagnosis.py` | 十分位收益诊断工具 |
 | `scripts/signal_diagnostics.py` | 信号质量诊断工具 |

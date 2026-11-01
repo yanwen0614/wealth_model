@@ -66,7 +66,7 @@ CLI `--stop-after-close`（`backtest/cnn_adapter/staged_candidate_runner.py`）�
 
 | 文件 | 行×列 | 时间范围 | 说明 |
 |---|---|---|---|
-| `Z:\test\train_data\train_data_v1_F60_20130101-20260831_26c3db036a26.parquet` | 12,254,385 × **70** | 2013-01-04 ~ **2026-08-31** | **cnn 默认**（`config/defaults.py:10`）。比旧版多 12 个两融因子列 |
+| `Z:\test\train_data\train_data_v1_F60_20130101-20260831_26c3db036a26.parquet` | 12,254,385 × **70** | 2013-01-04 ~ **2026-08-31** | **cnn 默认**（`config/defaults.py` `DEFAULT_PARQUET`）。比旧版多 12 个两融因子列 |
 | `data/test/train_data/train_data_v1_20130101-20251231_0faaf8c69c89.parquet` | 11,413,377 × 58 | ~2025-12-31 | 旧版，`logs/KEEP/baseline/config.json` 指向它 |
 
 记号：**F60** 是 parquet 代次名（该文件 70 列），**F=NN** 指模型输入特征维数（如 F=80、F=53），两者不是同一套计数。
@@ -221,7 +221,7 @@ uv run --project . python -m scripts.research.neighborhood_stability `
 要扫其它维度（`sell_buffer` / `exit_threshold` / `strong_buy_threshold` / `min_edge` /
 `stop_half|stop_full`），在 `neighborhood_validation.py` 的 `sweep()` 里加循环，或直接调下面的契约。
 
-**直调契约**（`backtest/cnn_adapter/runner.py:117`）：
+**直调契约**（`backtest/cnn_adapter/runner.py` `run_cnn_backtest`）：
 
 ```python
 run_cnn_backtest(
@@ -264,7 +264,7 @@ rolling `topn=10` → 年化 **-44.51%**、超额 **-42.65%**；同期基准 `00
 ### 4.6 必须遵守
 
 - 每个参数组合都要报告**同期沪深300**对比，不能只报绝对收益
-- 持仓峰值必须 ≤10（`_MAX_HOLDINGS = 10` 已硬编码在 `target_strategy.py:54`）
+- 持仓峰值必须 ≤10（`_MAX_HOLDINGS = 10` 硬编码在 `backtest/cnn_adapter/target_strategy.py`）
 - 滚动窗口必须有明确的 buffer，不可用未来数据
 - 一旦发现某参数只有单点有效，直接判定为过拟合，不再深挖
 
@@ -272,13 +272,13 @@ rolling `topn=10` → 年化 **-44.51%**、超额 **-42.65%**；同期基准 `00
 
 ## 5. 必须知道的坑（都实测过）
 
-### 5.1 全量测试：有 Temp 目录前置，基线 0F/10E/40S（1021 项）
+### 5.1 全量测试：有 Temp 目录前置，基线 0F/10E/40S（1100 项）
 
 ```powershell
 uv run --project . python -m unittest discover -s tests -t . -q
 ```
 
-**真基线（Temp 证据已就位）= 1021 项 → 0 failures / 10 errors / 40 skipped**。
+**真基线（Temp 证据已就位）= 1100 项 → 0 failures / 10 errors / 40 skipped**（2026-11-01 实测）。
 `LegacyBacktestDisabledError` 出现 **0 次**（回测已迁到 `backtest/cnn_adapter/`）。
 
 **前置：4 个 Temp 目录必须存在**，否则会退化成 1F/30E/40S。它们不在仓库内：
@@ -330,7 +330,7 @@ New-Item -ItemType Directory -Force -Path "$dst\validation_2025_restricted_deliv
 
 ### 5.2 quant 在 Windows 跑测试需三个前置
 
-1. `fcntl` 缺失（`src/utils/auth.py:4`、`src/core/model_bridge/feature_cache.py`）→ 注入进程内桩
+1. `fcntl` 缺失（quant 的 `src/utils/auth.py`、`src/core/model_bridge/feature_cache.py`）→ 注入进程内桩
 2. 必须设 `QUANT_REPO_ROOT`，否则 17 个 q02/q04 用例假失败
 3. 跑导出还需 `QUANT_DATA_ROOT=Z:\` 与 `QUANT_DB_ENV=prd`
 
@@ -371,9 +371,9 @@ if sys.platform == "win32" and "fcntl" not in sys.modules:
 
 ### 5.5 强买门槛的现金口径：新旧引擎不可比（真问题，未修）
 
-`backtest/cnn_adapter/target_strategy.py:348` 预算 = `可用现金 / 当日成交家数`，
+`backtest/cnn_adapter/target_strategy.py` `budget = usable / len(candidates)`（预算 = 可用现金 / 当日成交家数），
 被 `strong_buy` / `min_edge` 跳过的槽位，现金会分摊给成交者。
-旧引擎 `engine.py:400` 是 `nav / target_size` 每槽固定，跳过即留现金。
+旧引擎 `backtest/engine.py` `run_backtest_target` 是 `nav / target_size` 每槽固定，跳过即留现金。
 
 实测（target_size=5、3 只被跳过）：旧引擎留 60% 现金，新策略留 **0%**。
 

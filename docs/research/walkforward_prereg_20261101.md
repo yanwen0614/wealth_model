@@ -15,9 +15,9 @@
 | 费用 | 买入佣金万2、卖出佣金万2、印花税万5（卖出单边）、过户费万1（双边）、最低佣金 5 元 |
 | 滑点 | core σ-ADV v1 默认，不可配置 |
 | 本金 | 1,000,000 元 |
-| 持仓上限 | 10（`target_strategy._MAX_HOLDINGS`），硬约束 |
+| 持仓上限 | 10（`backtest/cnn_adapter/target_strategy.py` `_MAX_HOLDINGS`），硬约束 |
 
-## 2. 滚动验证折划分（expanding window，10 折）
+## 2. 滚动验证折划分（expanding window，10 折；其中验收 8 折 + 诊断 2 折）
 
 每折：`train` 从 2013-01-01 起膨胀到 `val_start-1天`；`val` 半年（用于 early stop）；
 `test` 紧随其后的半年（**唯一产出验收数字的窗口**）。val 与 test 不重叠，train 严格早于 val。
@@ -103,7 +103,7 @@ F10 报告时必须注明「窗口被数据边界截断」，且它本身只是�
 ### 4.1 rolling 模式的持仓上限（2026-11-01 修订，实测发现）
 
 **实测事实**：`CnnOrderStrategy` 的 `top_n` 同时充当「排名带宽」和「实际持仓数」
-（`backtest/cnn_adapter/order_strategy.py:199` 直接取 `ranked[:top_n]`），
+（`backtest/cnn_adapter/order_strategy.py` `CnnOrderStrategy._rank_targets` 直接取 `ranked[:top_n]`），
 **不受 `_MAX_HOLDINGS=10` 约束**。F8 实测 `topn=11 → peak=12`、`topn=12 → peak=13`，
 **违反「任意日持仓 ≤ 10」的硬约束**。
 
@@ -129,15 +129,15 @@ F10 报告时必须注明「窗口被数据边界截断」，且它本身只是�
 
 ### 5.2 跨折一致性（滚动验证的意义所在）
 
-4. **折数通过率**：10 折中满足 5.1 三条的折数 **≥ 7**（70%）。主参数为基准。
-5. **符号不翻转**：10 折的超额序列中，`excess>0` 的折不得与 `excess<0` 的折交替成「多数折负」——以「负超额折数 ≤ 3」表达。
-6. **不靠单窗**：剔除超额最高的一折后，剩余折的**算术平均超额仍 > 0**。
+4. **折数通过率**：8 个验收折（F1–F8）中满足 5.1 三条的折数 **≥ 7**（87.5%）。主参数为基准。
+5. **符号不翻转**：8 个验收折的超额序列中，`excess>0` 的折不得与 `excess<0` 的折交替成「多数折负」——以「负超额折数 ≤ 3」表达。
+6. **不靠单窗**：8 个验收折中剔除超额最高的一折后，剩余 7 折的**算术平均超额仍 > 0**。
 
 ### 5.3 参数稳定性（判断是否过拟合）
 
-7. **邻域全正**：主参数一阶邻域（`target_size` 的 ±一档、`sell_buffer` 的相邻档）内，**每一折**的超额符号与主参数一致（不出现主参数正、邻域负）。
-8. **排名一致**：参数取值在两窗口（各折 test 与全样本拼接）的排名 Spearman 相关 **≥ 0.5**；否则判定「档位差异是噪声」，主参数不得作为结论。
-9. **平台高度**：主参数人身所在平台的超额极差 ≤ 15 pp（同一折内相邻档最大差值）。
+7. **邻域全正**：主参数一阶邻域（`target_size` 的 ±一档、`sell_buffer` 的相邻档）内，**8 个验收折每一折**的超额符号与主参数一致（不出现主参数正、邻域负）。
+8. **排名一致**：参数取值在两窗口（各验收折 test 与全样本拼接）的排名 Spearman 相关 **≥ 0.5**；否则判定「档位差异是噪声」，主参数不得作为结论。
+9. **平台高度**：主参数所在平台的超额极差 ≤ 15 pp（同一验收折内相邻档最大差值）。
 
 ### 5.4 因果性（第 2 条用户要求）
 
@@ -152,7 +152,7 @@ F10 报告时必须注明「窗口被数据边界截断」，且它本身只是�
 
 - `logs/walkforward/F{k}/metrics.json`（附 config_hash + data_fingerprint）
 - `logs/walkforward/F{k}/preds.npz`（4 键，H=10，经 horizon 自证）
-- `logs/walkforward/summary.json`（10 折 × 全参数网格的汇总矩阵）
+- `logs/walkforward/summary.json`（8 个验收折 × 全参数网格的汇总矩阵；F9/F10 诊断折单列不入矩阵）
 - `docs/research/walkforward_validation_<date>.md`（报告，含全部折全部档位表格）
 
 ## 7. 明确禁止
@@ -179,7 +179,7 @@ F10 报告时必须注明「窗口被数据边界截断」，且它本身只是�
 | 支持的 tranche 维度 | 批次数固定 1（B1 / C70）或 3（S1 / S2）；间隔**硬编码** 0/3/6 交易日；比例**硬编码**等分 1/3（C70 只投 70%）；无「递减/递增」权重 |
 | 排名连续性约束 | 仅 S2，且只对 `t6` 生效（`_tranche_history_ok` 从 `start+4` 起查）；S1 无约束 |
 | 退出能否分批 | **不能**。`_exit_sell_orders` 一次性卖出全部可卖股数，无分批、无止损批卖 |
-| 与 `target_strategy._MAX_HOLDINGS` 如何共存 | 不共存。staged 用**五槽**预算（`budget_per_episode = initial_cash / 5`，`open_episode` 上限 5 槽），买入带硬编码 `rank ≤ 5`、退出 `rank ≥ 11`；结构上最多 5 只持仓，`≤10` 由 core 快照断言兜底 |
+| 与 `target_strategy` 的 `_MAX_HOLDINGS` 如何共存 | 不共存。staged 用**五槽**预算（`budget_per_episode = initial_cash / 5`，`open_episode` 上限 5 槽），买入带硬编码 `rank ≤ 5`、退出 `rank ≥ 11`；结构上最多 5 只持仓，`≤10` 由 core 快照断言兜底 |
 | 能否直接复用 | **不能**。它服务 W1/W2 单窗 + 冻结信号 Parquet 链路，且 `staged_candidate_runner.py` / `staged_allocation.py` / `staged_order_strategy.py` 等 14 个文件被 `w1_prefix/prefix_attestor.py` 的源码 SHA pin 覆盖（该 pin 为**故意保留的红项，禁止修绿**） |
 
 **最小改造方案（本章采用）**：不改 staged 三件套，新增并行实现 + 独立 sweep 脚本，复用
