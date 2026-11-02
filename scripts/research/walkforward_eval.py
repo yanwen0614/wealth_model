@@ -12,6 +12,16 @@
 - ``--backtest``：在 test 子窗口上跑预注册 §4 的参数网格，落盘 ``backtest.json``。
 - ``--summary``：扫全部折的 ``backtest.json``，按 §5 计算 10 条判据并打印矩阵
   （**只计算与报告，不做最终宣布**）。
+- 全期连续口径（逐折拼接 + 空档标注 + matched/continuous）见
+  ``scripts.research.walkforward_period``。
+
+基准口径（声明窗 vs 实际窗）：
+- 预测因标签 ``t+1+H`` 而在声明窗结束日前约 11 个交易日截断，**实际可交易窗**
+  （``preds.npz`` 的 ``dates`` 去重）比协议 **声明窗**（``fold.test_start ~
+  fold.test_end``）短。基准必须按声明窗完整计算，否则折间空档的指数收益被删掉。
+- 因此每折同时记录 ``benchmark_declared``（主比较期，§5 判据用）与
+  ``benchmark_actual``（诊断）；``excess = annual - benchmark_declared``，
+  ``excess_actual`` 仅作诊断。
 
 参数陷阱（务必保持）：
 - ``eval_bins_mapping.parse_args`` 的 ``--max_codes`` 默认值是 **20**（"调试用"），
@@ -278,7 +288,10 @@ def _peak_holdings(cache: dict, parquet: str, **params: Any) -> int:
 
 
 def annualized_from_nav(nav: Any, trading_days_per_year: int = STRATEGY_DAYS_PER_YEAR) -> float:
-    """按指定年化基数把净值序列折成年化收益。
+    """按指定年化基数把净值序列折成年化收益；期数口径固定为 ``len(nav) - 1``。
+
+    ``len(nav)`` 是净值快照数，收益区间数恒为快照数 − 1（首个快照没有前值可比）。
+    该口径同时用于声明窗与实际窗基准，使两窗年化可直接比较。
 
     为什么不用 ``backtest.engine.nav_metrics["annual"]``：它硬编码 252 天，
     而策略侧 ``account_evaluation`` 走 core ``MetricMethodology``（默认 242 天）。
@@ -294,18 +307,92 @@ def annualized_from_nav(nav: Any, trading_days_per_year: int = STRATEGY_DAYS_PER
     return float((nav[-1] / nav[0]) ** (trading_days_per_year / n) - 1.0)
 
 
-def _record(metrics: dict, benchmark_annual: float, **params: Any) -> dict:
-    """单点指标行；``annual`` 与 ``annualized_return`` 同源（engine 只给后者）。"""
-    annual = float(metrics.get("annualized_return", 0.0))
+def annualized_from_total_return(total_return: float, periods: int,
+                                 trading_days_per_year: int = STRATEGY_DAYS_PER_YEAR) -> float:
+    """把区间累计收益按 ``periods`` 个收益区间折成年化；``periods`` 必须 > 0。
+
+    策略侧与基准侧统一走「收益区间数」口径：策略的区间数 = 快照数 − 1
+    （``account_evaluation`` 会额外前置 initial_capital，直接用它给的
+    ``annualized_return`` 会多算 1 个区间，系统性偏向策略约 0.2~0.9 pp）。
+    """
+    if periods < 1 or not np.isfinite(total_return):
+        return 0.0
+    growth = 1.0 + float(total_return)
+    if growth <= 0.0:
+        return -1.0
+    return float(growth ** (trading_days_per_year / periods) - 1.0)
+
+
+def benchmark_window(index_dates: Any, index_close: Any, lo: str, hi: str,
+                     trading_days_per_year: int = STRATEGY_DAYS_PER_YEAR) -> dict:
+    """区间 ``[lo, hi]`` 内指数 close-to-close 基准（声明窗/实际窗共用）。
+
+    窗口取该区间内的**指数交易日全集**，因此不会因信号截断而丢点。年化期数 =
+    区间交易日数 − 1（``annualized_from_nav`` 同口径）。
+    """
+    idates = np.asarray(index_dates).astype("datetime64[D]")
+    mask = (idates >= np.datetime64(lo)) & (idates <= np.datetime64(hi))
+    days = np.unique(idates[mask])
+    if len(days) < 2:
+        return {"start": str(lo), "end": str(hi), "n_days": int(len(days)),
+                "n_periods": max(int(len(days)) - 1, 0), "cumulative": 0.0, "annual": 0.0}
+    nav = benchmark_index_nav(index_dates, index_close, days)
+    growth = float(nav[-1] / nav[0])
+    return {"start": str(days[0]), "end": str(days[-1]), "n_days": int(len(days)),
+            "n_periods": int(len(days)) - 1, "cumulative": growth - 1.0,
+            "annual": float(growth ** (trading_days_per_year / (len(days) - 1)) - 1.0)}
+
+
+def declared_aligned_annual(total_return: float, benchmark_declared: dict,
+                            trading_days_per_year: int = STRATEGY_DAYS_PER_YEAR) -> float:
+    """把策略累计收益按**声明窗区间数**折成年化（与声明窗基准同期数）。
+
+    策略实际只有 ``len(days) - 1`` 个收益区间，声明窗比它多约 11 个交易日；
+    这 11 天策略已无信号 → 持现金（收益 0）。累计收益不变，但年化必须摊到声明窗的
+    区间数上，否则「分子用 107 个区间、分母用 118 个区间」会系统性抬高年化
+    （8 折实测 +0.9~+9.2pp，均值约 +3.9pp，单向利于策略）。
+    """
+    return annualized_from_total_return(
+        total_return, int(benchmark_declared.get("n_periods", 0)), trading_days_per_year)
+
+
+def _record(metrics: dict, *, benchmark_declared: dict, benchmark_actual: dict,
+            periods: int, **params: Any) -> dict:
+    """单点指标行（声明窗为主比较期，实际窗仅诊断）。
+
+    - ``annual``/``annualized_return``：按 ``periods = 快照数 − 1`` 重算（实际窗）；
+      engine 的 ``annualized_return``（多 1 个区间）保留在 ``annualized_return_engine``。
+    - ``excess``/``excess_declared``：对协议声明窗基准，策略年化仍按实际窗期数
+      （预注册字面口径，判据用）。
+    - ``excess_align``：策略按**声明窗期数**折年化后再减声明窗基准（期数对齐，
+      严格更保守的诊断口径）。
+    - ``excess_actual``：对实际预测窗基准（诊断，不含折间空档）。
+    """
+    total_return = float(metrics.get("total_return", 0.0))
+    annual = annualized_from_total_return(total_return, periods)
+    annual_aligned = declared_aligned_annual(total_return, benchmark_declared)
+    bench_declared_annual = float(benchmark_declared.get("annual", 0.0))
+    bench_actual_annual = float(benchmark_actual.get("annual", 0.0))
     row = dict(params)
     row.update({
         "annual": annual,
         "annualized_return": annual,
-        "benchmark_annual": benchmark_annual,
+        "annualized_return_engine": float(metrics.get("annualized_return", 0.0)),
+        "annualized_return_declared_periods": annual_aligned,
+        "total_return": total_return,
+        "periods": int(periods),
+        "benchmark_annual": bench_declared_annual,
+        "benchmark_declared_annual": bench_declared_annual,
+        "benchmark_declared": dict(benchmark_declared),
+        "benchmark_actual_annual": bench_actual_annual,
+        "benchmark_actual": dict(benchmark_actual),
         "sharpe": float(metrics.get("sharpe", 0.0)),
         "max_drawdown": float(metrics.get("max_drawdown", 0.0)),
         "turnover": float(metrics.get("turnover", 0.0)),
-        "excess": annual - benchmark_annual,
+        "excess": annual - bench_declared_annual,
+        "excess_declared": annual - bench_declared_annual,
+        "excess_align": annual_aligned - bench_declared_annual,
+        "excess_actual": annual - bench_actual_annual,
         "days_per_year": STRATEGY_DAYS_PER_YEAR,
     })
     return row
@@ -317,6 +404,7 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     """在 fold 的 test 子窗口跑预注册 §4 全网格，落盘 backtest.json。"""
     fold = get_fold(fold_name)
     fold_dir = Path(out_root) / fold.name
+    fold_dir.mkdir(parents=True, exist_ok=True)
     npz = Path(preds_path) if preds_path else fold_dir / "preds.npz"
     if not npz.is_file():
         raise FileNotFoundError(f"预测缓存不存在: {npz}（先跑 evaluate 步骤）")
@@ -332,34 +420,42 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     resolved_index_dir = index_dir or (
         DEFAULT_INDEX_DIR_WIN if sys.platform == "win32" else DEFAULT_INDEX_DIR_POSIX)
     index_dates, index_close = load_index(resolved_index_dir, DEFAULT_BENCHMARK)
-    bench_nav = benchmark_index_nav(index_dates, index_close, days)
+    actual_lo, actual_hi = str(days[0]), str(days[-1])
+    bench_declared = benchmark_window(index_dates, index_close, fold.test_start, fold.test_end)
+    bench_actual = benchmark_window(index_dates, index_close, actual_lo, actual_hi)
     # 与策略同基数（core MetricMethodology 默认 242），不用 nav_metrics 的硬编码 252。
-    bench_annual = annualized_from_nav(bench_nav)
-    bench_annual_252 = float(nav_metrics(bench_nav)["annual"])
-    print(f"\n[{fold.name}] test 窗 {fold.test_start}~{fold.test_end} "
-          f"({len(days)} 天) 基准 {DEFAULT_BENCHMARK} annual={bench_annual:+.4f}"
-          f"（{STRATEGY_DAYS_PER_YEAR} 天口径；252 天口径为 {bench_annual_252:+.4f}）")
+    bench_annual_252 = float(nav_metrics(
+        benchmark_index_nav(index_dates, index_close, days))["annual"])
+    periods = int(len(days)) - 1
+    print(f"\n[{fold.name}] 声明窗 {fold.test_start}~{fold.test_end} "
+          f"({bench_declared['n_days']} 天) 基准 annual={bench_declared['annual']:+.4f} | "
+          f"实际窗 {actual_lo}~{actual_hi} ({len(days)} 天) "
+          f"annual={bench_actual['annual']:+.4f}（{STRATEGY_DAYS_PER_YEAR} 天口径，"
+          f"期数=区间交易日数−1；252 天口径为 {bench_annual_252:+.4f}）")
+
+    def _row(metrics: dict, **params: Any) -> dict:
+        return _record(metrics, benchmark_declared=bench_declared,
+                       benchmark_actual=bench_actual, periods=periods, **params)
 
     target_rows: list[dict] = []
     for target_size in TARGET_SIZE_GRID:
         for sell_buffer in SELL_BUFFER_GRID:
             metrics = backtest(cache, parquet, mode="target", target_size=target_size,
                                sell_buffer=sell_buffer)
-            row = _record(metrics, bench_annual, target_size=target_size,
-                          sell_buffer=sell_buffer)
+            row = _row(metrics, target_size=target_size, sell_buffer=sell_buffer)
             row["peak_holdings"] = _peak_holdings(
                 cache, parquet, mode="target", target_size=target_size,
                 sell_buffer=sell_buffer)
             target_rows.append(row)
             print(f"  target_size={target_size:>3} sell_buffer={sell_buffer:>3} "
                   f"annual={row['annualized_return']:+.4f} sharpe={row['sharpe']:+.3f} "
-                  f"mdd={row['max_drawdown']:.4f} 超额={row['excess']:+.4f} "
-                  f"peak={row['peak_holdings']}")
+                  f"mdd={row['max_drawdown']:.4f} 超额(声明)={row['excess']:+.4f} "
+                  f"超额(实际)={row['excess_actual']:+.4f} peak={row['peak_holdings']}")
 
     rolling_rows: list[dict] = []
     for top_n in TOPN_GRID:
         metrics = backtest(cache, parquet, mode="rolling", top_n=top_n)
-        row = _record(metrics, bench_annual, top_n=top_n)
+        row = _row(metrics, top_n=top_n)
         row["peak_holdings"] = _peak_holdings(cache, parquet, mode="rolling", top_n=top_n)
         # 预注册 §4.1：rolling 的 top_n 同时是实际持仓数，>10 直接违反硬约束。
         row["holdings_violation"] = bool(row["peak_holdings"] > MAX_HOLDINGS)
@@ -367,7 +463,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         flag = "  ⇐ 持仓超限（违反硬约束）" if row["holdings_violation"] else ""
         print(f"  topn={top_n:>2} annual={row['annualized_return']:+.4f} "
               f"sharpe={row['sharpe']:+.3f} mdd={row['max_drawdown']:.4f} "
-              f"超额={row['excess']:+.4f} peak={row['peak_holdings']}{flag}")
+              f"超额(声明)={row['excess']:+.4f} 超额(实际)={row['excess_actual']:+.4f} "
+              f"peak={row['peak_holdings']}{flag}")
 
     primary_target = next(row for row in target_rows
                           if (row["target_size"], row["sell_buffer"]) == PRIMARY_TARGET)
@@ -376,11 +473,15 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         "fold": fold.as_dict(),
         "preds": str(npz),
         "test_days": len(days),
+        "test_window_actual": {"start": actual_lo, "end": actual_hi,
+                               "n_days": int(len(days)), "n_periods": periods},
         "benchmark": {"index": DEFAULT_BENCHMARK,
-                      "annual": bench_annual,
+                      "annual": bench_declared["annual"],
+                      "annual_actual": bench_actual["annual"],
                       "annual_252_basis": bench_annual_252,
                       "days_per_year": STRATEGY_DAYS_PER_YEAR,
-                      "nav_points": len(bench_nav)},
+                      "declared": bench_declared,
+                      "actual": bench_actual},
         "primary": {"target": dict(primary_target), "rolling": dict(primary_rolling)},
         "grid": {"target": target_rows, "rolling": rolling_rows},
     }
@@ -402,9 +503,19 @@ def _fold_criteria(payload: dict) -> dict:
     result: dict[str, Any] = {}
     for mode in ("target", "rolling"):
         row = primary[mode]
+        # 旧 backtest.json 未落 excess_align 时用 total_return + 声明窗期数现算（同一口径）。
+        excess_align = row.get("excess_align")
+        if excess_align is None:
+            excess_align = declared_aligned_annual(
+                row.get("total_return", 0.0), payload.get("benchmark", {}).get("declared", {}))
         result[mode] = {
             "annualized_return": row["annualized_return"],
+            "total_return": row.get("total_return", 0.0),
             "excess": row["excess"],
+            "excess_align": excess_align,
+            "excess_actual": row.get("excess_actual", row["excess"]),
+            "benchmark_declared_annual": row.get("benchmark_declared_annual", 0.0),
+            "benchmark_actual_annual": row.get("benchmark_actual_annual", 0.0),
             "peak_holdings": row["peak_holdings"],
             "c1_return_nonneg": bool(row["annualized_return"] >= 0.0),
             "c2_excess_positive": bool(row["excess"] > 0.0),
@@ -480,8 +591,8 @@ def summarize(out_root: str = "logs/walkforward") -> dict:
 
     print("\n" + "=" * 96)
     print("逐折主参数（target 100/500 与 rolling topn=10，并列报告）")
-    header = (f"{'折':<4} {'target年化':>10} {'target超额':>11} {'peak':>5} "
-              f"{'rolling年化':>11} {'rolling超额':>12} {'peak':>5}")
+    header = (f"{'折':<4} {'target年化':>10} {'基准(声明)':>11} {'超额(声明)':>11} "
+              f"{'超额(对齐)':>11} {'超额(实际)':>11} {'peak':>5}")
     print(header)
     print("-" * len(header))
     for name in ACCEPTANCE_FOLD_NAMES:
@@ -490,9 +601,12 @@ def summarize(out_root: str = "logs/walkforward") -> dict:
             continue
         t = fold_results[name]["target"]
         r = fold_results[name]["rolling"]
-        print(f"{name:<4} {t['annualized_return']:>+10.4f} {t['excess']:>+11.4f} "
-              f"{t['peak_holdings']:>5} {r['annualized_return']:>+11.4f} "
-              f"{r['excess']:>+12.4f} {r['peak_holdings']:>5}")
+        print(f"{name:<4} {t['annualized_return']:>+10.4f} "
+              f"{t['benchmark_declared_annual']:>+11.4f} {t['excess']:>+11.4f} "
+              f"{t['excess_align']:>+11.4f} {t['excess_actual']:>+11.4f} {t['peak_holdings']:>5}")
+        print(f"{'':<4} {'rolling':>10} {r['annualized_return']:>+10.4f} "
+              f"{r['benchmark_declared_annual']:>+11.4f} {r['excess']:>+11.4f} "
+              f"{r['excess_align']:>+11.4f} {r['excess_actual']:>+11.4f} {r['peak_holdings']:>5}")
     if diagnostic_present:
         print(f"[诊断折已排除出判据] {diagnostic_present}（test 窗跨 2026-01~08 烧样本，"
               f"预注册 §2.1）")
