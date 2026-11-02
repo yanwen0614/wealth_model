@@ -7,11 +7,26 @@ import numpy as np
 import torch
 
 if sys.platform == "win32":
-    _DEFAULT_PARQUET = "Z:/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet"
+    # PIT 版（财务因子逐版本 as-of），止于 2026-09-30。旧
+    # ``...20260831_26c3db036a26.parquet`` 的 13 个财务列含前视偏差
+    # （重述值早于更正公告日生效，影响 42.8% 股票），不得用于验收。
+    _DEFAULT_PARQUET = (
+        "Z:/dev/train_data_pit/"
+        "train_data_v1_F60-0f3a9834_20130101-20260930_e4b4814f0786.parquet"
+    )
 else:
-    _DEFAULT_PARQUET = "data/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet"
+    _DEFAULT_PARQUET = (
+        "data/test/train_data/"
+        "train_data_v1_F60-0f3a9834_20130101-20260930_e4b4814f0786.parquet"
+    )
 
 DEFAULT_PARQUET = _DEFAULT_PARQUET
+# 含财务前视偏差的历史数据集；仅在复现旧实验时显式传入。
+LEGACY_PARQUET_WITH_LOOKAHEAD = (
+    "Z:/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet"
+    if sys.platform == "win32"
+    else "data/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet"
+)
 DEFAULT_BINS = (np.linspace(-38, 38, 51) / 100).tolist()
 
 
