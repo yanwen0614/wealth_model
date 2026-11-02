@@ -52,6 +52,8 @@
 
 - 主模型：`logs/preds_full{A,B}_{2025,2026}.npz`+`eval_full*.json`+
   `bt_2026_final_*/`（2026 target -7%，rolling -40~-49%）。
+  > **已失效**：`bt_2026_final_*` 与 `preds_full*` 均由旧训练数据（F60 `..._20260831_26c3db036a26`，
+  > 财务列含前视偏差）产出，不得再作为验收或对比依据；当前有效结果需在 PIT 数据上重跑。
 - 树：`logs/tree_verify/preds_p1/p2_*.npz`（16个，close+openopen双口径）+
   `metrics_table/bt_table.json`（VAL 0.10~0.11/TEST 0.07~0.08，target噪声区）。
   > **2026-10-30 变更**：`logs/tree_verify/` 与 `logs/tree_rebuild/` 目录已删除（释放 3.21 GB），

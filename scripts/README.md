@@ -161,10 +161,14 @@ uv run --project . python scripts/plot_topn_curve.py \
 回测时序固定为 T 日决策、T+1 open 买入、T+1+horizon open 卖出（默认 horizon=10，即 T+11 open）。输入预测缓存与 `--parquet` 必须
 来自同一 open-open 口径；旧 close-close 缓存不可混用。
 
+> `--parquet` 应指向产出该 preds 的同一份数据。当前权威为 PIT 版
+> `Z:/dev/train_data_pit/train_data_v1_F60-0f3a9834_20130101-20260930_e4b4814f0786.parquet`；
+> 复现旧缓存时须改用其对应的旧 F60（`..._20260831_26c3db036a26`，财务列含前视偏差，不得用于验收）。
+
 ```
 uv run --project . python scripts/run_backtest.py \
   --preds logs/preds_a.npz logs/preds_b.npz \
-  --parquet "Z:/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet" \
+  --parquet "Z:/dev/train_data_pit/train_data_v1_F60-0f3a9834_20130101-20260930_e4b4814f0786.parquet" \
   --index_dir Z:/prd/kline_index/day --topn 10 --out_dir logs/bt_check
 ```
 

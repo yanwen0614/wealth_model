@@ -63,16 +63,19 @@ CLI `--stop-after-close`（`backtest/cnn_adapter/staged_candidate_runner.py`）�
 
 `Z:` 是 UNC 网络盘 `\\192.168.0.123\quant-data`。
 
-### 2.2 训练数据 parquet（两代并存，别用错）
+### 2.2 训练数据 parquet（三代并存，别用错）
 
 | 文件 | 行×列 | 时间范围 | 说明 |
 |---|---|---|---|
-| `Z:\test\train_data\train_data_v1_F60_20130101-20260831_26c3db036a26.parquet` | 12,254,385 × **70** | 2013-01-04 ~ **2026-08-31** | **cnn 默认**（`config/defaults.py` `DEFAULT_PARQUET`）。比旧版多 12 个两融因子列 |
-| `data/test/train_data/train_data_v1_20130101-20251231_0faaf8c69c89.parquet` | 11,413,377 × 58 | ~2025-12-31 | 旧版，`logs/KEEP/baseline/config.json` 指向它 |
+| `Z:\dev\train_data_pit\train_data_v1_F60-0f3a9834_20130101-20260930_e4b4814f0786.parquet` | 12,363,396 × **70** | 2013-01-04 ~ **2026-09-30** | **当前权威（PIT）**。quant `a47e233` 修复财务前视后重导；财务 13 列逐版本 as-of。`--parquet` 显式指定 |
+| `Z:\test\train_data\train_data_v1_F60_20130101-20260831_26c3db036a26.parquet` | 12,254,385 × **70** | 2013-01-04 ~ **2026-08-31** | **cnn 默认**（`config/defaults.py` `DEFAULT_PARQUET`）。比旧版多 12 个两融因子列；**13 个财务列含前视偏差，不得用于验收** |
+| `data/test/train_data/train_data_v1_20130101-20251231_0faaf8c69c89.parquet` | 11,413,377 × 58 | ~2025-12-31 | 最早一代，无两融列；`logs/KEEP/baseline/config.json` 指向它 |
 
 记号：**F60** 是 parquet 代次名（该文件 70 列），**F=NN** 指模型输入特征维数（如 F=80、F=53），两者不是同一套计数。
-F60 比旧版多 12 列：`margin_*_raw` / `margin_*_ts` / `short_*_raw` / `short_*_ts`。
-`APPROVED_RAW_FEATURES`(52) 全部存在于 F60，无缺失。
+F60 比最早一代多 12 列：`margin_*_raw` / `margin_*_ts` / `short_*_raw` / `short_*_ts`。
+`APPROVED_RAW_FEATURES`(52) 全部存在于两代 F60，无缺失。
+
+三代区别只在**财务列语义与覆盖末端**：最早一代无两融列且无 PIT 保证；`26c3db` 的财务列把重述值提前生效（前视）；`e4b4814f` 为 PIT 修正版，与 `26c3db` 在 2013-01-04~2026-08-31 段行对齐、OHLCV/技术因子逐位一致（仅 42 行 `TOT_SHARE` + 2 行 `margin_balance_ratio_raw` 属快照漂移），另含 2026-09 段 109,011 行。
 
 ### 2.3 生成方式
 
@@ -102,27 +105,22 @@ F60 比旧版多 12 列：`margin_*_raw` / `margin_*_ts` / `short_*_raw` / `shor
 
 **结论**：不是「永远开不了考」，而是样本量太少、没有统计意义。故本轮不用 10 月数据。
 
-### 3.2 重导训练数据也受阻（原因已定位）
+### 3.2 重导训练数据（已解决）
 
-`export_training_data.py` 重导到 10 月实测失败：
+早期重导到 10 月实测失败：
 
 ```
 ValueError: self-check 失败：因子整列NaN（非白名单） pe
 ```
 
-根因（2026-10-31 实测）：
+当时的根因（2026-10-31 实测）：财务源表本身齐，但导出读的 `Z:\prd\alpha_factor` 里
+12 个财务列全空（`pe` `pb` `pcf` `ps` `revenue_growth` `profit_growth` `revenue_growth_qoq`
+`profit_growth_qoq` `net_margin` `roe` `roa` `debt_to_equity`），其中 4 个在
+`APPROVED_RAW_FEATURES` 内（`net_margin` `roe` `roa` `debt_to_equity`）。
 
-- 财务源表**本身齐**：`balance_sheet` / `income` / `cash_flow` 公告日期分别到 2026-10-24 / 10-24 / 10-23
-- 但导出读的 `Z:\prd\alpha_factor` 里**12 个财务列全空**（抽样 4 只，`finite` 计数全为 0）：
-  `pe` `pb` `pcf` `ps` `revenue_growth` `profit_growth` `revenue_growth_qoq`
-  `profit_growth_qoq` `net_margin` `roe` `roa` `debt_to_equity`
-- 技术类 48 列正常（如 `return_1d` 3346/3346 finite）
-- 这 12 列里 **4 个在 `APPROVED_RAW_FEATURES`** 内（`net_margin` `roe` `roa` `debt_to_equity`），
-  所以报错只是先撞到 `pe`；即使绕过 `pe` 也仍然缺 4 个默认特征
-- 对照：F60 训练数据里 `pe` 有 **11,023,451** 个非空值 → 历史上曾完整，**现在这代产物坏了或未重算**
-
-**假设**：需由 quant 的 `flows/quant_feature.py`（`D:\code\quant\flows\quant_feature.py`，非 `src/flows/`）重算财务因子才能恢复导出。
-**影响范围**：只影响「把训练数据延伸到 10 月」。本轮用历史数据做滚动回测，不受阻。
+**已完成**：quant 侧重算财务因子并修复 PIT 语义（`a47e233`，逐版本 as-of），
+重导产物 `Z:\dev\train_data_pit\train_data_v1_F60-0f3a9834_20130101-20260930_e4b4814f0786.parquet`
+的 13 个财务列非空率 85–99%，不再有整列为空的列。见 `docs/research/data_boundary_20261101.md` §4。
 
 ---
 
@@ -271,16 +269,16 @@ rolling `topn=10` → 年化 **-44.51%**、超额 **-42.65%**；同期基准 `00
 
 ## 5. 必须知道的坑（都实测过）
 
-### 5.1 全量测试：有 Temp 目录前置，基线 0F/10E/40S（1100 项）
+### 5.1 全量测试：有 Temp 目录前置，基线 0F/10E/42S（1112 项）
 
 ```powershell
 uv run --project . python -m unittest discover -s tests -t . -q
 ```
 
-**真基线（Temp 证据已就位）= 1100 项 → 0 failures / 10 errors / 40 skipped**（2026-11-01 实测）。
+**真基线（Temp 证据已就位）= 1112 项 → 0 failures / 10 errors / 42 skipped**（2026-11-03 实测）。
 `LegacyBacktestDisabledError` 出现 **0 次**（回测已迁到 `backtest/cnn_adapter/`）。
 
-**前置：4 个 Temp 目录必须存在**，否则会退化成 1F/30E/40S。它们不在仓库内：
+**前置：4 个 Temp 目录必须存在**，否则会退化成 1F/30E/42S。它们不在仓库内：
 
 | 目录（父路径 `C:\Users\yanwen\AppData\Local\Temp\opencode\`） | 用它的测试 | 缺失后果 |
 |---|---|---|
@@ -310,7 +308,7 @@ New-Item -ItemType Directory -Force -Path "$dst\validation_2025_restricted_deliv
 （`validation_2025_ab_v1_unique` 的第 14 组 14 个与 `w1_real_prefix_exploration_20261029_v2` 的 149 个同样不在）。
 即：复制后能恢复出真基线，但 snapshot 那 49 个文件是**无哈希校验**的。
 
-不恢复时的退化基线实测为 **1F/30E/40S**（附加 20 个 `FileNotFoundError` + 1 个
+不恢复时的退化基线实测为 **1F/30E/42S**（附加 20 个 `FileNotFoundError` + 1 个
 `AssertionError`，来自 `test_historical_costs` 的「证据目录不存在」断言），不是引擎缺陷。
 
 **真基线明细（Temp 就位时）**：
@@ -407,6 +405,8 @@ uv run --project . python -m scripts.run_backtest `
   --index_dir "Z:/prd/kline_index/day" --topn 10 --out_dir logs/bt_check
 ```
 
+> 上例 `--parquet` 指向旧 F60，只适用于 `preds_fullA_2026.npz` 这类由旧数据训练出的缓存（复现历史）。新训练与验收用 PIT 版路径（见 §2.2）。
+
 **(b) `--horizon` 不参与计算，只能填 10**
 
 - `backtest/cnn_adapter/predictions.py` `PREDICTED_HORIZON = 10`，`LABEL_FORMULA` 由该常量
@@ -499,7 +499,7 @@ uv run --project . python -m scripts.run_backtest `
 
 记号：**假设** = 有推测但未证实；**未验证** = 根本没查过。
 
-1. **假设**：`alpha_factor` 财务因子全空是「这代产物未重算」而非永久损坏 —— F60 里同名字段曾完整，但未找到重算入口或责任人确认。
+1. ~~**假设**：`alpha_factor` 财务因子全空是「这代产物未重算」而非永久损坏~~ —— 已证实并解决：quant 侧重算并修复 PIT（`a47e233`），PIT 版 13 列非空率 85–99%，见 §3.2。
 2. **假设**：`kline_index` 比个股慢 4 个交易日是采集节奏差异而非断供 —— 只看到日期差，未查采集日志。
 3. **假设**：`Z:\prd\model_features`（5,100 文件，2025-11 ~ 2026-08）是模型侧特征缓存 —— 只看了单文件结构，未追调用方。
 4. **未验证**：F60 的 12 个新增两融因子列（6 个 G 组 `*_raw` + 6 个 N 组 `*_ts`）是否应保留在默认 52 特征内。

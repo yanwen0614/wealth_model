@@ -98,8 +98,8 @@ git pull
 # 2. 装依赖
 uv sync --offline  # 或 uv sync（在线）
 
-# 3. 确认数据存在
-ls -lh data/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet
+# 3. 确认数据存在（PIT 版为当前权威；旧 F60 的财务列含前视偏差，不得用于验收）
+ls -lh "Z:/dev/train_data_pit/train_data_v1_F60-0f3a9834_20130101-20260930_e4b4814f0786.parquet"
 
 # 4. 确认 GPU
 uv run --project . python -c "import torch; print(torch.cuda.get_device_name(0))"
@@ -133,7 +133,7 @@ sleep 3600 && cat /tmp/opencode/train_excess_r1.txt | grep -E "Epoch \[|Val Loss
 # 1. 推理 2025 验证集
 uv run --project . python -m scripts.eval_bins_mapping \
   --checkpoint logs/relative/run_*/best_model.pth \
-  --parquet data/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet \
+  --parquet "Z:/dev/train_data_pit/train_data_v1_F60-0f3a9834_20130101-20260930_e4b4814f0786.parquet" \
   --max_codes 0 \
   --horizon 10 \
   --batch_size 512 \

@@ -35,6 +35,11 @@
 | **G 两融 raw** | 6 | G9 `*_raw` 6 | E0–E4 固定 clip / E5 rolling winsor | `G9_RAW_CLIP` |
 | **mask** | 1 | `g9_observed_mask` | OR(18 个 G9 列 finite) | `{0,1}` |
 
+> **R 组内 5 个财务列（`gross_margin, net_margin, roe, roa, debt_to_equity`）的 PIT 约束**：这些列的源头值必须逐版本 as-of
+> （quant `financial_preprocessor.py` `_CONSOLIDATED_TYPES={1,5,27,28,36}` 保留重述版本链，`_asof_cum_matrix` 按
+> 「公告日期 ≤ t」取值）。归一化本身不引入时序信息，但它不修复源头泄漏——旧 F60（`..._20260831_26c3db036a26.parquet`）
+> 的这 5 列（及其他 8 个财务列）含前视偏差，不得用于验收。当前权威数据见 `AGENTS.md`「Data Contract」。
+
 > 下表保留早期 frozen 39+6 schema 的 G1~G9 分组决策记录（**历史**，非当前分组）；当前运行 schema 以上表与第 1 节的 52 raw + 1 shared mask 为准，
 > rolling 实验的字段范围和算法以第 5.1 节为准。
 
@@ -68,7 +73,7 @@
 - **所有组**：仅对原始有效值计算/应用变换；变换完成后缺失或非有限输出为中性 `0`，不得先填原始 0 再 robust/winsor。
 - **warmup <1%**（如 `ma_60 2.73%, return_*` 已剔除）：最终填0。
 - **结构性 53~56% 两融**：填 0 + 单 **共享** `g9_observed_mask` 通道 `[0,1]`（1=任一 G9 列 observed；替代历史 18 个逐列 mask）。
-- **R 组缺失**（如 `gross_margin` 9.8% 全空）：变换后缺失填 0（`gross_margin` 已入 R 组走 asinh，历史 G8 白名单已删）。
+- **R 组缺失**：变换后缺失填 0。5 个财务列在 PIT 数据上非空率 91.9~98.6%（`is_trading=True` 行），缺口集中在上市初期与公告空窗，属正常覆盖。
 
 ---
 
