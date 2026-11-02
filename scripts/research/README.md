@@ -1,10 +1,51 @@
 # 研究脚本与证据索引
 
-本清单记录显式研究工具及其当前状态。没有一个条目是默认生产 backtest 入口。2026-10-30 工作树退役时，一部分研究源码确未入库、随树删除；但其中 18 个文件已事后从会话数据库 `opencode.db` 快照恢复并随提交 `8cd25a9` 入库。本清单区分「已恢复但还跑不通」与「仅只读证据」，不把「源码可查」写成「工具链可用」。
+本清单记录显式研究工具及其当前状态。没有一个条目是默认生产 backtest 入口。
+
+## 滚动验证（walkforward）工具链
+
+按预注册 `docs/research/walkforward_prereg_20261101.md` 实现，四步流水线。权威数据是 PIT 版
+`Z:/dev/train_data_pit/train_data_v1_F60-0f3a9834_20130101-20260930_e4b4814f0786.parquet`（各脚本的 `--parquet` 缺省仍是
+`config/defaults.py` `DEFAULT_PARQUET` 指向的旧 F60，跑验收必须显式传 PIT 路径）。
+
+| 脚本 | 作用 | 主要产物 |
+|---|---|---|
+| `walkforward_folds.py` | 折定义与一致性校验（`train_end < val_start <= val_end < test_start <= test_end`）；纯定义，不训练不读数据 | `logs/walkforward/folds.json` |
+| `walkforward_train.py` | 按折训练单模型；早停指标为 val RankIC（非 `Trainer` 的 val loss）；`--all` 串行跑全折 | `logs/walkforward/F{k}/run_s{seed}/`（`best_model.pth` / `config.json` / `epoch_metrics.json` / `run_identity.json`） |
+| `walkforward_eval.py` | 导出 test 窗 preds 并跑 §4 参数网格；`--summary` 计算 §5 十条判据 | `F{k}/preds.npz` / `preds_meta.json` / `backtest.json`，`summary.json` |
+| `walkforward_period.py` | 全期拼接：`matched`（策略与基准都只用实际预测窗）与 `continuous`（基准连续持有、策略折间持现金）双口径 + 折间空档 + 首尾边界 + 对账残差 | `logs/walkforward/period_summary.json` |
+| `staged_policy_sweep.py` | 分批策略族 §8.2 全网格：16 个内部分批策略（A 档 12 + B 档 3 + C 档退化 1）+ 3 个外部对照 = 19 次运行，逐日持仓峰值复核 | `F{k}/staged_backtest.json`、`staged_summary.json` |
+
+常用命令：
+
+```bash
+# 单折 dry-run（校验参数装配）
+uv run --project . python -m scripts.research.walkforward_train --fold F5 --dry-run
+# 全折训练（提速：bs1024 + loss_on_device，F7 实测 552s/epoch → 220s/epoch）
+uv run --project . python -m scripts.research.walkforward_train --all \
+    --batch_size 1024 --loss_on_device --num_workers 4
+# 评估 → 回测 → 判据 → 全期汇总
+uv run --project . python -m scripts.research.walkforward_eval --fold F5 --run logs/walkforward/F5/run_s42/best_model.pth
+uv run --project . python -m scripts.research.walkforward_eval --fold F5 --backtest
+uv run --project . python -m scripts.research.walkforward_eval --summary
+uv run --project . python -m scripts.research.walkforward_period --mode target
+```
+
+提速开关（默认全关，是否启用记入 `run_identity.json`）：`--loss_on_device` 把 criterion 搬到训练设备，
+消除每步 loss 的 D2H/H2D 往返，单步 loss 与 CPU 路径逐位一致；`--batch_size` 提高单步吞吐
+（模型 launch-bound，256→1024 实测 GPU util 36%→76%），但会改变训练动力学，需按 linear scaling
+rule 调整 lr，与既有结果不可比。
+
+其他研究工具：`neighborhood_validation.py`（2025 参数邻域）、`neighborhood_stability.py`（剔除最佳月稳定性）。
+其证据索引与工作树退役记录如下。
+
+## 2026-10-30 工作树退役后的资产状态
 外部材料路径均相对 `C:/Users/yanwen/AppData/Local/Temp/opencode/`；这些目录只是只读证据（报告、日志、清单），
 不等于可运行代码，也不等于当前源码身份。
 
 ## 2026-10-30 工作树退役后的资产状态
+
+2026-10-30 工作树退役时，一部分研究源码确未入库、随树删除；其中 18 个文件已事后从会话数据库 `opencode.db` 快照恢复并随提交 `8cd25a9` 入库。本节区分「已恢复但还跑不通」与「仅只读证据」，不把「源码可查」写成「工具链可用」。外部材料路径均相对 `C:/Users/yanwen/AppData/Local/Temp/opencode/`；这些目录只是只读证据（报告、日志、清单），不等于可运行代码，也不等于当前源码身份。
 
 2026-10-30 三棵 CNN 研究工作树已删除，worktree 与 `research/*` 分支一并删除，未生成也未保留任何 ZIP 归档：
 
