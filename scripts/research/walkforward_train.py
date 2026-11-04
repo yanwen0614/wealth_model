@@ -102,6 +102,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="把 criterion 搬到训练设备（EMDLoss label_smoothing 的 smooth_weights "
                         "默认留 CPU，每步 one-hot 会 D2H→CPU matmul→H2D 两次同步）；"
                         "同 dtype 同算子，单步 loss 与 CPU 路径逐位一致")
+    p.add_argument("--prefetch_factor", type=int, default=None,
+                   help="DataLoader 每 worker 预取批数（默认 None=PyTorch 的 2）；"
+                        "调低到 1 可省每 worker 1 个 batch 常驻内存")
+    p.add_argument("--cudnn_benchmark", action="store_true",
+                   help="设 cudnn.benchmark=True（输入尺寸固定时自动选最快卷积算法）；"
+                        "会关闭 deterministic，同种子不再逐位可复现")
     p.add_argument("--dry-run", action="store_true", help="只打印配置与样本数估计，不训练")
     p.add_argument("extra", nargs="*", help="其余参数透传给 train.parse_args")
     return p
@@ -315,6 +321,7 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     cfg["CACHE_ENABLED"] = not opts.no_cache
     cfg["CACHE_DIR"] = opts.cache_dir
     cfg["REBUILD_CACHE"] = opts.rebuild_cache
+    cfg["PREFETCH_FACTOR"] = opts.prefetch_factor
     cfg["run_log_dir"] = str(run_dir)
     cfg["TEST_START"] = None
     cfg["TEST_END"] = None
@@ -338,6 +345,7 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     run_dir.mkdir(parents=True, exist_ok=True)
     logger = _setup_logging(run_dir)
     train_entry.set_all_seeds(opts.seed)
+    train_entry.apply_cudnn_settings(opts.cudnn_benchmark)
 
     parquet_cfg = train_entry.build_parquet_data_config(cfg)
     train_loader, val_loader, scaler_stats = ParquetDataset.create_dataloaders(
@@ -478,6 +486,8 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
         "patience": opts.patience,
         "epochs": opts.epochs,
         "loss_on_device": opts.loss_on_device,
+        "prefetch_factor": opts.prefetch_factor,
+        "cudnn_benchmark": opts.cudnn_benchmark,
         "early_stop_metric": resolved_metric,
         "early_stop_metric_requested": early_stop_metric,
         "early_stop_degraded": degraded,
