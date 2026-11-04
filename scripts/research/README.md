@@ -15,6 +15,7 @@
 | `walkforward_eval.py` | 导出 test 窗 preds 并跑 §4 参数网格；`--summary` 计算 §5 十条判据 | `F{k}/preds.npz` / `preds_meta.json` / `backtest.json`，`summary.json` |
 | `walkforward_period.py` | 全期拼接：`matched`（策略与基准都只用实际预测窗）与 `continuous`（基准连续持有、策略折间持现金）双口径 + 折间空档 + 首尾边界 + 对账残差 | `logs/walkforward/period_summary.json` |
 | `staged_policy_sweep.py` | 分批策略族 §8.2 全网格：16 个内部分批策略（A 档 12 + B 档 3 + C 档退化 1）+ 3 个外部对照 = 19 次运行，逐日持仓峰值复核 | `F{k}/staged_backtest.json`、`staged_summary.json` |
+| `early_stop_metric_diagnosis.py` | 只读既有产物，测 val 期指标与 test 年化的 Spearman（n=8 精确置换 + Bonferroni）；给出 best-epoch 与 epoch 级两种口径、替代指标（`t1/t10/t100/head_rev/十分位单调性`）与留一稳健性 | 终端表（无落盘） |
 
 常用命令：
 

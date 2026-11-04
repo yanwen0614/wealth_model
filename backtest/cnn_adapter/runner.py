@@ -276,6 +276,7 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                 pred_cache["exp_ret"], pred_cache["true_ret"],
                 pred_cache["dates"], pred_cache["codes"],
                 window=ic_gate_window or 10, min_ic=ic_gate_min_ic or 0.02,
+                horizon=PREDICTED_HORIZON, trading_calendar=execution_days,
             )
         strategy = CnnOrderStrategy(adapter, top_n=top_n, ic_gate=ic_gate)
         portfolio_top_n = top_n

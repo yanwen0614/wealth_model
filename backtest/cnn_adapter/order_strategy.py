@@ -5,12 +5,14 @@
 非目标持仓 shares 全量卖单（T+1 锁定/整单拒绝由 core 引擎裁决，策略不预判价格）。
 禁影子账户：持仓/现金/锁定只读 AccountView，不保存任何状态。
 
-新增 RollingIcGate（2026-10-24）：基于滚动历史 IC 决定是否交易（无前瞻），
-信号弱时跳过当天（全现金），避免在低 IC 日开仓亏损。
+新增 RollingIcGate（2026-10-24）：基于滚动历史 IC 决定是否交易，
+信号弱时跳过当天（全现金），避免在低 IC 日开仓亏损。IC 只用标签已实现的
+历史日（见 ``RollingIcGate`` docstring），默认不启用（``ic_gate=None``）。
 """
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -19,9 +21,10 @@ import numpy as np
 from backtest_core.contracts import OrderIntent, Side
 from backtest_core.contracts.protocols import AccountView, MarketView
 from backtest_core.contracts.validation import ensure_calendar_date, ensure_tz_aware
+from scipy.stats import ConstantInputWarning
 
 from backtest.cnn_adapter.common import signal_time_for
-from backtest.cnn_adapter.predictions import CnnPredictionAdapter
+from backtest.cnn_adapter.predictions import PREDICTED_HORIZON, CnnPredictionAdapter
 
 __all__ = ["DEFAULT_TOP_N", "CnnOrderCounters", "CnnOrderStrategy", "RollingIcGate"]
 
@@ -32,19 +35,36 @@ _MIN_STOCKS_FOR_IC = 20
 
 
 class RollingIcGate:
-    """IC 门：基于滚动历史 IC 决定是否交易（无前瞻，真实环境可用）。
+    """IC 门：基于**标签已实现**的滚动历史 IC 决定是否交易。
 
-    在每天开仓前调用，只有过去 N 天的平均 IC ≥ 门限时才交易。
-    否则跳过当天（全现金），避免低 IC 日开仓亏损。
-    使用原始预测缓存数据（不透传 PredictionAdapter 避免计数污染）。
+    语义（因果性边界）：
+    ``true_ret[d]`` 为 ``open[d+1+horizon]/open[d+1]-1``，需要 d 之后第
+    ``horizon+1`` 个交易日（实现日）收盘才可知。因此在 ``trading_date=T``
+    开仓（T 日收盘信号、T+1 开盘成交）时，只有实现日 ``<= T`` 的历史日
+    ``d`` 才能进入 IC 计算；最近 ``horizon+1`` 个交易日的标签尚未实现，
+    一律不可用。这一约束是硬性的——违反即为前视。
+
+    实现日按**交易日历序号**推算：``realization(d) = calendar[pos(d) + horizon + 1]``。
+    日历取 ``dates_arr`` 的去重升序（或调用方显式传入的 ``trading_calendar``）。
+    若日历到此为止（``pos + horizon + 1`` 越界），该日实现日未知，**不使用**
+    （宁可少用样本，不可前视）。日历含缺失交易日时，序号偏移只会让实现日
+    更晚，仍然安全（保守方向）。
+
+    在每天开仓前调用，只有过去 N 个**已实现**交易日的平均 IC ≥ 门限时才交易。
+    否则跳过当天（全现金），避免低 IC 日开仓亏损。使用原始预测缓存数据
+    （不透传 PredictionAdapter 避免计数污染）。
 
     Args:
         exp_arr: exp_ret numpy 数组
-        true_arr: true_ret numpy 数组
+        true_arr: true_ret numpy 数组（训练标签口径，已实现性由 horizon 约束）
         dates_arr: 逐样本日期
         codes_arr: 逐样本代码
-        window: 滚动窗口天数（默认 10）
+        window: 滚动窗口天数（默认 10），只统计已实现日
         min_ic: 最小 IC 门限（默认 0.02）
+        horizon: 标签 horizon（默认 ``PREDICTED_HORIZON``）；实现日 = d 之后
+            第 ``horizon+1`` 个交易日
+        trading_calendar: 可选显式交易日历（升序 date/整数）；缺省用
+            ``dates_arr`` 去重升序。传全市场交易日历时实现日最精确。
     """
 
     def __init__(
@@ -56,17 +76,21 @@ class RollingIcGate:
         *,
         window: int = _DEFAULT_IC_WINDOW,
         min_ic: float = _DEFAULT_MIN_IC,
+        horizon: int = PREDICTED_HORIZON,
+        trading_calendar: Sequence[date | datetime | int] | None = None,
     ) -> None:
+        if true_arr is None:
+            raise ValueError("RollingIcGate 需要 true_ret 标签；历史缓存（true_ret=None）无法计算 IC")
         if len({len(exp_arr), len(true_arr), len(dates_arr), len(codes_arr)}) != 1:
             raise ValueError("所有输入数组长度必须一致")
+        if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 0:
+            raise ValueError(f"horizon 必须为非负 int，got {horizon!r}")
+        if isinstance(window, bool) or not isinstance(window, int) or window < 1:
+            raise ValueError(f"window 必须为正 int，got {window!r}")
         self._exp = np.asarray(exp_arr, dtype=np.float64)
         self._true = np.asarray(true_arr, dtype=np.float64)
-        # 统一日期格式
-        if hasattr(dates_arr[0], "strftime"):
-            self._dates = np.array([int(d.strftime("%Y%m%d")) for d in dates_arr], dtype=np.int32)
-        else:
-            self._dates = np.asarray(dates_arr, dtype=np.int32)
-        if hasattr(codes_arr[0], "decode"):
+        self._dates = self._normalize_dates(dates_arr)
+        if len(codes_arr) and hasattr(codes_arr[0], "decode"):
             self._codes = np.array([c.decode("utf-8") for c in codes_arr])
         else:
             self._codes = np.asarray(codes_arr)
@@ -75,7 +99,96 @@ class RollingIcGate:
             self._index.setdefault(int(day), []).append(pos)
         self._window = window
         self._min_ic = min_ic
+        self._horizon = horizon
+        self._realization_gap = horizon + 1
+        calendar_days = self._normalize_calendar(trading_calendar) if trading_calendar is not None \
+            else sorted(self._index)
+        self._calendar = calendar_days
+        self._calendar_pos = {day: i for i, day in enumerate(calendar_days)}
+        # 每个归属日只解析一次实现日；未知（日历覆盖不足）用 -1 哨兵
+        self._sorted_days = sorted(self._index)
+        self._realizations = np.array(
+            [realized if (realized := self._realization_of(day)) is not None else -1
+             for day in self._sorted_days], dtype=np.int64,
+        )
+        self._sorted_days_arr = np.asarray(self._sorted_days, dtype=np.int64)
         self._ic_cache: dict[int, float] = {}
+
+    @staticmethod
+    def _normalize_dates(dates_arr: np.ndarray) -> np.ndarray:
+        """逐样本日期 → YYYYMMDD int64。
+
+        兼容 ``datetime64``（转日历日，不能直接 astype(int64)，那会得到 epoch 天数）、
+        ``date``/``datetime``、以及已是 YYYYMMDD 的整数。
+        """
+        if len(dates_arr) == 0:
+            return np.array([], dtype=np.int64)
+        arr = np.asarray(dates_arr)
+        if np.issubdtype(arr.dtype, np.datetime64):
+            days = arr.astype("datetime64[D]")
+            if np.isnat(days).any():
+                raise ValueError("dates_arr 含 NaT，无法确定实现日（拒绝前视风险）")
+            # datetime64→int64 是 epoch 天数，必须走日历日字符串（'YYYY-MM-DD'）；
+            # 逐样本日期大量重复，先 unique 再映射，避免同步长字符串数组
+            uniq, inverse = np.unique(days, return_inverse=True)
+            to_int = np.char.replace(np.datetime_as_string(uniq, unit="D"), "-", "").astype(np.int64)
+            return to_int[inverse]
+        first = arr[0]
+        if isinstance(first, (date, datetime)):
+            return np.array([int(d.strftime("%Y%m%d")) for d in arr], dtype=np.int64)
+        if isinstance(first, (int, np.integer)) and not isinstance(first, bool):
+            return arr.astype(np.int64)
+        raise TypeError(f"dates_arr 元素必须为 date/datetime/datetime64/int，got {type(first)!r}")
+
+    @staticmethod
+    def _normalize_calendar(days: Sequence[date | datetime | int]) -> list[int]:
+        """交易日历归一化为 YYYYMMDD int 升序去重（与 `_dates` 内部格式一致）。"""
+        normalized: set[int] = set()
+        for day in days:
+            if isinstance(day, bool):
+                raise TypeError(f"trading_calendar 含非法元素 {day!r}")
+            if isinstance(day, (date, datetime)):
+                normalized.add(int(day.strftime("%Y%m%d")))
+            elif isinstance(day, (int, np.integer)):
+                normalized.add(int(day))
+            else:
+                raise TypeError(f"trading_calendar 元素必须是 date/datetime/int，got {day!r}")
+        return sorted(normalized)
+
+    def _realization_of(self, day: int) -> int | None:
+        pos = self._calendar_pos.get(day)
+        if pos is None:
+            return None
+        target = pos + self._realization_gap
+        if target >= len(self._calendar):
+            return None
+        return self._calendar[target]
+
+    def realization_date(self, day: int | date | datetime) -> int | None:
+        """返回该归属日标签的实现日（YYYYMMDD int）；日历覆盖不足返回 None。
+
+        实现日 = 该日之后第 ``horizon+1`` 个交易日（该日收盘信号，
+        实现日收盘时 open 已知）。
+        """
+        if isinstance(day, (date, datetime)):
+            key = int(day.strftime("%Y%m%d"))
+        elif isinstance(day, bool):
+            raise TypeError(f"day 必须是 date/datetime/int，got {day!r}")
+        else:
+            key = int(day)
+        return self._realization_of(key)
+
+    def eligible_days(self, trading_date: date) -> tuple[int, ...]:
+        """``trading_date`` 时点可用于 IC 的历史归属日（实现日 <= 当日）。
+
+        返回按日期升序的**全部**已实现日；``should_trade`` 再取最后 ``window`` 个。
+        """
+        today = int(trading_date.strftime("%Y%m%d"))
+        if not len(self._sorted_days_arr):
+            return ()
+        mask = ((self._sorted_days_arr < today) & (self._realizations >= 0)
+                & (self._realizations <= today))
+        return tuple(int(day) for day in self._sorted_days_arr[mask])
 
     def _compute_day_ic(self, day: int) -> float | None:
         if day in self._ic_cache:
@@ -88,15 +201,24 @@ class RollingIcGate:
         if finite.sum() < _MIN_STOCKS_FOR_IC:
             return None
         from scipy.stats import spearmanr
-        ic = float(spearmanr(exp_vals[finite], true_vals[finite])[0])
+        with warnings.catch_warnings():
+            # 常数截面（如全样本同值 true_ret）IC 无定义，返回 None 而非 nan
+            warnings.simplefilter("ignore", RuntimeWarning)
+            warnings.simplefilter("ignore", ConstantInputWarning)
+            ic = float(spearmanr(exp_vals[finite], true_vals[finite])[0])
+        if not math.isfinite(ic):
+            return None
         self._ic_cache[day] = ic
         return ic
 
     def should_trade(self, trading_date: date) -> bool:
-        """True=正常交易, False=跳过（全现金）。数据不足时默认交易。"""
-        today_int = int(trading_date.strftime("%Y%m%d"))
-        past_days = sorted(d for d in self._index if d < today_int)
-        ics = [self._compute_day_ic(d) for d in past_days[-self._window:] if d in self._index]
+        """True=正常交易, False=跳过（全现金）。数据不足时默认交易。
+
+        只使用标签在 ``trading_date`` 已实现的历史日；无法确定实现日的日
+        （日历覆盖不足）不使用。
+        """
+        recent = list(self.eligible_days(trading_date))[-self._window:]
+        ics = [self._compute_day_ic(day) for day in recent]
         ics = [ic for ic in ics if ic is not None]
         if len(ics) < 3:
             return True
