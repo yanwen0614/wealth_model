@@ -1,12 +1,18 @@
-"""滚动验证全期汇总：逐折声明窗/实际窗、折间空档与连续持有两种口径。
+"""滚动验证全期汇总：逐折声明窗/实际窗、折间空档与两种持有口径。
 
 背景（口径修正）：每折 test 窗因标签 ``t+1+H``（H=10）在声明结束日前约 11 个
 交易日截断，8 折之间存在 7 段空档。只把实际预测窗首尾相接会把空档期的指数收益
 从基准里删掉，从而系统性高估超额。本脚本把两种口径分开报：
 
 - ``matched``：策略与基准都只用各折**实际预测窗**，空档两边都跳过 → 可比超额；
-- ``continuous``：基准**连续持有**指数（含空档），策略折间持**现金**（0 收益）→
-  更接近真实部署，但两边口径不同，只能作为部署视角参考。
+- ``continuous``：基准**连续持有**指数（含空档），策略用各折账面 NAV 连乘、空档按
+  0 收益 → 部署视角参考。
+
+**账面连乘不是连续账户**：各折独立回测末尾的余仓按 mark 计价后，下一折又从
+``initial_capital`` 重新起算，连乘等价于「余仓按市值折成现金且零成本变现」。
+因此本文件的 ``matched.strategy_*`` 显式标注
+``strategy_basis="fold_nav_compounded_residual_valued_at_mark"``，不称可部署全期
+收益；真正的连续账户见 ``walkforward_continuous.py``（一次引擎调用、折间只换信号）。
 
 两种口径的年化都按「收益区间数」折算（``len(nav) - 1``，与
 ``walkforward_eval.annualized_from_nav`` 同口径），基数 242 天。
@@ -181,13 +187,20 @@ def summarize_period(rows: list[dict], index_dates: Any, index_close: Any, *,
     return {
         "days_per_year": int(trading_days_per_year),
         "folds": [row["fold"] for row in ordered],
+        "strategy_basis": "fold_nav_compounded_residual_valued_at_mark",
+        "strategy_basis_note": (
+            "逐折独立回测的账面 NAV 连乘：每折从 initial_capital 起算，期末余仓按 mark "
+            "计价后进入下一折起点，等价于把余仓按市值零成本折成现金。**不是**连续账户，"
+            "不能称可部署全期收益；连续账户见 walkforward_continuous.py"
+        ),
         "matched": {
             **matched,
             "definition": "策略与基准都只用各折实际预测窗（空档两边都跳过）",
         },
         "continuous": {
             **continuous,
-            "definition": "基准连续持有指数（含空档）；策略折间持现金（0 收益）",
+            "definition": ("基准连续持有指数（含空档）；策略用逐折账面 NAV 连乘、"
+                           "空档按 0 收益（余仓按 mark 折现，非真实携带）"),
             "span": {"start": span_start, "end": span_end,
                      "n_days": int(len(span_days)), "n_periods": span_periods},
         },
@@ -242,7 +255,8 @@ def _print_report(payload: dict, mode: str) -> None:
               f"{row['actual']['truncated_days']:>6}")
 
     period = payload["period"]
-    print("\n折间空档（基准在这些天里继续涨跌，策略持现金）：")
+    print("\n折间空档（基准在这些天里继续涨跌，逐折账面连乘按 0 收益处理，"
+          "非真实携带持仓）：")
     for gap in period["gaps"]:
         print(f"  {gap['after']}→{gap['before']} {gap['from']}~{gap['to']} "
               f"{gap['n_gap_days']:>2} 天  指数 {gap['benchmark_cumulative']:+.2%}")

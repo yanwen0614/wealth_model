@@ -16,8 +16,10 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, time
 from math import isclose, isfinite
 from pathlib import Path
+from typing import Any
 
 import backtest_core
+from backtest_core.contracts.account import AccountSnapshot
 from backtest_core.contracts.config import CostConfig, ExecutionConfig, PortfolioConfig
 from backtest_core.contracts.enums import EventStatus
 from backtest_core.contracts.result import SCHEMA_VERSION, EvaluationResult, MetricMethodology
@@ -26,6 +28,7 @@ from backtest_core.engine import run_account_backtest_from_orders
 from backtest_core.evaluation import evaluate_account
 from backtest_core.io import DEFAULT_CHUNK_SIZE, ResultStore, RunManifest
 
+from backtest.cnn_adapter.account_semantics import build_account_semantics
 from backtest.cnn_adapter.ca.corporate_actions import CorporateActionProvider, TaxPolicy
 from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
 from backtest.cnn_adapter.common import SHANGHAI_TZ, npz_fingerprint
@@ -65,6 +68,11 @@ class CnnBacktestOutcome:
     evaluation_date: date | None = None
     settlement_end: date | None = None
     suppressed_orders: tuple[SuppressedOrder, ...] = ()
+    # 收益口径拆解（账面 NAV / 现金 / 已实现 / 未实现 / 陈旧估值 / 退市停牌）。
+    # ``account_evaluation["total_return"]`` 仍是账面 NAV 口径；本字段只提供分项，
+    # 不替代它，也不把余仓当现金。
+    account_semantics: Mapping[str, Any] | None = None
+    end_state: Mapping[str, Any] | None = None
 
 
 def _config_hash(payload: Mapping) -> str:
@@ -109,6 +117,34 @@ def _resolver_identity(resolver: Callable[[date, str], CostConfig] | None) -> st
     module = getattr(resolver, "__module__", None) or type(resolver).__module__
     qualname = getattr(resolver, "__qualname__", None) or type(resolver).__qualname__
     return f"{module}.{qualname}"
+
+
+def _snapshot_state(snapshot) -> dict[str, Any]:
+    """期末账户状态（跨折携带口径）：余仓按代码保留，绝不折算成现金。"""
+    positions: dict[str, dict[str, Any]] = {}
+    market_value = 0.0
+    for code, position in sorted(snapshot.positions.items()):
+        if position.shares <= 0:
+            continue
+        market_value += float(position.market_value or 0.0)
+        positions[code] = {
+            "shares": int(position.shares),
+            "price": None if position.price is None else float(position.price),
+            "market_value": None if position.market_value is None else float(position.market_value),
+            "cost": float(position.cost),
+        }
+    return {
+        "date": snapshot.date.isoformat(),
+        "nav": float(snapshot.nav),
+        "cash": float(snapshot.cash),
+        "receivables_value": float(snapshot.receivables_value),
+        "unlisted_value": float(sum(
+            float(item.market_value) for item in snapshot.unlisted_entitlements.values()
+        )),
+        "position_market_value": market_value,
+        "positions": positions,
+        "carry_policy": "carried_positions_not_converted_to_cash",
+    }
 
 
 def _verify_account_metrics(evaluated: Mapping[str, float], engine: Mapping[str, float]) -> None:
@@ -359,6 +395,36 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     )
     if verify_account_metrics:
         _verify_account_metrics(account_evaluation, result.account_metrics)
+    account_semantics = None
+    full_snapshots = bool(main_snapshots) and all(
+        isinstance(item, AccountSnapshot) for item in main_snapshots)
+    if full_snapshots:
+        semantics_market = None if terminal_plan is None else provider
+        semantics_calendar = execution_days if terminal_plan is not None else None
+        snapshot_warnings = tuple(getattr(result, "warnings", ()))
+        account_semantics = build_account_semantics(
+            main_snapshots, initial_capital=main_initial,
+            trades=result.trades, basis_snapshots=result.account_snapshots,
+            market=semantics_market,
+            calendar=semantics_calendar, warnings=snapshot_warnings, label="evaluation",
+        )
+        if terminal_plan is not None and buffer_snapshots:
+            # 缓冲期账户起点是 E 日 NAV，但卖出的是主段买入的持仓：成本基准必须取全历史快照，
+            # 已实现损益只用 segment_start 之后的增量。
+            buffer_semantics = build_account_semantics(
+                buffer_snapshots, initial_capital=main_initial,
+                trades=result.trades, basis_snapshots=result.account_snapshots,
+                market=provider,
+                calendar=execution_days, warnings=snapshot_warnings,
+                label="settlement_buffer",
+                segment_start=terminal_plan.evaluation_date,
+                nav_baseline=float(evaluation_snapshot.nav),
+            )
+            account_semantics = dict(account_semantics)
+            account_semantics["settlement_buffer"] = buffer_semantics
+    end_state = None
+    if full_snapshots:
+        end_state = _snapshot_state(main_snapshots[-1])
     data_fingerprint = npz_fingerprint(dict(pred_cache))
     cost_payload: dict = {"commission_rate_buy": commission_rate_buy,
                           "commission_rate_sell": commission_rate_sell,
@@ -425,7 +491,9 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                               evaluation_date=terminal_plan.evaluation_date if terminal_plan else None,
                               settlement_end=terminal_plan.settlement_end if terminal_plan else None,
                               suppressed_orders=(terminal_strategy.suppressed_orders
-                                                 if terminal_strategy is not None else ()))
+                                                 if terminal_strategy is not None else ()),
+                              account_semantics=account_semantics,
+                              end_state=end_state)
 
 
 def write_cnn_result(outcome: CnnBacktestOutcome, out_dir: str | Path, *,

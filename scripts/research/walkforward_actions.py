@@ -5,17 +5,26 @@
 code-day 原始已封板却被放行，因此改用原始价 + 显式 verified_states。
 
 公司行动（D7）：原始价撮合使分红送转成为**必须**入账的项目——送转当日价格腰斩而股数
-不变会直接摧毁 NAV。本模块用 ``forward_factor`` 的**观测跳变**作为经济事实来源：
+不变会直接摧毁 NAV。权益来源只有 ``dividend`` 表（``方案进度='3'``），复权因子的观测
+跳变 ``m_obs = cum_factor[ex] / cum_factor[上一事件]`` **只用于异常检测，不生成权益**：
 
-    m_obs = cum_factor[ex] / cum_factor[上一事件]
+- 表内比例与 ``m_obs`` 一致 → 按表内比例入账；
+- 不一致（含「重整管理人」等非全体股东分配）→ **隔离**该行并列入
+  ``isolated_events``，绝不自动改写为因子反推值。因子反推会把重整/定向分配等
+  非全体股东的权益错记到二级市场持仓上，属于凭空生成权益。
 
-``m_obs`` 是价格实际跳变的倒数（前收 ÷ 除权参考），与 train parquet 的后复权口径同源。
-``dividend`` 表只提供现金金额与日期；若表内比例与 ``m_obs`` 矛盾（例如「重整管理人」
-送转行），以 ``m_obs`` 反推送转比例并记录分歧。送转比例量化到 0.01（A 股持仓为 100 股
-整数倍，只有 0.01 网格能保证 core 要求的整数股），误差 ≤0.01 股/100 股。
+送转比例的量化误差口径（review 修正）：``_RATIO_GRID=0.01`` 是唯一能保证
+「任意 100 股整数倍持仓 × 比例 = 整数股」的网格，因此保留；但误差上限是
+**0.005 比例/股**，即 100 股持仓最多 **0.5 股**（不是旧注释写的 0.005 股），
+且随持仓线性放大。本模块因此逐事件报告 ``max_abs_share_error_per_100=0.5``、
+``impact_shares_at_100_lot`` 与 ``quantization_note``，并给出合法股数
+``floor(持仓 × 表内比例)`` 供复核；引擎侧实际入账数可与该合法数对账。
 
-这不是把税收等同零：现金分红按**税前**入账（``pretax``），红利税缺口如实写进诊断，
-与审计 D7 的结论一致。
+税务口径（review 修正前的分支二：显式标注，不实现差别化个税）：现金分红按**税前
+总额**入账（``pretax``）。本项目未实现股息红利差别化个税（持股 >1 年免税、
+1 月–1 年 10%、<1 月 20%），因此 ``raw + 历史交易费用`` **不等于完整税后结果**；
+输出里以 ``dividend_tax_status`` / ``tax_completeness`` 显式声明，禁止把结果命名为
+「税后」。
 """
 
 from __future__ import annotations
@@ -39,14 +48,24 @@ __all__ = [
     "ActionBundle",
     "audit_raw_limit_fills",
     "build_execution_calendar",
+    "legal_entitlement_shares",
     "load_action_bundle",
+    "quantization_share_gap",
+    "ratio_float_exactness",
 ]
 
 # 表内公式与观测跳变的容许差：现金分红只有分位量化误差（实测 p95=0.00086），
-# 「重整管理人」伪送转行的偏差 ≥0.49；0.01 是安全分界。
+# 「重整管理人」伪送转行的偏差 ≥0.49；0.01 是安全分界。超差只隔离，不反推。
 _MULTIPLIER_TOLERANCE = 0.01
 # 送转比例量化网格：0.01 ⇒ 任意 100 股整数倍持仓得到的送转股均为整数（core 要求）。
+# 代价是比例误差 ≤0.005，即 100 股持仓最多 0.5 股误差（随持仓线性放大）。
 _RATIO_GRID = 0.01
+# 比例误差 ≤0.005/股 → 100 股持仓最多 0.5 股（不是 0.005 股），并随持仓线性放大。
+_MAX_ABS_SHARE_ERROR_PER_LOT = (_RATIO_GRID / 2.0) * 100.0  # = 0.5 股/100 股
+_QUANTIZATION_NOTE = (
+    "比例量化到 0.01：误差上限 0.005 比例/股，100 股持仓最多 0.5 股；"
+    "合法股数=floor(登记持仓×表内比例)，引擎入账按 0.01 比例计算，二者需对账"
+)
 
 
 def _to_day(value: Any) -> date:
@@ -142,14 +161,66 @@ def _raw_window(raw_dir: Path, code: str, day: date) -> tuple[float | None, bool
 def _quantize_ratio(value: float) -> float | None:
     """送转比例量化到 0.01（四舍五入）：任意 100 股整数倍持仓得到整数股。
 
-    A 股持仓恒为 100 股整数倍，0.01 是能保证 core「送转股必须为整数」的粗网格；
-    量化误差 ≤0.005 股/100 股（≤0.005%），远小于 0.01 元价格网格的影响。
+    0.01 是能保证 core「送转股必须为整数」的粗网格；比例误差上限 0.005，
+    对应 **100 股持仓最多 0.5 股**（旧注释误写 0.005 股），并随持仓线性放大。
+    合法股数是 ``floor(登记持仓 × 表内比例)``；量化的入账比例会让两者出现
+    上述量级差异，因此诊断里同时给出误差与影响。
     """
     if value is None or not (value > 0):
         return None
     steps = int(value / _RATIO_GRID + 0.5)
     ratio = steps * _RATIO_GRID
     return round(ratio, 2) if ratio > 0 else None
+
+
+def legal_entitlement_shares(record_shares: int, ratio: float) -> int:
+    """按账户舍入规则计算合法送转股数：``floor(登记持仓 × 比例)``（不足 1 股舍去）。
+
+    送转后持仓不再是 100 的整数倍（如 100 股 10 送 1 变成 110 股），因此不能用
+    「持仓恒为 100 整数倍」推导；必须以真实登记股数逐账户计算。
+    """
+    if record_shares < 0 or ratio < 0:
+        raise ValueError("record_shares and ratio must be non-negative")
+    return int(record_shares * ratio + 1e-9)
+
+
+def quantization_share_gap(record_shares: int, table_ratio: float,
+                           quantized_ratio: float | None) -> dict[str, float | int | None]:
+    """量化比例相对表内比例造成的股数差（正数=量化后多给）。"""
+    if quantized_ratio is None:
+        return {"record_shares": int(record_shares), "legal_shares": 0,
+                "quantized_shares": 0, "gap_shares": None}
+    legal = legal_entitlement_shares(record_shares, table_ratio)
+    quantized = legal_entitlement_shares(record_shares, quantized_ratio)
+    return {"record_shares": int(record_shares), "legal_shares": legal,
+            "quantized_shares": quantized, "gap_shares": quantized - legal}
+
+
+def ratio_float_exactness(ratio: float, *, max_lots: int = 20_000) -> dict[str, Any]:
+    """检查 ``比例 × (100·k)`` 在 float64 下是否恒为整数（k=1..max_lots）。
+
+    为什么需要：core 在红股上市日要求 ``shares * shares_per_share`` **精确**为整数
+    （``float.is_integer()``），而浮点乘法不保证，例如 ``0.17 * 300 ==
+    51.00000000000001``。本函数把这类比例与首个失败手数登记出来，供复核与对账；
+    它不改变入账比例，也不生成权益。
+    """
+    if ratio <= 0:
+        raise ValueError(f"ratio must be positive, got {ratio!r}")
+    failing: list[int] = []
+    for k in range(1, int(max_lots) + 1):
+        shares = 100 * k
+        if not (shares * ratio).is_integer():
+            failing.append(shares)
+            if len(failing) >= 8:
+                break
+    return {
+        "ratio": ratio,
+        "max_lots_checked": int(max_lots),
+        "float_exact_for_all_checked_lots": not failing,
+        "first_failing_lots": failing,
+        "note": ("浮点乘法不保证整数股；失败手数的除权事件需在入账前按登记持仓"
+                 "重算合法股数"),
+    }
 
 
 def load_action_bundle(
@@ -191,7 +262,8 @@ def load_action_bundle(
     admitted: list[CorporateActionEvent] = []
     rejected: list[dict[str, Any]] = []
     reasons: dict[str, int] = {}
-    divergences: list[dict[str, Any]] = []
+    isolated: list[dict[str, Any]] = []
+    quantization: list[dict[str, Any]] = []
 
     def reject(row: Mapping[str, Any], reason: str) -> None:
         reasons[reason] = reasons.get(reason, 0) + 1
@@ -200,6 +272,24 @@ def load_action_bundle(
                          "dividend_object": row.get("分红对象"),
                          "table_total": row.get("每股送转"),
                          "cash": row.get("每股派息税前")})
+
+    def isolate(row: Mapping[str, Any], *, observed: float, factor_implied: float,
+                table_total: float, prev_close: float) -> None:
+        """表内比例与复权跳变矛盾：只记录异常证据，不生成任何权益。"""
+        reasons["table_ratio_conflict_isolated"] = reasons.get("table_ratio_conflict_isolated", 0) + 1
+        isolated.append({
+            "id": int(row["id"]), "code": str(row["证券代码"]),
+            "ex_date": _to_day(row["除权除息日"]).isoformat(),
+            "dividend_object": row.get("分红对象"),
+            "table_total": table_total,
+            "cash_pretax_per_share": float(row.get("每股派息税前") or 0.0),
+            "observed_multiplier": round(observed, 6),
+            "factor_implied_total": round(factor_implied, 6),
+            "prev_close": prev_close,
+            "isolation_reason": "table_ratio_conflicts_with_factor_jump",
+            "action": ("no_entitlement_generated: 复权跳变只作异常检测，"
+                       "重整/非全体股东分配需人工复核受益范围"),
+        })
 
     for row in rows:
         if not include_corporate_actions:
@@ -237,18 +327,14 @@ def load_action_bundle(
         if prev_close is None or prev_close <= 0 or prev_close <= cash:
             reject(row, "prev_close_invalid")
             continue
-        # 观测跳变反推送转比例：m = prev*(1+r)/(prev-cash) ⇒ r = m*(prev-cash)/prev - 1
+        # 观测跳变反推送转比例仅用于**校验**：m = prev*(1+r)/(prev-cash) ⇒ r = m*(prev-cash)/prev - 1
         ratio_from_factor = observed * (prev_close - cash) / prev_close - 1.0
         expected = prev_close * (1.0 + table_total) / (prev_close - cash)
-        table_consistent = abs(expected - observed) <= _MULTIPLIER_TOLERANCE
-        ratio = table_total if table_consistent else max(ratio_from_factor, 0.0)
-        if not table_consistent:
-            divergences.append({"id": int(row["id"]), "code": code,
-                                "ex_date": ex.isoformat(),
-                                "dividend_object": row.get("分红对象"),
-                                "table_total": table_total,
-                                "factor_implied_total": round(ratio_from_factor, 6),
-                                "observed_multiplier": round(observed, 6)})
+        if abs(expected - observed) > _MULTIPLIER_TOLERANCE:
+            isolate(row, observed=observed, factor_implied=ratio_from_factor,
+                    table_total=table_total, prev_close=prev_close)
+            continue
+        ratio = table_total
         if ratio and (listing is None or listing < ex):
             reject(row, "listing_date_missing")
             continue
@@ -256,13 +342,21 @@ def load_action_bundle(
         if ratio and rounded_ratio is None:
             reject(row, "share_ratio_below_grid")
             continue
+        if rounded_ratio:
+            quantization.append({
+                "id": int(row["id"]), "code": code, "ex_date": ex.isoformat(),
+                "table_ratio": ratio, "quantized_ratio": rounded_ratio,
+                "max_abs_share_error_per_100_shares": round(_MAX_ABS_SHARE_ERROR_PER_LOT, 6),
+                "float_exactness": ratio_float_exactness(rounded_ratio),
+                "quantization_note": _QUANTIZATION_NOTE,
+            })
         payload = {str(key): row[key] for key in row.index if key != "_row_hash"}
         admitted.append(CorporateActionEvent(
             event_id=f"dividend:{row['id']}", instrument_id=code,
             kind="capitalization" if rounded_ratio else "cash_dividend",
             source_table="dividend", source_row_id=str(row["id"]),
             source_snapshot_hash=_sha256_text(payload),
-            source_version="walkforward_raw_validated_v1",
+            source_version="walkforward_raw_validated_v2",
             record_date=record, ex_date=ex, pay_date=pay, listing_date=listing,
             gross_cash_per_share=cash if cash else None,
             share_ratio=rounded_ratio,
@@ -278,12 +372,25 @@ def load_action_bundle(
         "admitted_events": len(admitted),
         "admitted_cash_events": sum(1 for e in admitted if e.gross_cash_per_share),
         "admitted_share_events": sum(1 for e in admitted if e.share_ratio),
-        "table_ratio_divergences": len(divergences),
-        "divergence_sample": divergences[:20],
+        # 表内比例与复权跳变冲突的事件：只隔离，不生成权益（旧实现会用因子反推替代源记录）。
+        "table_ratio_conflicts_isolated": len(isolated),
+        "isolated_events": isolated,
         "rejected_events": len(rejected),
         "rejected_reasons": reasons,
         "rejected_sample": rejected[:20],
         "share_ratio_grid": _RATIO_GRID,
+        "share_ratio_quantization": {
+            "grid": _RATIO_GRID,
+            "max_abs_ratio_error": _RATIO_GRID / 2.0,
+            "max_abs_share_error_per_100_shares": _MAX_ABS_SHARE_ERROR_PER_LOT,
+            "note": _QUANTIZATION_NOTE,
+            "events": quantization,
+        },
+        "dividend_tax_status": "pretax",
+        "dividend_tax_policy_implemented": "none（未实现股息红利差别化个税）",
+        "tax_completeness": "raw_plus_historical_fees_is_not_complete_after_tax",
+        "tax_note": ("现金分红按税前总额入账；持股 >1 年免税、1 月–1 年 10%、<1 月 20% "
+                     "的差别化个税未实现，故「原始价 + 历史交易费用」不等于完整税后结果"),
         "corporate_action_tax": "pretax（红利税缺口未计，见审计 D7）",
         "corporate_actions_enabled": include_corporate_actions,
     }
