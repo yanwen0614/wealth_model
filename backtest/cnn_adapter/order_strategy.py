@@ -5,6 +5,11 @@
 非目标持仓 shares 全量卖单（T+1 锁定/整单拒绝由 core 引擎裁决，策略不预判价格）。
 禁影子账户：持仓/现金/锁定只读 AccountView，不保存任何状态。
 
+持仓硬约束 ``MAX_HOLDINGS=10``：``top_n`` 是**当日买入目标数**，不是持仓上限。
+实际买入单数 = ``min(top_n - 已持有目标数, MAX_HOLDINGS - 当前持仓数)``；当日卖单
+可能未成交（跌停/停牌/整单拒绝），旧仓在成交前仍占槽位，故槽位一律按执行时点
+真实持仓计算，不预支卖出。
+
 新增 RollingIcGate（2026-10-24）：基于滚动历史 IC 决定是否交易，
 信号弱时跳过当天（全现金），避免在低 IC 日开仓亏损。IC 只用标签已实现的
 历史日（见 ``RollingIcGate`` docstring），默认不启用（``ic_gate=None``）。
@@ -26,7 +31,7 @@ from scipy.stats import ConstantInputWarning
 from backtest.cnn_adapter.common import signal_time_for
 from backtest.cnn_adapter.predictions import PREDICTED_HORIZON, CnnPredictionAdapter
 
-__all__ = ["DEFAULT_TOP_N", "CnnOrderCounters", "CnnOrderStrategy", "RollingIcGate"]
+__all__ = ["DEFAULT_TOP_N", "MAX_HOLDINGS", "CnnOrderCounters", "CnnOrderStrategy", "RollingIcGate"]
 
 # 默认 IC 门参数（从 2026 诊断优化得到）
 _DEFAULT_IC_WINDOW = 10
@@ -228,6 +233,9 @@ class RollingIcGate:
 # 对齐旧引擎常用档（scripts rolling-topn 默认 topn=10）
 DEFAULT_TOP_N = 10
 
+# 硬约束：任意交易日持仓 ≤ 10（与 target_strategy._MAX_HOLDINGS 同值）。
+MAX_HOLDINGS = 10
+
 
 @dataclass(frozen=True)
 class CnnOrderCounters:
@@ -332,12 +340,24 @@ class CnnOrderStrategy:
         return orders
 
     def _buy_orders(self, account: AccountView, targets: Sequence[str]) -> list[OrderIntent]:
-        """等权现金单：``cash_amount = 可用现金 / 目标持仓数``；已持有目标不动."""
+        """等权现金单：``cash_amount = 可用现金 / 目标持仓数``；已持有目标不动.
+
+        持仓上限：当日买入单数受 ``MAX_HOLDINGS - 当前持仓数`` 约束（``top_n`` 是
+        买入目标数，不是持仓上限）。当前持仓取执行时点的 ``account.positions``，
+        当日卖单尚未成交，其旧仓仍占槽位（跌停/停牌/整单拒绝时不能假设卖出成功）；
+        无价格/已退市标的只要 ``shares > 0`` 同样计入。预算分母仍是 ``len(targets)``，
+        槽位不足只减少下单家数、不追补预算，因此 ``top_n <= MAX_HOLDINGS`` 且未触顶时
+        逐单输出与旧实现完全一致（改动只影响超限档）。
+        """
         if not targets:
             return []
         usable = float(account.available_cash)
         if usable <= 0.0 or not math.isfinite(usable):
             return []
+        held_count = sum(1 for position in account.positions.values()
+                         if int(position.shares) > 0)
+        slots = max(MAX_HOLDINGS - held_count, 0)
+        candidates = [code for code in targets if code not in account.positions]
         budget = usable / len(targets)
         return [OrderIntent(instrument_id=code, side=Side.BUY, cash_amount=budget)
-                for code in targets if code not in account.positions]
+                for code in candidates[:slots]]

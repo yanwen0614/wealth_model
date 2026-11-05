@@ -363,6 +363,67 @@ class TestRollingBoundaries(_FixtureMixin):
         self.assertTrue(all(ratio < 0.01 for ratio in mid_ratios), mid_ratios)
 
 
+class TestRollingHoldingCap(_FixtureMixin):
+    """持仓硬约束：``top_n`` 是买入目标数，任意日持仓 ≤ ``MAX_HOLDINGS``（10）。
+
+    ``CnnOrderStrategy._buy_orders`` 用执行时点 ``account.positions`` 计算槽位
+    ``MAX_HOLDINGS - held_count``；当日卖单未成交前旧仓仍占槽位。
+    """
+
+    @staticmethod
+    def _holdings(outcome) -> list[int]:
+        return [sum(1 for position in snapshot.positions.values() if position.shares > 0)
+                for snapshot in outcome.result.account_snapshots]
+
+    def test_top_n_above_cap_peaks_at_ten(self):
+        days = trading_days(6)
+        codes = [f"{index:06d}.SZ" for index in range(1, 16)]
+        sample = [(day, code, 0.30 - 0.01 * index, 10.0, 10.0)
+                  for day in days for index, code in enumerate(codes)]
+        pred_cache, parquet_path = self.build(sample, "cap")
+        outcome = self.run_backtest(pred_cache, parquet_path, top_n=12)
+
+        holdings = self._holdings(outcome)
+        self.assertEqual(max(holdings), 10)
+        self.assertEqual(holdings[1], 10)  # 首日建仓即被槽位截断（top_n=12 → 10）
+
+    def test_cap_shrinks_but_does_not_stop_trading(self):
+        """top_n=12 仍按名次下单，只是被截到 10 家；不是退化成「不买」。"""
+        days = trading_days(4)
+        codes = [f"{index:06d}.SZ" for index in range(1, 16)]
+        sample = [(day, code, 0.30 - 0.01 * index, 10.0, 10.0)
+                  for day in days for index, code in enumerate(codes)]
+        pred_cache, parquet_path = self.build(sample, "cap_names")
+        outcome = self.run_backtest(pred_cache, parquet_path, top_n=12)
+
+        held = sorted(outcome.result.account_snapshots[1].positions)
+        self.assertEqual(held, [f"{index:06d}.SZ" for index in range(1, 11)])
+
+    def test_slots_refill_after_full_exit(self):
+        """持仓被卖空后可以重新买满（槽位是执行时点持仓的函数，不累积）。"""
+        days = trading_days(7)
+        bound = 25
+        old = [f"{index:06d}.SZ" for index in range(1, 13)]
+        new = [f"{index:06d}.SZ" for index in range(13, bound + 1)]
+        sample = []
+        for day_index, day in enumerate(days):
+            first_leg = day_index < 3
+            for index, code in enumerate(old):
+                score = 0.50 - 0.01 * index if first_leg else 0.001
+                sample.append((day, code, score, 10.0, 10.0))
+            for index, code in enumerate(new):
+                score = 0.001 if first_leg else 0.50 - 0.01 * index
+                sample.append((day, code, score, 10.0, 10.0))
+        pred_cache, parquet_path = self.build(sample, "refill")
+        outcome = self.run_backtest(pred_cache, parquet_path, top_n=12)
+
+        holdings = self._holdings(outcome)
+        self.assertLessEqual(max(holdings), 10)
+        self.assertGreater(holdings[1], 0)
+        self.assertIn(0, holdings)  # 第一梯队全部卖出，持仓清零
+        self.assertEqual(holdings[-2], 10)  # 清仓后重新买满（尾日为强平，持仓归零）
+
+
 class TestRollingNoLookahead(_FixtureMixin):
     """防前视与确定性排序（原 ``TestLookaheadAndOrdering`` 前两项）。"""
 
