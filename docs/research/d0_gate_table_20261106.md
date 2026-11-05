@@ -32,7 +32,7 @@
 | 财务 PIT + T+1 | ✅ | quant `a47e233` + `333b65f` |
 | 特征截断不变性 | ✅ | 14 项单测全绿 |
 | 折标签日不越界 | ✅ | 同上 |
-| **残余** | ⚠️ | `feature_adapter.py:146` 回测侧仍 `first_share` 前向填充，与训练侧口径不一致 |
+| **残余** | ✅ 已澄清不影响 | `feature_adapter.py:146` 有 `first_share` 前向填充，但 `backtest/cnn_adapter/` **不引用** `feature_adapter`（已 grep 确认），回测只消费 `preds.npz` 的 `exp_ret`。该路径不在 D0 链路上，735 只（13.6%）首记录晚于 2021-09-30 的股票不受影响 |
 
 ---
 
