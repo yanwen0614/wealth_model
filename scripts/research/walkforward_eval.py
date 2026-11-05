@@ -508,7 +508,11 @@ def _record(metrics: dict, *, benchmark_declared: dict, benchmark_actual: dict,
     })
     if semantics is not None:
         row["account_semantics"] = dict(semantics)
-        row["residual_positions"] = dict(semantics.get("residual_positions") or {})
+        # residual_positions 是 list[dict]（见 build_account_semantics），保持原类型；
+        # 旧实现用 dict(...) 强转，非空余仓时抛 ValueError 直接中断整折回测。
+        residual_positions = semantics.get("residual_positions")
+        row["residual_positions"] = (
+            list(residual_positions) if residual_positions is not None else [])
         row["cash_only_total_return"] = float(semantics.get("cash_only_total_return", 0.0))
         row["book_vs_cash_gap_pp"] = float(semantics.get("book_vs_cash_gap_pp", 0.0))
         row["realized_pnl"] = float(semantics.get("realized_pnl", 0.0))

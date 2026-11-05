@@ -31,6 +31,14 @@ VAL 只用于早停；TEST 窗在本脚本中完全不读取。
   uv run --project . python -m scripts.research.walkforward_train --fold F5 --dry-run
   uv run --project . python -m scripts.research.walkforward_train --fold F5 --seed 42
   uv run --project . python -m scripts.research.walkforward_train --all --num_workers 0
+  # 半年训练协议（NEXT_EXPERIMENT_PLAN §8.1）：train_start = train_end 前 6 个日历月
+  uv run --project . python -m scripts.research.walkforward_train --all \
+      --train_protocol half_year --out-root logs/walkforward_d0
+
+训练窗协议（``--train_protocol``）：
+  expanding（默认）  2013-01-01 膨胀到 train_end，历史口径，不破坏既有结果；
+  half_year          每折 train_end 往前 6 个完整日历月（F1=2020-10~2021-03），
+                     协议名与实际 train_start 写入 run_identity.json。
 
 性能可选项（默认全关，开启与否记录在 run_identity.json）：
   --loss_on_device  criterion 搬到训练设备，消除每步损失计算的 D2H/H2D 往返；
@@ -59,7 +67,15 @@ from backtest.cnn_adapter.predictions import PREDICTED_HORIZON
 from config.defaults import DEFAULT_CENTERS, make_default_config
 from data.dataset import ParquetDataset
 from data.labels import rank_ic
-from scripts.research.walkforward_folds import FOLDS, Fold, get_fold, validate_folds
+from scripts.research.walkforward_folds import (
+    TRAIN_PROTOCOLS,
+    Fold,
+    fold_for_protocol,
+    folds_for_protocol,
+    get_fold,
+    validate_folds,
+)
+from scripts.research.walkforward_sample_counts import RISK_MIN_WINDOWS
 from training import checkpoint as ckpt_io
 from training.batch import _compute_loss, _unpack_batch, _unpack_outputs
 from training.factory import build_criterion, build_model, build_optimizer_scheduler
@@ -85,6 +101,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--epochs", type=int, default=50, help="max_epochs（预注册 50）")
     p.add_argument("--parquet", default=DEFAULT_PARQUET, help="训练 parquet 路径")
     p.add_argument("--out-root", default="logs/walkforward", help="产物根目录")
+    p.add_argument("--train_protocol", choices=list(TRAIN_PROTOCOLS), default="expanding",
+                   help="训练窗协议：expanding=2013-01-01 膨胀（默认，历史口径）；"
+                        "half_year=train_end 前 6 个日历月（NEXT_EXPERIMENT_PLAN §8.1）")
     p.add_argument("--run-suffix", default=None, help="run 目录后缀，默认 _s<seed>")
     p.add_argument("--num_workers", type=int, default=4, help="DataLoader workers")
     p.add_argument("--max_codes", type=int, default=None, help="调试：仅取前 N 只股票")
@@ -299,7 +318,17 @@ def _setup_logging(run_dir: Path) -> logging.Logger:
 
 
 def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespace) -> Path | None:
-    """训练单折；返回产物目录（dry-run 返回 None）。"""
+    """训练单折；返回产物目录（dry-run 返回 None）。
+
+    ``fold`` 须已按 ``opts.train_protocol`` 派生（见 ``main``），此处只做一致性断言，
+    避免「协议名与窗口不符」的身份污染。
+    """
+    protocol = getattr(opts, "train_protocol", "expanding")
+    expected = fold_for_protocol(get_fold(fold.name), protocol)
+    if expected != fold:
+        raise ValueError(
+            f"{fold.name}: 折窗口与协议 {protocol} 不符（期望 train_start="
+            f"{expected.train_start}，实际 {fold.train_start}）")
     # 0 = 不限（全量窗口），与 ParquetDataConfig 的 None 语义对齐。
     windows_cap = None if not opts.max_windows_per_code else int(opts.max_windows_per_code)
     args = build_fold_args(base_args, fold, seed=opts.seed, patience=opts.patience,
@@ -320,7 +349,7 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     cfg["TEST_END"] = None
 
     print("=" * 78)
-    print(f"[{fold.name}] train {fold.train_start}~{fold.train_end} | "
+    print(f"[{fold.name}] protocol={protocol} train {fold.train_start}~{fold.train_end} | "
           f"val {fold.val_start}~{fold.val_end} | test {fold.test_start}~{fold.test_end}（不读取）")
     print(f"  seed={opts.seed} patience={opts.patience} epochs={opts.epochs} "
           f"early_stop={opts.early_stop_metric} batch={opts.batch_size} lr={opts.lr} "
@@ -331,8 +360,23 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     print("=" * 78)
 
     if opts.dry_run:
-        estimate = _estimate_windows(cfg["PARQUET_PATH"], cfg["SEQ_LEN"], cfg["HORIZON"])
-        print(f"[dry-run {fold.name}] 样本数估计（上界）: {estimate}")
+        from scripts.research.walkforward_sample_counts import count_windows
+
+        measured = count_windows(
+            cfg["PARQUET_PATH"], train_start=fold.train_start, train_end=fold.train_end,
+            seq_len=cfg["SEQ_LEN"], horizon=cfg["HORIZON"],
+            max_windows_per_code=windows_cap)
+        print(f"[dry-run {fold.name}] 实测训练窗口: "
+              f"下采样前 {measured['windows_before_downsample']:,} → "
+              f"下采样后 {measured['windows_after_downsample']:,} "
+              f"(cap={windows_cap}, 触发={measured['downsample_triggered']}, "
+              f"达上限股数={measured['codes_at_cap']}), "
+              f"每股均值(前)={measured['windows_per_code_mean_before']:.1f}, "
+              f"保留股票={measured['n_codes']}, 跳过={measured['skipped_codes']}")
+        if measured["risk_low_sample"]:
+            print(f"[dry-run {fold.name}][WARNING] 下采样后窗口 "
+                  f"{measured['windows_after_downsample']:,} < "
+                  f"{RISK_MIN_WINDOWS:,}，样本量不足以支撑本次训练，需显式确认后再跑")
         return None
 
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -474,6 +518,10 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
 
     identity = {
         "fold": fold.as_dict(),
+        "train_protocol": protocol,
+        "train_window": {"start": fold.train_start, "end": fold.train_end},
+        "val_window": {"start": fold.val_start, "end": fold.val_end},
+        "test_window": {"start": fold.test_start, "end": fold.test_end, "read": False},
         "seed": opts.seed,
         "patience": opts.patience,
         "epochs": opts.epochs,
@@ -507,9 +555,16 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
 def main(argv: list[str] | None = None) -> int:
     opts, base_args = _parse(argv)
     validate_folds()
-    folds = list(FOLDS) if opts.all else [get_fold(opts.fold)]
+    protocol = opts.train_protocol
+    if protocol != "expanding":
+        validate_folds(folds_for_protocol(protocol), protocol=protocol)
+    if opts.all:
+        folds = list(folds_for_protocol(protocol))
+    else:
+        folds = [fold_for_protocol(get_fold(opts.fold), protocol)]
     if opts.all and opts.dry_run:
-        print(f"[dry-run] 将依次处理 {len(folds)} 折: {[f.name for f in folds]}")
+        print(f"[dry-run] protocol={protocol}，将依次处理 {len(folds)} 折: "
+              f"{[f.name for f in folds]}")
     for fold in folds:
         train_fold(fold, base_args, opts)
     return 0
