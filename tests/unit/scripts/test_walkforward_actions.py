@@ -16,7 +16,9 @@ import pandas as pd
 
 from scripts.research.walkforward_actions import (
     build_execution_calendar,
+    legal_entitlement_shares,
     load_action_bundle,
+    quantization_share_gap,
 )
 
 
@@ -145,15 +147,20 @@ class ActionBundleTest(unittest.TestCase):
         self.assertEqual(event.ex_date, self.ex)
         self.assertAlmostEqual(bundle.ex_references[("A.SH", self.ex)], 2.0)
 
-    def test_factor_implied_ratio_overrides_contradicting_table(self) -> None:
-        # 表内比例 1.0 与观测跳变 2.0 一致时用表；这里观测跳变是 2.0 而表写 0.4（矛盾）
+    def test_conflicting_table_ratio_is_isolated_not_overridden(self) -> None:
+        """表内比例与复权跳变矛盾 → 只隔离，绝不生成因子反推的权益。"""
         self._add_dividend("A.SH", total=0.4, record=self.record, ex=self.ex,
                            listing=self.listing)
         bundle = self._bundle()
-        event = bundle.provider.events[0]
-        self.assertEqual(event.share_ratio, 1.0)
-        self.assertEqual(bundle.diagnostics["table_ratio_divergences"], 1)
-        self.assertEqual(bundle.diagnostics["divergence_sample"][0]["table_total"], 0.4)
+        self.assertEqual(bundle.events, ())
+        self.assertIsNotNone(bundle.provider)
+        self.assertEqual(bundle.provider.events, ())
+        self.assertEqual(bundle.diagnostics["table_ratio_conflicts_isolated"], 1)
+        isolated = bundle.diagnostics["isolated_events"][0]
+        self.assertEqual(isolated["table_total"], 0.4)
+        self.assertAlmostEqual(isolated["factor_implied_total"], 1.0, places=6)
+        self.assertEqual(isolated["action"].split(":")[0], "no_entitlement_generated")
+        self.assertEqual(bundle.diagnostics["admitted_share_events"], 0)
 
     def test_cash_event_needs_pay_date(self) -> None:
         self.connection.execute(
@@ -222,12 +229,36 @@ class ActionBundleTest(unittest.TestCase):
              ("A.SH", int(self.ex.strftime("%Y%m%d")), 1.263157, 1.263157)],
         )
         self.connection.commit()
-        self._add_dividend("A.SH", total=2.5, record=self.record, ex=self.ex,
+        self._add_dividend("A.SH", total=0.263157, record=self.record, ex=self.ex,
                            listing=self.listing)
         bundle = self._bundle()
         self.assertEqual(bundle.provider.events[0].share_ratio, 0.26)
         self.assertEqual(bundle.provider.events[0].rounding_rule, "round_0.01")
         self.assertEqual(json.loads(json.dumps(bundle.diagnostics["admitted_share_events"])), 1)
+        quantization = bundle.diagnostics["share_ratio_quantization"]
+        self.assertAlmostEqual(quantization["max_abs_share_error_per_100_shares"], 0.5)
+        self.assertEqual(quantization["events"][0]["table_ratio"], 0.263157)
+        self.assertIn("0.5 股", quantization["note"])
+
+    def test_share_ratio_quantization_error_is_half_share_per_100(self) -> None:
+        """0.005 比例误差 × 100 股 = 0.5 股（不是旧注释的 0.005 股）。"""
+        self.assertEqual(legal_entitlement_shares(100, 0.263157), 26)
+        self.assertEqual(legal_entitlement_shares(1000, 0.263157), 263)
+        gap = quantization_share_gap(1000, 0.263157, 0.26)
+        self.assertEqual(gap["legal_shares"], 263)
+        self.assertEqual(gap["quantized_shares"], 260)
+        self.assertEqual(gap["gap_shares"], -3)
+
+    def test_tax_basis_is_declared_pretax_and_incomplete(self) -> None:
+        self._add_dividend("A.SH", total=1.0, record=self.record, ex=self.ex,
+                           listing=self.listing)
+        bundle = self._bundle()
+        diagnostics = bundle.diagnostics
+        self.assertEqual(diagnostics["dividend_tax_status"], "pretax")
+        self.assertEqual(
+            diagnostics["tax_completeness"],
+            "raw_plus_historical_fees_is_not_complete_after_tax")
+        self.assertIn("差别化个税", diagnostics["tax_note"])
 
 
 if __name__ == "__main__":

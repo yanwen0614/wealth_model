@@ -451,7 +451,8 @@ def declared_aligned_annual(total_return: float, benchmark_declared: dict,
 
 
 def _record(metrics: dict, *, benchmark_declared: dict, benchmark_actual: dict,
-            periods: int, **params: Any) -> dict:
+            periods: int, semantics: Mapping[str, Any] | None = None,
+            end_state: Mapping[str, Any] | None = None, **params: Any) -> dict:
     """单点指标行（声明窗为主比较期，实际窗仅诊断）。
 
     - ``annual``/``annualized_return``：按 ``periods = 快照数 − 1`` 重算（实际窗）；
@@ -461,6 +462,9 @@ def _record(metrics: dict, *, benchmark_declared: dict, benchmark_actual: dict,
     - ``excess_align``：策略按**声明窗期数**折年化后再减声明窗基准（期数对齐，
       严格更保守的诊断口径）。
     - ``excess_actual``：对实际预测窗基准（诊断，不含折间空档）。
+    - ``total_return`` 是**账面 NAV 总收益**（含未实现持仓，正确估值）；
+      ``cash_only_total_return`` 与 ``realized_pnl`` 等分项见 ``account_semantics``，
+      纯现金口径只作差额对照，不是正确估值。
     """
     total_return = float(metrics.get("total_return", 0.0))
     annual = annualized_from_total_return(total_return, periods)
@@ -474,6 +478,7 @@ def _record(metrics: dict, *, benchmark_declared: dict, benchmark_actual: dict,
         "annualized_return_engine": float(metrics.get("annualized_return", 0.0)),
         "annualized_return_declared_periods": annual_aligned,
         "total_return": total_return,
+        "total_return_basis": "nav_marked",
         "periods": int(periods),
         "benchmark_annual": bench_declared_annual,
         "benchmark_declared_annual": bench_declared_annual,
@@ -489,6 +494,20 @@ def _record(metrics: dict, *, benchmark_declared: dict, benchmark_actual: dict,
         "excess_actual": annual - bench_actual_annual,
         "days_per_year": STRATEGY_DAYS_PER_YEAR,
     })
+    if semantics is not None:
+        row["account_semantics"] = dict(semantics)
+        row["residual_positions"] = dict(semantics.get("residual_positions") or {})
+        row["cash_only_total_return"] = float(semantics.get("cash_only_total_return", 0.0))
+        row["book_vs_cash_gap_pp"] = float(semantics.get("book_vs_cash_gap_pp", 0.0))
+        row["realized_pnl"] = float(semantics.get("realized_pnl", 0.0))
+        row["cash_balance"] = float(semantics.get("cash_balance", 0.0))
+        row["unrealized_market_value"] = float(semantics.get("unrealized_market_value", 0.0))
+        row["stale_mark_count"] = int(semantics.get("stale_mark_count", 0))
+        row["delisted_or_suspended_count"] = int(
+            semantics.get("delisted_or_suspended_count", 0))
+        row["residual_carried"] = bool(semantics.get("residual_total_market_value", 0.0) > 0.0)
+    if end_state is not None:
+        row["end_state"] = dict(end_state)
     return row
 
 
@@ -586,8 +605,11 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
               f"除权参考 {actions['factor_jump_events']} 个事件，"
               f"入账公司行动 {actions['admitted_events']}（现金 {actions['admitted_cash_events']}"
               f" / 送转 {actions['admitted_share_events']}），"
-              f"拒绝 {actions['rejected_events']}，表内分歧 {actions['table_ratio_divergences']}，"
-              f"ST 名册 {context.diagnostics['roster']['codes_with_rows']} 只")
+              f"拒绝 {actions['rejected_events']}，"
+              f"表内冲突隔离 {actions['table_ratio_conflicts_isolated']}，"
+              f"ST 名册 {context.diagnostics['roster']['codes_with_rows']} 只；"
+              f"分红税务={actions['dividend_tax_status']}"
+              f"（{actions['tax_completeness']}）")
 
     def _row(metrics: dict, **params: Any) -> dict:
         return _record(metrics, benchmark_declared=bench_declared,
@@ -601,7 +623,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
                 raw_market_dir=raw_market_dir, fee_mode=fee_mode,
                 target_size=target_size, sell_buffer=sell_buffer)
             row = _row(dict(outcome.account_evaluation), target_size=target_size,
-                       sell_buffer=sell_buffer)
+                       sell_buffer=sell_buffer, semantics=outcome.account_semantics,
+                       end_state=outcome.end_state)
             row["peak_holdings"] = _peak_holdings(outcome)
             if context is not None:
                 row["fill_audit"] = audit_raw_limit_fills(outcome.result.trades,
@@ -611,7 +634,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
             print(f"  target_size={target_size:>3} sell_buffer={sell_buffer:>3} "
                   f"annual={row['annualized_return']:+.4f} sharpe={row['sharpe']:+.3f} "
                   f"mdd={row['max_drawdown']:.4f} 超额(声明)={row['excess']:+.4f} "
-                  f"超额(实际)={row['excess_actual']:+.4f} peak={row['peak_holdings']}"
+                  f"超额(实际)={row['excess_actual']:+.4f} peak={row['peak_holdings']} "
+                  f"余仓={row.get('residual_carried', False)}"
                   + (f" 封板放行={audit.get('illegal_fills', 0)}" if audit else ""))
 
     rolling_rows: list[dict] = []
@@ -619,7 +643,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         outcome = _run_fold_backtest(cache, parquet=parquet, mode="rolling", context=context,
                                      raw_market_dir=raw_market_dir, fee_mode=fee_mode,
                                      top_n=top_n)
-        row = _row(dict(outcome.account_evaluation), top_n=top_n)
+        row = _row(dict(outcome.account_evaluation), top_n=top_n,
+                   semantics=outcome.account_semantics, end_state=outcome.end_state)
         row["peak_holdings"] = _peak_holdings(outcome)
         if context is not None:
             row["fill_audit"] = audit_raw_limit_fills(outcome.result.trades,
@@ -631,7 +656,7 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         print(f"  topn={top_n:>2} annual={row['annualized_return']:+.4f} "
               f"sharpe={row['sharpe']:+.3f} mdd={row['max_drawdown']:.4f} "
               f"超额(声明)={row['excess']:+.4f} 超额(实际)={row['excess_actual']:+.4f} "
-              f"peak={row['peak_holdings']}"
+              f"peak={row['peak_holdings']} 余仓={row.get('residual_carried', False)}"
               + (f" 封板放行={row['fill_audit'].get('illegal_fills', 0)}"
                  if "fill_audit" in row else "") + flag)
 
