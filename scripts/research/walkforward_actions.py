@@ -393,6 +393,15 @@ def load_action_bundle(
                      "的差别化个税未实现，故「原始价 + 历史交易费用」不等于完整税后结果"),
         "corporate_action_tax": "pretax（红利税缺口未计，见审计 D7）",
         "corporate_actions_enabled": include_corporate_actions,
+        # 状态源事实：history_status 是异常事件子集（quant 侧 abnormal_mask 过滤后
+        # 才落库，无事件日只有 touch 水位行），不是全市场逐日面板。
+        "status_source_semantics": "sparse_event_subset_plus_touch_watermark",
+        "status_rows_in_window": roster.row_count,
+        "status_requested_codes": roster.requested_codes,
+        "status_codes_with_rows": len(roster.covered_codes),
+        "status_missing_row_meaning": (
+            "缺行既可能是当日非 ST，也可能是该 code-day 未查询/未落库；"
+            "两者在库内不可区分"),
     }
     return ActionBundle(roster=roster, provider=provider, ex_references=multipliers,
                         diagnostics=diagnostics, events=tuple(admitted))
