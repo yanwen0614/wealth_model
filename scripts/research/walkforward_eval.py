@@ -51,12 +51,18 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
+from backtest_core.contracts.config import ExecutionConfig
 
 import scripts.eval_bins_mapping as eval_mod
+from backtest.cnn_adapter.ca.raw_execution_states import RawExecutionStateLookup
 from backtest.cnn_adapter.predictions import PREDICTED_HORIZON
 from backtest.cnn_adapter.runner import run_cnn_backtest
 from backtest.engine import benchmark_index_nav, nav_metrics
@@ -64,9 +70,13 @@ from config.defaults import DEFAULT_PARQUET
 from scripts.research.neighborhood_validation import (
     FEES,
     INITIAL_CAPITAL,
-    backtest,
     load_index,
     slice_window,
+)
+from scripts.research.walkforward_actions import (
+    audit_raw_limit_fills,
+    build_execution_calendar,
+    load_action_bundle,
 )
 from scripts.research.walkforward_folds import (
     ACCEPTANCE_FOLD_NAMES,
@@ -81,6 +91,12 @@ from scripts.run_backtest import (
 )
 
 __all__ = ["backtest_fold", "evaluate_fold", "summarize", "verify_labels_horizon"]
+
+# 原始价执行上下文的数据源（与审计/quant 导出同源）
+DEFAULT_RAW_MARKET_DIR = "Z:/dev/kline/day"
+DEFAULT_STATUS_DB = "Z:/dev/quant_data_dev.db"
+# 期末清仓缓冲交易日数（runner 的 build_terminal_plan 硬编码 3，必须一致）
+TERMINAL_BUFFER_DAYS = 3
 
 # 预注册 §4 冻结网格（不得在代码里另立一套）。
 TARGET_SIZE_GRID: tuple[int, ...] = (60, 80, 100, 120, 150, 200)
@@ -273,18 +289,95 @@ def evaluate_fold(fold_name: str, run: str, *, parquet: str = DEFAULT_PARQUET,
     return preds_path
 
 
-def _peak_holdings(cache: dict, parquet: str, **params: Any) -> int:
-    """同一引擎再跑一次，只为从逐日快照复核峰值持仓数（预注册 §5.1 第 3 条）。"""
-    outcome = run_cnn_backtest(
-        pred_cache=cache, parquet_path=parquet,
-        initial_capital=INITIAL_CAPITAL, **FEES, **params,
-    )
+def _peak_holdings(outcome: Any) -> int:
+    """从同一次运行的逐日快照数峰值持仓（预注册 §5.1 第 3 条）。
+
+    旧实现为「同参数重跑一次」，两次运行确定性一致；改为复用同一次 outcome，
+    结果完全相同但省掉一半运行时间（原始价链路单次运行含逐码 parquet 读取）。
+    """
     peak = 0
     for snapshot in outcome.result.account_snapshots:
         held = sum(1 for position in snapshot.positions.values()
                    if getattr(position, "shares", 0) > 0)
         peak = max(peak, held)
     return peak
+
+
+@dataclass(frozen=True)
+class FoldExecutionContext:
+    """单折原始价执行上下文：一次构建、全网格复用（含惰性状态缓存）。"""
+
+    calendar: tuple[date, ...]
+    evaluation_end: date
+    execution_config: ExecutionConfig
+    states: RawExecutionStateLookup
+    actions: Any
+    period_id: str
+    diagnostics: Mapping[str, Any]
+
+
+def build_fold_execution_context(
+    cache: Mapping[str, Any],
+    *,
+    fold_name: str,
+    index_dates: Any,
+    raw_market_dir: str,
+    status_db: str,
+    st_policy: str = "roster",
+    corporate_actions: bool = True,
+) -> FoldExecutionContext:
+    """构造原始价执行上下文：交易日历（含锚点与期末 buffer）+ 名册 + 除权参考。
+
+    日历必须含锚点日（信号首日前最后一个交易日）：core 用它承载初始资金，且要求
+    首个执行日严格早于首个信号日；末尾必须有 3 个 buffer 交易日供 E 日后清仓成交
+    （与 ``execution_audit.build_terminal_plan(buffer_days=3)`` 一致）。
+    """
+    days = np.unique(np.asarray(cache["dates"]).astype("datetime64[D]"))
+    if len(days) == 0:
+        raise ValueError(f"{fold_name}: 预测缓存无日期")
+    signal_start = pd.Timestamp(days[0]).date()
+    signal_end = pd.Timestamp(days[-1]).date()
+    codes = sorted({str(code) for code in np.asarray(cache["codes"])})
+    calendar = build_execution_calendar(
+        index_dates, signal_start=signal_start, signal_end=signal_end,
+        buffer_days=TERMINAL_BUFFER_DAYS,
+    )
+    bundle = load_action_bundle(
+        db_path=status_db, raw_dir=raw_market_dir, codes=codes,
+        start=calendar[0], end=calendar[-1],
+        include_corporate_actions=corporate_actions,
+    )
+    states = RawExecutionStateLookup(
+        raw_market_dir, calendar=calendar, roster=bundle.roster, st_policy=st_policy,
+        ex_references=bundle.ex_references,
+    )
+    diagnostics = {
+        "price_basis": "raw",
+        "raw_market_dir": raw_market_dir,
+        "status_db": status_db,
+        "st_policy": st_policy,
+        "calendar_start": calendar[0].isoformat(),
+        "calendar_end": calendar[-1].isoformat(),
+        "calendar_days": len(calendar),
+        "signal_start": signal_start.isoformat(),
+        "signal_end": signal_end.isoformat(),
+        "terminal_buffer_days": TERMINAL_BUFFER_DAYS,
+        "universe_codes": len(codes),
+        "actions": dict(bundle.diagnostics),
+        "roster": {
+            "source": bundle.roster.source if bundle.roster else None,
+            "row_count": bundle.roster.row_count if bundle.roster else 0,
+            "codes_with_rows": len(bundle.roster.covered_codes) if bundle.roster else 0,
+            "st_codes": len(bundle.roster.st_days) if bundle.roster else 0,
+            "suspended_codes": len(bundle.roster.suspended_days) if bundle.roster else 0,
+        },
+    }
+    return FoldExecutionContext(
+        calendar=calendar, evaluation_end=signal_end,
+        execution_config=ExecutionConfig(final_liquidation="mark"), states=states,
+        actions=bundle.provider, period_id=f"walkforward-{fold_name}",
+        diagnostics=diagnostics,
+    )
 
 
 def annualized_from_nav(nav: Any, trading_days_per_year: int = STRATEGY_DAYS_PER_YEAR) -> float:
@@ -398,10 +491,45 @@ def _record(metrics: dict, *, benchmark_declared: dict, benchmark_actual: dict,
     return row
 
 
+def _run_fold_backtest(cache: Mapping[str, Any], *, parquet: str, mode: str,
+                       context: FoldExecutionContext | None, raw_market_dir: str,
+                       **params: Any) -> Any:
+    """单点回测：``context`` 为原始价执行上下文时走真实价链路，否则走旧后复权链路。"""
+    if context is None:
+        return run_cnn_backtest(
+            pred_cache=cache, parquet_path=parquet, mode=mode,
+            initial_capital=INITIAL_CAPITAL, **FEES, **params,
+        )
+    return run_cnn_backtest(
+        pred_cache=cache, parquet_path=parquet, mode=mode,
+        initial_capital=INITIAL_CAPITAL, **FEES, **params,
+        execution_calendar=context.calendar, evaluation_end=context.evaluation_end,
+        raw_market_path=raw_market_dir,
+        verified_execution_states=context.states,
+        corporate_action_provider=context.actions,
+        execution_config=context.execution_config,
+        period_id=context.period_id,
+    )
+
+
 def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
                   out_root: str = "logs/walkforward", preds_path: str | None = None,
-                  index_dir: str | None = None) -> Path:
-    """在 fold 的 test 子窗口跑预注册 §4 全网格，落盘 backtest.json。"""
+                  index_dir: str | None = None, price_basis: str = "raw",
+                  raw_market_dir: str = DEFAULT_RAW_MARKET_DIR,
+                  status_db: str = DEFAULT_STATUS_DB,
+                  st_policy: str = "roster") -> Path:
+    """在 fold 的 test 子窗口跑预注册 §4 全网格，落盘 backtest.json。
+
+    ``price_basis``：
+    - ``raw``（默认，验收口径）：执行价/估值/整手/涨跌停全部用原始价
+      ``Z:/dev/kline/day``，并接 ST 名册与公司行动账务（D1/D5/D7）；
+    - ``adjusted``：旧的 train parquet 后复权链路，仅供口径对照复现，不可用于验收。
+
+    原始价下 ``initial_capital`` 由锚点日（信号首日前最后一个交易日）承载，期末
+    额外 3 个 buffer 交易日用于清仓；两者由 ``build_execution_calendar`` 生成。
+    """
+    if price_basis not in ("raw", "adjusted"):
+        raise ValueError(f"price_basis must be 'raw' or 'adjusted', got {price_basis!r}")
     fold = get_fold(fold_name)
     fold_dir = Path(out_root) / fold.name
     fold_dir.mkdir(parents=True, exist_ok=True)
@@ -427,11 +555,29 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     bench_annual_252 = float(nav_metrics(
         benchmark_index_nav(index_dates, index_close, days))["annual"])
     periods = int(len(days)) - 1
+
+    context: FoldExecutionContext | None = None
+    if price_basis == "raw":
+        context = build_fold_execution_context(
+            cache, fold_name=fold.name, index_dates=index_dates,
+            raw_market_dir=raw_market_dir, status_db=status_db, st_policy=st_policy,
+            corporate_actions=True,
+        )
     print(f"\n[{fold.name}] 声明窗 {fold.test_start}~{fold.test_end} "
           f"({bench_declared['n_days']} 天) 基准 annual={bench_declared['annual']:+.4f} | "
           f"实际窗 {actual_lo}~{actual_hi} ({len(days)} 天) "
           f"annual={bench_actual['annual']:+.4f}（{STRATEGY_DAYS_PER_YEAR} 天口径，"
-          f"期数=区间交易日数−1；252 天口径为 {bench_annual_252:+.4f}）")
+          f"期数=区间交易日数−1；252 天口径为 {bench_annual_252:+.4f}）"
+          f" | 价格基准={price_basis}")
+    if context is not None:
+        actions = context.diagnostics["actions"]
+        print(f"  原始价上下文：日历 {context.diagnostics['calendar_days']} 天 "
+              f"({context.diagnostics['calendar_start']}~{context.diagnostics['calendar_end']})，"
+              f"除权参考 {actions['factor_jump_events']} 个事件，"
+              f"入账公司行动 {actions['admitted_events']}（现金 {actions['admitted_cash_events']}"
+              f" / 送转 {actions['admitted_share_events']}），"
+              f"拒绝 {actions['rejected_events']}，表内分歧 {actions['table_ratio_divergences']}，"
+              f"ST 名册 {context.diagnostics['roster']['codes_with_rows']} 只")
 
     def _row(metrics: dict, **params: Any) -> dict:
         return _record(metrics, benchmark_declared=bench_declared,
@@ -440,23 +586,33 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     target_rows: list[dict] = []
     for target_size in TARGET_SIZE_GRID:
         for sell_buffer in SELL_BUFFER_GRID:
-            metrics = backtest(cache, parquet, mode="target", target_size=target_size,
-                               sell_buffer=sell_buffer)
-            row = _row(metrics, target_size=target_size, sell_buffer=sell_buffer)
-            row["peak_holdings"] = _peak_holdings(
-                cache, parquet, mode="target", target_size=target_size,
+            outcome = _run_fold_backtest(
+                cache, parquet=parquet, mode="target", context=context,
+                raw_market_dir=raw_market_dir, target_size=target_size,
                 sell_buffer=sell_buffer)
+            row = _row(dict(outcome.account_evaluation), target_size=target_size,
+                       sell_buffer=sell_buffer)
+            row["peak_holdings"] = _peak_holdings(outcome)
+            if context is not None:
+                row["fill_audit"] = audit_raw_limit_fills(outcome.result.trades,
+                                                          states=context.states)
             target_rows.append(row)
+            audit = row.get("fill_audit", {})
             print(f"  target_size={target_size:>3} sell_buffer={sell_buffer:>3} "
                   f"annual={row['annualized_return']:+.4f} sharpe={row['sharpe']:+.3f} "
                   f"mdd={row['max_drawdown']:.4f} 超额(声明)={row['excess']:+.4f} "
-                  f"超额(实际)={row['excess_actual']:+.4f} peak={row['peak_holdings']}")
+                  f"超额(实际)={row['excess_actual']:+.4f} peak={row['peak_holdings']}"
+                  + (f" 封板放行={audit.get('illegal_fills', 0)}" if audit else ""))
 
     rolling_rows: list[dict] = []
     for top_n in TOPN_GRID:
-        metrics = backtest(cache, parquet, mode="rolling", top_n=top_n)
-        row = _row(metrics, top_n=top_n)
-        row["peak_holdings"] = _peak_holdings(cache, parquet, mode="rolling", top_n=top_n)
+        outcome = _run_fold_backtest(cache, parquet=parquet, mode="rolling", context=context,
+                                     raw_market_dir=raw_market_dir, top_n=top_n)
+        row = _row(dict(outcome.account_evaluation), top_n=top_n)
+        row["peak_holdings"] = _peak_holdings(outcome)
+        if context is not None:
+            row["fill_audit"] = audit_raw_limit_fills(outcome.result.trades,
+                                                      states=context.states)
         # 预注册 §4.1：rolling 的 top_n 同时是实际持仓数，>10 直接违反硬约束。
         row["holdings_violation"] = bool(row["peak_holdings"] > MAX_HOLDINGS)
         rolling_rows.append(row)
@@ -464,7 +620,9 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         print(f"  topn={top_n:>2} annual={row['annualized_return']:+.4f} "
               f"sharpe={row['sharpe']:+.3f} mdd={row['max_drawdown']:.4f} "
               f"超额(声明)={row['excess']:+.4f} 超额(实际)={row['excess_actual']:+.4f} "
-              f"peak={row['peak_holdings']}{flag}")
+              f"peak={row['peak_holdings']}"
+              + (f" 封板放行={row['fill_audit'].get('illegal_fills', 0)}"
+                 if "fill_audit" in row else "") + flag)
 
     primary_target = next(row for row in target_rows
                           if (row["target_size"], row["sell_buffer"]) == PRIMARY_TARGET)
@@ -472,6 +630,7 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     payload = {
         "fold": fold.as_dict(),
         "preds": str(npz),
+        "price_basis": price_basis,
         "test_days": len(days),
         "test_window_actual": {"start": actual_lo, "end": actual_hi,
                                "n_days": int(len(days)), "n_periods": periods},
@@ -482,6 +641,11 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
                       "days_per_year": STRATEGY_DAYS_PER_YEAR,
                       "declared": bench_declared,
                       "actual": bench_actual},
+        "execution": None if context is None else {
+            **context.diagnostics,
+            # 上下文在整个网格内复用，计数为累计值（codes_loaded 即被触达过的标的总数）
+            "states": dict(context.states.stats),
+        },
         "primary": {"target": dict(primary_target), "rolling": dict(primary_rolling)},
         "grid": {"target": target_rows, "rolling": rolling_rows},
     }
@@ -716,6 +880,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--device", default=None)
     p.add_argument("--no-verify-horizon", action="store_true",
                    help="跳过 horizon 自证（仅调试；正式产出不得使用）")
+    p.add_argument("--price-basis", choices=("raw", "adjusted"), default="raw",
+                   help="执行价格基准：raw=原始价（验收口径，默认）；"
+                        "adjusted=旧后复权链路（仅口径对照，不可用于验收）")
+    p.add_argument("--raw-market-dir", default=DEFAULT_RAW_MARKET_DIR,
+                   help="原始价日线目录（每代码一个 parquet）")
+    p.add_argument("--status-db", default=DEFAULT_STATUS_DB,
+                   help="history_status/dividend/forward_factor 源库")
+    p.add_argument("--st-policy", choices=("roster", "strict"), default="roster",
+                   help="ST 名册缺日处理：roster=按名册完整性假设判非 ST；strict=fail-closed")
     return p
 
 
@@ -726,9 +899,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not args.fold:
         raise SystemExit("需要 --fold（或 --summary）")
-    if args.preds is None:
-        if not args.run:
-            raise SystemExit("需要 --run <best_model.pth>（或 --preds <npz>）")
+    if args.run is None and args.preds is None and not args.backtest:
+        raise SystemExit("需要 --run <best_model.pth>（或 --preds <npz>）")
+    if args.run is not None:
         try:
             evaluate_fold(args.fold, args.run, parquet=args.parquet, out_root=args.out_root,
                           num_workers=args.num_workers, device=args.device,
@@ -740,7 +913,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     if args.backtest:
         backtest_fold(args.fold, parquet=args.parquet, out_root=args.out_root,
-                      preds_path=args.preds, index_dir=args.index_dir)
+                      preds_path=args.preds, index_dir=args.index_dir,
+                      price_basis=args.price_basis, raw_market_dir=args.raw_market_dir,
+                      status_db=args.status_db, st_policy=args.st_policy)
     return 0
 
 

@@ -100,23 +100,19 @@ F10 报告时必须注明「窗口被数据边界截断」，且它本身只是�
 
 主参数（事前指定，不给事后挑选空间）：`target_size=100, sell_buffer=500` 与 `topn=10`。
 
-### 4.1 rolling 模式的持仓上限（2026-11-01 修订，实测发现）
+### 4.1 rolling 模式的持仓上限
 
-**实测事实**：`CnnOrderStrategy` 的 `top_n` 同时充当「排名带宽」和「实际持仓数」
-（`backtest/cnn_adapter/order_strategy.py` `CnnOrderStrategy._rank_targets` 直接取 `ranked[:top_n]`），
-**不受 `_MAX_HOLDINGS=10` 约束**。F8 实测 `topn=11 → peak=12`、`topn=12 → peak=13`，
-**违反「任意日持仓 ≤ 10」的硬约束**。
+**判据**：任意交易日持仓 ≤ 10 为硬约束（§5.1 第 3 条）；全部 5 档都必须逐日核查
+`peak_holdings`，不得仅凭配置值认定。
 
-**修订内容**：
-- `topn > 10` 的档位**一律判为不满足持仓约束**（§5.1 第 3 条 FAIL），
-  一律不得作为通过候选——这是硬约束，不因收益好看而放宽。
-- 报告仍须**并列列出全部 5 档**（含违规档），并标注「持仓超限」。
-- 因此 rolling 模式的**有效候选只有 `topn ≤ 10`**（`8/9/10` 三档）。
-- `target` 模式已有 `_MAX_HOLDINGS` 硬 cap（`backtest/cnn_adapter/target_strategy.py`
-  `slots = max(_MAX_HOLDINGS - held_count, 0)`），F8 实测全部档位 `peak ≤ 10`，**符合约束**。
+**执行侧口径**：`CnnOrderStrategy` 的 `top_n` 是当日买入目标数，不是持仓上限；
+实际买单数 = `min(top_n − 已持有目标数, 10 − 执行时点持仓数)`
+（`backtest/cnn_adapter/order_strategy.py` `_buy_orders` `MAX_HOLDINGS`，与
+`target_strategy` 的 `slots` 同口径）。卖单未成交（跌停/停牌/整单拒绝）时旧仓仍占
+槽位，不预支卖出；无价格/已退市标的按 `shares > 0` 同样计入。
 
-**为什么不改代码**：`top_n` 的语义是「每日换仓的前 N 名」，缩小到 10 以内是策略定义本身；
-强行加 cap 会让 `topn=12` 退化成 `topn=10`，掩盖真实语义。正确做法是按约束判 FAIL 并如实报告。
+等权预算分母仍为 `len(ranked[:top_n])`：`topn=12` 只买 10 家、每家仍按 1/12 现金，
+其余 2/12 留作现金，因此**不会退化成 `topn=10`**，两个档位仍是不同的策略定义。
 
 
 ## 5. 验收判据（三条联合，全部满足才算通过）

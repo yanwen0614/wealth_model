@@ -190,6 +190,76 @@ class TestExitSells(_TempDirMixin):
         self.assertEqual([order.instrument_id for order in sells], ["000002", "000003"])
 
 
+class TestMaxHoldingsCap(_TempDirMixin):
+    """``top_n`` 是买入目标数，持仓硬上限 ``MAX_HOLDINGS=10`` 由执行时点持仓数约束。"""
+
+    SCORES = [0.30 - 0.01 * index for index in range(20)]
+
+    def _orders(self, held, *, top_n, codes=None):
+        from backtest_core.contracts import Side
+
+        codes = codes or [f"{index:06d}" for index in range(1, 21)]
+        strategy = _make_strategy(self, codes, scores=self.SCORES[:len(codes)], top_n=top_n)
+        orders = strategy.orders_for(trading_date=date(2025, 3, 3),
+                                     signal_time=strategy.signal_time_for(date(2025, 3, 3)),
+                                     account=_FakeAccount(positions=held), market=_FakeMarket())
+        return ([order for order in orders if order.side is Side.SELL],
+                [order for order in orders if order.side is Side.BUY])
+
+    def test_full_book_blocks_all_new_buys(self):
+        codes = [f"{index:06d}" for index in range(1, 21)]
+        held = {code: _FakePosition(100, 10.0) for code in codes[10:20]}
+        sells, buys = self._orders(held, top_n=10, codes=codes)
+        self.assertEqual(len(sells), 10)
+        self.assertEqual(buys, [])
+
+    def test_failed_sells_still_occupy_slots(self):
+        codes = [f"{index:06d}" for index in range(1, 21)]
+        held = {code: _FakePosition(100, 10.0) for code in codes[5:14]}
+        sells, buys = self._orders(held, top_n=10, codes=codes)
+        self.assertEqual(len(sells), 4)
+        self.assertEqual([order.instrument_id for order in buys], ["000001"])
+
+    def test_holding_targets_reduces_new_buys(self):
+        codes = [f"{index:06d}" for index in range(1, 21)]
+        held = {code: _FakePosition(100, 10.0) for code in codes[:3]}
+        sells, buys = self._orders(held, top_n=10, codes=codes)
+        self.assertEqual(sells, [])
+        self.assertEqual(len(buys), 7)
+        self.assertEqual([order.instrument_id for order in buys],
+                         [f"{index:06d}" for index in range(4, 11)])
+
+    def test_empty_book_allows_top_n_buys(self):
+        codes = [f"{index:06d}" for index in range(1, 21)]
+        sells, buys = self._orders({}, top_n=10, codes=codes)
+        self.assertEqual(sells, [])
+        self.assertEqual(len(buys), 10)
+
+    def test_position_without_price_still_occupies_slot(self):
+        codes = [f"{index:06d}" for index in range(1, 21)]
+        held = {f"{index:06d}": _FakePosition(0, 10.0) for index in range(11, 21)}
+        held["000020"] = _FakePosition(100, None)
+        sells, buys = self._orders(held, top_n=10, codes=codes)
+        self.assertEqual(len(sells), 1)
+        self.assertEqual(len(buys), 9)
+        self.assertNotIn("000020", [order.instrument_id for order in buys])
+
+    def test_budget_denominator_unchanged_when_capped(self):
+        from backtest_core.contracts import Side
+
+        codes = [f"{index:06d}" for index in range(1, 21)]
+        held = {code: _FakePosition(100, 10.0) for code in codes[12:20]}
+        strategy = _make_strategy(self, codes, scores=self.SCORES, top_n=10)
+        orders = strategy.orders_for(trading_date=date(2025, 3, 3),
+                                     signal_time=strategy.signal_time_for(date(2025, 3, 3)),
+                                     account=_FakeAccount(cash=100000.0, positions=held),
+                                     market=_FakeMarket())
+        buys = [order for order in orders if order.side is Side.BUY]
+        self.assertEqual([order.instrument_id for order in buys], ["000001", "000002"])
+        for order in buys:
+            self.assertAlmostEqual(order.cash_amount or 0.0, 10000.0)
+
+
 class TestFailFastDate(_TempDirMixin):
     def test_unknown_date_raises_without_empty_warning_path(self):
         strategy = _make_strategy(self, ["000001", "000002"])
