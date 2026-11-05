@@ -13,6 +13,7 @@
 | `walkforward_folds.py` | 折定义与一致性校验（`train_end < val_start <= val_end < test_start <= test_end`）；纯定义，不训练不读数据 | `logs/walkforward/folds.json` |
 | `walkforward_train.py` | 按折训练单模型；早停指标为 val RankIC（非 `Trainer` 的 val loss）；`--all` 串行跑全折 | `logs/walkforward/F{k}/run_s{seed}/`（`best_model.pth` / `config.json` / `epoch_metrics.json` / `run_identity.json`） |
 | `walkforward_eval.py` | 导出 test 窗 preds 并跑 §4 参数网格；`--summary` 计算 §5 十条判据 | `F{k}/preds.npz` / `preds_meta.json` / `backtest.json`，`summary.json` |
+| `walkforward_actions.py` | 原始价执行上下文：ST 名册（`history_status`）、除权参考价（`forward_factor` 观测跳变）、可执行公司行动（`dividend` × 因子交叉验证） | 由 `walkforward_eval` 写入 `backtest.json` 的 `execution` 段 |
 | `walkforward_period.py` | 全期拼接：`matched`（策略与基准都只用实际预测窗）与 `continuous`（基准连续持有、策略折间持现金）双口径 + 折间空档 + 首尾边界 + 对账残差 | `logs/walkforward/period_summary.json` |
 | `staged_policy_sweep.py` | 分批策略族 §8.2 全网格：16 个内部分批策略（A 档 12 + B 档 3 + C 档退化 1）+ 3 个外部对照 = 19 次运行，逐日持仓峰值复核 | `F{k}/staged_backtest.json`、`staged_summary.json` |
 | `early_stop_metric_diagnosis.py` | 只读既有产物，测 val 期指标与 test 年化的 Spearman（n=8 精确置换 + Bonferroni）；给出 best-epoch 与 epoch 级两种口径、替代指标（`t1/t10/t100/head_rev/十分位单调性`）与留一稳健性 | 终端表（无落盘） |
@@ -31,6 +32,11 @@ uv run --project . python -m scripts.research.walkforward_eval --fold F5 --backt
 uv run --project . python -m scripts.research.walkforward_eval --summary
 uv run --project . python -m scripts.research.walkforward_period --mode target
 ```
+
+`--backtest` 默认 `--price-basis raw`：成交价/估值/整手/涨跌停网格全部取原始价
+`Z:/dev/kline/day`，并接 ST 名册与公司行动账务。`--price-basis adjusted` 复现旧后复权
+链路，仅供口径对照，**不可用于验收**（后复权的分网格与原始价格网格不等价，
+F5 实测旧链路有 371 个 code-day 原始已封板却被放行）。
 
 提速开关（默认全关，是否启用记入 `run_identity.json`）：`--loss_on_device` 把 criterion 搬到训练设备，
 消除每步 loss 的 D2H/H2D 往返，单步 loss 与 CPU 路径逐位一致；`--batch_size` 提高单步吞吐
