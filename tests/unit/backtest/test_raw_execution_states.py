@@ -76,6 +76,36 @@ class StRosterTest(unittest.TestCase):
         # 完全没有记录的代码同样按假设判非 ST
         self.assertEqual(roster.is_st("C.SZ", self.days[0], policy="roster"), (False, True))
 
+    def test_roster_records_positive_evidence_separately(self) -> None:
+        """库内真实行才是「被查询过」的正向证据；缺行只能算假设。"""
+        roster = load_st_roster(self.db, codes=["A.SZ", "B.SZ", "C.SZ"],
+                               start=self.days[0], end=self.days[-1])
+        self.assertEqual(roster.requested_codes, 3)
+        self.assertEqual(roster.recorded_code_days, 3)
+        self.assertEqual(roster.recorded_st_code_days, 2)
+        self.assertEqual(roster.recorded_non_st_code_days, 1)
+        # B.SZ 停牌日的显式 ST=0 行 → 有正向证据；A.SZ 段外无行 → 无证据
+        self.assertTrue(roster.has_positive_evidence("B.SZ", self.days[3]))
+        self.assertFalse(roster.has_positive_evidence("A.SZ", self.days[5]))
+        self.assertFalse(roster.has_positive_evidence("C.SZ", self.days[0]))
+
+    def test_touch_rows_are_not_non_st_evidence(self) -> None:
+        """touch 只是 per-code 水位，不能当「该日非 ST」的观测。"""
+        connection = sqlite3.connect(self.db)
+        try:
+            connection.execute("alter table history_status add column 记录类型 text")
+            connection.execute(
+                "insert into history_status (证券代码, 交易日期, 是否ST, 是否停牌, 记录类型)"
+                " values ('D.SZ', ?, 0, 0, 'touch')", (int(self.days[0].strftime("%Y%m%d")),))
+            connection.commit()
+        finally:
+            connection.close()
+        roster = load_st_roster(self.db, codes=["D.SZ"], start=self.days[0],
+                               end=self.days[-1])
+        self.assertEqual(roster.recorded_code_days, 1)
+        self.assertEqual(roster.recorded_non_st_code_days, 0)
+        self.assertFalse(roster.has_positive_evidence("D.SZ", self.days[0]))
+
     def test_strict_policy_is_fail_closed(self) -> None:
         roster = load_st_roster(self.db, codes=["A.SZ"], start=self.days[0], end=self.days[-1])
         self.assertEqual(roster.is_st("A.SZ", self.days[1], policy="strict"), (True, True))
@@ -85,6 +115,61 @@ class StRosterTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             load_st_roster(self.root / "absent.db", codes=["A.SZ"], start=self.days[0],
                            end=self.days[-1])
+
+
+class StateGateTest(unittest.TestCase):
+    """门禁口径：roster 是闭世界假设，strict 被 unknown 阻塞，两者都不解除门禁。"""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.db = self.root / "status.db"
+        self.days = _days(date(2024, 1, 2), 4)
+        _write_db(self.db, [("A.SZ", self.days[0], 0, 1)])
+        _write_raw(self.root / "A.SZ.parquet", "A.SZ",
+                   [(day, 10.0, 10.0) for day in self.days])
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def _diagnose(self, policy: str) -> dict:
+        roster = load_st_roster(self.db, codes=["A.SZ", "B.SZ"], start=self.days[0],
+                               end=self.days[-1])
+        lookup = RawExecutionStateLookup(self.root, calendar=tuple(self.days), roster=roster,
+                                        st_policy=policy)
+        for code in ("A.SZ", "B.SZ"):
+            for day in self.days:
+                lookup.get((code, day))
+        return lookup.diagnose(calendar=self.days)
+
+    def test_roster_gate_is_hypothesis_only(self) -> None:
+        diagnosis = self._diagnose("roster")
+        gate = diagnosis["states_gate"]
+        self.assertEqual(gate["st_policy"], "roster")
+        self.assertEqual(gate["state_coverage"], "assumed_closed_world")
+        self.assertEqual(gate["st_verification"], "unverifiable")
+        self.assertEqual(gate["formal_acceptance"], "hypothesis_only")
+        # A.SZ 的一天有显式 ST=0 行 → 观测；其余非 ST code-day 全部落假设桶
+        self.assertEqual(gate["observed_non_st_code_days"], 1)
+        self.assertEqual(gate["assumed_non_st_code_days"], 2 * len(self.days) - 1)
+        self.assertTrue(gate["blocking"])
+
+    def test_strict_gate_is_blocked_by_unknown(self) -> None:
+        diagnosis = self._diagnose("strict")
+        gate = diagnosis["states_gate"]
+        self.assertEqual(gate["state_coverage"], "sparse_event_subset")
+        self.assertEqual(gate["formal_acceptance"], "blocked_by_unknown_state")
+        self.assertGreater(diagnosis["states"]["st_unknown"], 0)
+        self.assertTrue(gate["blocking"])
+
+    def test_roster_diagnosis_reports_coverage_not_panel(self) -> None:
+        diagnosis = self._diagnose("roster")
+        roster = diagnosis["roster"]
+        self.assertEqual(roster["requested_codes"], 2)
+        self.assertEqual(roster["requested_code_days"], 2 * len(self.days))
+        self.assertEqual(roster["recorded_code_days"], 1)
+        self.assertLess(roster["recorded_code_day_coverage"], 1.0)
+        self.assertIn("缺行不可解释为正常", roster["coverage_interpretation"])
 
 
 class RawLimitGridTest(unittest.TestCase):

@@ -11,13 +11,21 @@ unknown 拒绝交易），而 ``CnnMarketDataProvider`` 是拿后复权价自算
 卖出。因此 ``ex_references`` 提供按实际复权跳变反推的除权参考价
 （``前收 / 观测因子跳变``），来源见 ``walkforward_actions.load_event_bundle``。
 
-ST 名册覆盖限制（显式声明，不隐藏）：``history_status`` 是事件子集而非全市场逐日面板，
-F5 窗口内仅 303/4,993 只出现过任何一行。但实测三个反向证据支持「名册内 ST 集合完整」：
-① 每交易日 ST=1 家数稳定在 76~82；② ST 段内 0 缺口；③ 对全部主板代码按原始价扫描，
-「非 ST 却出现 5%~10% 跳空」的 code-day 极少且集中在上市初期。因此
-``st_policy="roster"`` 对名册外代码判 ``known=True, st=False``，并把该假设与其校验数字
-写入 backtest.json；``st_policy="strict"`` 保留 fail-closed 语义（名册缺日一律 unknown），
-换数据集应先跑 strict 或重做校验。
+ST 名册覆盖限制（显式声明，不隐藏）：``history_status`` 是**异常事件子集**而非全市场逐日
+面板——quant 侧只写入 abnormal_mask 命中的行（ST/停牌/除权/退市风险/非标准涨跌幅），
+无事件日仅以 ``记录类型='touch'`` 水位行推进 per-code 增量进度。因此「名册缺该 code-day」
+既可能是「当日非 ST」，也可能是「该 code 当日未查询/未落库」，两者在库里不可区分。
+
+``st_policy="roster"`` 采用**闭世界假设**（名册外一律判 ``known=True, st=False``）。
+该假设**无法验证**：ST 家数稳定、已观察 ST 段无缺口、极端跳空少，都只能说明已观察集合
+内部自洽，不能证明名册未漏股票；未触及 5% 涨跌停的 ST 股票也无法用价格反证。因此
+roster 路径产出的 ``state_coverage="assumed_closed_world"`` /
+``st_verification="unverifiable"`` / ``formal_acceptance="hypothesis_only"``，
+**不解除正式执行门禁**，只能作为假设性机制回测。
+
+``st_policy="strict"`` 保留 fail-closed 语义（名册缺日一律 ``st_known=False`` → core 拒单），
+unknown 会逐键原样传到 core；它同样不构成正式验收（大量缺记录状态下无法可靠判 known），
+但不会把缺失伪装成正常。未来拿到可靠全市场面板应新增策略而非改这两个分支的语义。
 """
 
 from __future__ import annotations
@@ -49,6 +57,30 @@ __all__ = ["RawExecutionStateLookup", "StRoster", "load_st_roster"]
 _ROSTER_HISTORY_DAYS = 400
 _HISTORY_CACHE_CODES = 512
 
+# 状态门禁口径（写入 backtest.json 的 execution.states_gate，供评审消费）。
+# roster 是闭世界假设：只能出「假设性机制回测」，不得据此宣布正式执行验收通过。
+_STATE_GATE_BY_POLICY: dict[str, dict[str, str]] = {
+    "roster": {
+        "state_coverage": "assumed_closed_world",
+        "st_verification": "unverifiable",
+        "formal_acceptance": "hypothesis_only",
+        "gate_reason": (
+            "history_status 是异常事件子集（无事件日只有 touch 水位行），"
+            "名册外 code-day 无法区分「非 ST」与「未被查询」；"
+            "roster 把未观测当成已知非 ST，属假设不是验证"
+        ),
+    },
+    "strict": {
+        "state_coverage": "sparse_event_subset",
+        "st_verification": "unverifiable",
+        "formal_acceptance": "blocked_by_unknown_state",
+        "gate_reason": (
+            "strict 把名册缺日原样传 unknown 给 core 拒单；"
+            "覆盖不足以把大量缺记录 code-day 判成 known，故不能解除门禁"
+        ),
+    },
+}
+
 
 def _to_day(value: int) -> date:
     return date(value // 10000, value // 100 % 100, value % 100)
@@ -56,22 +88,46 @@ def _to_day(value: int) -> date:
 
 @dataclass(frozen=True)
 class StRoster:
-    """窗口相关的 ST/停牌记录（含窗口前置历史）。"""
+    """窗口相关的 ST/停牌记录（含窗口前置历史）。
+
+    除 ST/停牌日集合外，另记录**正向证据口径**：库里显式存在的行（无论 ST=0 还是 1）
+    才构成「该 code-day 被查询过」的证据；名册外 code-day 没有任何正向证据。
+    这些计数只用于披露覆盖率，不改变 ``is_st`` 语义。
+    """
 
     st_days: Mapping[str, frozenset[date]]
     suspended_days: Mapping[str, frozenset[date]]
     covered_codes: frozenset[str]
     source: str
     row_count: int
+    requested_codes: int = 0
+    requested_code_set: frozenset[str] = frozenset()
+    recorded_code_days: int = 0
+    recorded_non_st_code_days: int = 0
+    recorded_st_code_days: int = 0
+    recorded_days: Mapping[str, frozenset[date]] = field(default_factory=dict)
 
     def is_st(self, code: str, day: date, *, policy: str) -> tuple[bool, bool]:
-        """返回 ``(st_flag, st_known)``；``policy`` 决定名册缺日是否视为已知非 ST。"""
+        """返回 ``(st_flag, st_known)``；``policy`` 决定名册缺日是否视为已知非 ST。
+
+        ``roster`` 是**闭世界假设**：名册缺日返回 ``(False, True)`` 把「未观测」当成
+        「已知非 ST」，这是假设不是验证；``strict`` 返回 ``(False, False)`` 把 unknown
+        原样交给 core 拒单。
+        """
         if day in self.st_days.get(code, frozenset()):
             return True, True
         if policy == "strict":
             # 名册缺日无法证明「非 ST」，按 unknown 交给 core 拒绝（fail-closed）。
             return False, False
         return False, True
+
+    def has_positive_evidence(self, code: str, day: date) -> bool:
+        """该 code-day 是否有库内真实行（非 touch）证明「被查询过」。
+
+        只有 ``True`` 才说明这天的 ST=0 是观测结果；``False`` 说明 roster 的
+        「非 ST」判定是闭世界假设。本方法只用于统计披露，不影响 ``is_st``。
+        """
+        return day in self.recorded_days.get(code, frozenset())
 
 
 def load_st_roster(
@@ -82,7 +138,12 @@ def load_st_roster(
     end: date,
     history_days: int = _ROSTER_HISTORY_DAYS,
 ) -> StRoster:
-    """读取窗口及前置历史的 ST/停牌记录；库或表缺失显式失败。"""
+    """读取窗口及前置历史的 ST/停牌记录；库或表缺失显式失败。
+
+    返回值里的 ``recorded_*`` 计数是**正向证据**口径：只有库里真实存在的行才说明该
+    code-day 被查询过；``recorded_code_days`` 远小于 ``requested_codes × 交易日数``
+    正是「这不是全市场面板」的量化披露。缺行不参与任何推断。
+    """
     path = Path(db_path)
     if not path.is_file():
         raise FileNotFoundError(f"status db missing: {path}")
@@ -90,27 +151,43 @@ def load_st_roster(
     hi = int(end.strftime("%Y%m%d"))
     st_days: dict[str, set[date]] = {}
     suspended: dict[str, set[date]] = {}
+    recorded: dict[str, set[date]] = {}
     covered: set[str] = set()
     rows = 0
+    st_rows = 0
+    non_st_rows = 0
     connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
     try:
+        columns = {row[1] for row in connection.execute(
+            "PRAGMA table_info(history_status)")}
+        # 记录类型 缺失（旧库/最小夹具）时按「全部视为真实行」处理：
+        # 该列只用于区分 touch 水位，不参与 ST 判定本身。
+        has_record_type = "记录类型" in columns
+        record_expr = "记录类型" if has_record_type else "NULL"
         wanted = sorted(codes)
         for offset in range(0, len(wanted), 400):
             part = wanted[offset:offset + 400]
             marks = ",".join("?" * len(part))
             cursor = connection.execute(
-                "select 证券代码, 交易日期, 是否ST, 是否停牌 from history_status "
+                "select 证券代码, 交易日期, 是否ST, 是否停牌, "
+                f"{record_expr} from history_status "
                 f"where 交易日期 between ? and ? and 证券代码 in ({marks}) "
                 "order by 证券代码, 交易日期",
                 [lo, hi, *part],
             )
-            for code, day_value, st, susp in cursor:
+            for code, day_value, st, susp, record_type in cursor:
                 code = str(code)
                 covered.add(code)
                 rows += 1
                 day = _to_day(int(day_value))
                 if int(st or 0) == 1:
+                    st_rows += 1
                     st_days.setdefault(code, set()).add(day)
+                elif record_type is None:
+                    # 真实事件行（因停牌/除权等异常标志入库）自带显式 ST=0，
+                    # 是该 code-day「被查询过且非 ST」的正向证据；touch 行只是水位。
+                    non_st_rows += 1
+                    recorded.setdefault(code, set()).add(day)
                 if int(susp or 0) == 1:
                     suspended.setdefault(code, set()).add(day)
     finally:
@@ -121,6 +198,12 @@ def load_st_roster(
         covered_codes=frozenset(covered),
         source=str(path),
         row_count=rows,
+        requested_codes=len(set(codes)),
+        requested_code_set=frozenset(codes),
+        recorded_code_days=rows,
+        recorded_non_st_code_days=non_st_rows,
+        recorded_st_code_days=st_rows,
+        recorded_days={code: frozenset(days) for code, days in recorded.items()},
     )
 
 
@@ -163,6 +246,7 @@ class RawExecutionStateLookup(Mapping):
         self._states: OrderedDict[str, dict[date, dict[str, Any]]] = OrderedDict()
         self.stats: dict[str, int] = {
             "codes_loaded": 0, "code_days_derived": 0, "st_true": 0, "st_unknown": 0,
+            "st_assumed_non_st": 0, "st_observed_non_st": 0,
             "suspended_missing_bar": 0, "suspension_flag_conflict": 0,
             "limit_known": 0, "limit_unknown": 0, "ex_date_reference_used": 0,
             "limit_up_days": 0, "limit_down_days": 0, "raw_file_missing": 0,
@@ -257,6 +341,12 @@ class RawExecutionStateLookup(Mapping):
             self.stats["suspension_flag_conflict"] += 1
         if st_flag:
             self.stats["st_true"] += 1
+        elif st_known:
+            # 区分「库内显式 ST=0」（观测）与「名册缺日按闭世界假设判非 ST」（假设）。
+            if self.roster is not None and self.roster.has_positive_evidence(code, day):
+                self.stats["st_observed_non_st"] += 1
+            else:
+                self.stats["st_assumed_non_st"] += 1
         if not st_known:
             self.stats["st_unknown"] += 1
         opening = history.opens.get(day)
@@ -293,7 +383,16 @@ class RawExecutionStateLookup(Mapping):
         }
 
     def diagnose(self, *, calendar: Sequence[date]) -> dict[str, Any]:
-        """名册与派生状态诊断（写入 backtest.json 供复核）。"""
+        """名册与派生状态诊断（写入 backtest.json 供复核）。
+
+        除计数外，`states_gate` 是**门禁口径声明**：roster 只有假设性效力，
+        strict 因覆盖不足被 unknown 阻塞；两者都不构成正式执行验收。
+        假设/观测规模按**整段日历 × 全部候选代码**静态统计（不依赖回测实际触达），
+        因此刚构建上下文时也已是完整规模。
+        """
+        gate = dict(_STATE_GATE_BY_POLICY[self.st_policy])
+        gate["st_policy"] = self.st_policy
+        observed_st = observed_non_st = assumed_non_st = 0
         roster_summary: dict[str, Any] = {"st_policy": self.st_policy}
         if self.roster is not None:
             per_day: dict[date, int] = {}
@@ -309,6 +408,37 @@ class RawExecutionStateLookup(Mapping):
                 "suspended_codes": len(self.roster.suspended_days),
                 "daily_st_min": min(counts) if counts else 0,
                 "daily_st_max": max(counts) if counts else 0,
+                "requested_codes": self.roster.requested_codes,
+                "requested_code_days": self.roster.requested_codes * len(calendar),
+                "recorded_code_days": self.roster.recorded_code_days,
+                "recorded_non_st_code_days": self.roster.recorded_non_st_code_days,
+                "recorded_st_code_days": self.roster.recorded_st_code_days,
+                # 正向证据覆盖率：分母是「请求代码 × 窗口交易日」，不是全市场面板。
+                "recorded_code_day_coverage": (
+                    self.roster.recorded_code_days / (self.roster.requested_codes * len(calendar))
+                    if self.roster.requested_codes and calendar else 0.0),
+                "coverage_interpretation": (
+                    "history_status 只存异常事件行 + per-code touch 水位；"
+                    "recorded_code_days 是库内真实行数，缺行不可解释为正常"),
             })
+            calendar_set = frozenset(calendar)
+            codes = self.roster.requested_code_set or self.roster.covered_codes
+            for code in codes:
+                st_days = self.roster.st_days.get(code, frozenset())
+                recorded = self.roster.recorded_days.get(code, frozenset())
+                # ST 日按观测处理（库内 ST=1 行即正向证据）；非 ST 日只有库内显式
+                # 真实行才算观测，其余全部落进闭世界假设桶。
+                observed_st += len(st_days & calendar_set)
+                observed_non_st += len(recorded & calendar_set)
+            requested_code_days = self.roster.requested_codes * len(calendar)
+            assumed_non_st = requested_code_days - observed_st - observed_non_st
+        gate["observed_st_code_days"] = observed_st
+        gate["observed_non_st_code_days"] = observed_non_st
+        gate["assumed_non_st_code_days"] = assumed_non_st
+        gate["touched_observed_non_st_code_days"] = self.stats["st_observed_non_st"]
+        gate["touched_assumed_non_st_code_days"] = self.stats["st_assumed_non_st"]
+        # 门禁是否阻塞由**口径**决定，不由计数决定：两条分支都没有可验证的全市场面板，
+        # 因此正式执行验收恒未通过（计数只用于披露假设规模）。
+        gate["blocking"] = True
         return {"states": dict(self.stats), "roster": roster_summary,
-                "ex_reference_events": len(self.ex_references)}
+                "states_gate": gate, "ex_reference_events": len(self.ex_references)}

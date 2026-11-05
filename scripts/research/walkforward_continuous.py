@@ -200,6 +200,8 @@ def continuous_account(
         raw_market_dir, calendar=calendar, roster=bundle.roster,
         st_policy=st_policy, ex_references=bundle.ex_references,
     )
+    states_diagnosis = states.diagnose(calendar=calendar)
+    states_gate = states_diagnosis["states_gate"]
     from backtest_core.contracts.config import ExecutionConfig
 
     outcome = run_cnn_backtest(
@@ -246,6 +248,11 @@ def continuous_account(
         "annual": annualized_from_total_return(
             total_return, periods, STRATEGY_DAYS_PER_YEAR),
         "periods": periods,
+        # 执行状态门禁：roster 为闭世界假设，formal_acceptance 恒为假设性口径。
+        "state_coverage": states_gate["state_coverage"],
+        "st_verification": states_gate["st_verification"],
+        "formal_acceptance": states_gate["formal_acceptance"],
+        "states_gate": states_gate,
         # 结算缓冲期单独报：E 日之后只发卖单、不再买入，与主段收益不可混算。
         "settlement_window_return": buffer_return,
         "end_state": outcome.end_state,
@@ -327,6 +334,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[continuous] {payload['signal_start']}~{payload['signal_end']} "
           f"累计 {payload['total_return']:+.2%} 年化 {payload['annual']:+.2%} "
           f"余仓 {payload['account_semantics'].get('residual_count', 0)} 只")
+    print(f"[状态门禁] state_coverage={payload['state_coverage']} "
+          f"st_verification={payload['st_verification']} "
+          f"formal_acceptance={payload['formal_acceptance']} "
+          f"→ 假设性机制回测，不构成正式执行验收")
     print(f"已保存: {Path(args.out_root) / 'continuous_account.json'}")
     return 0
 

@@ -352,11 +352,17 @@ def build_fold_execution_context(
         raw_market_dir, calendar=calendar, roster=bundle.roster, st_policy=st_policy,
         ex_references=bundle.ex_references,
     )
+    # 状态门禁口径显式落盘：roster 是闭世界假设，不能解除正式执行门禁。
+    states_gate = states.diagnose(calendar=calendar)["states_gate"]
     diagnostics = {
         "price_basis": "raw",
         "raw_market_dir": raw_market_dir,
         "status_db": status_db,
         "st_policy": st_policy,
+        "state_coverage": states_gate["state_coverage"],
+        "st_verification": states_gate["st_verification"],
+        "formal_acceptance": states_gate["formal_acceptance"],
+        "states_gate": states_gate,
         "calendar_start": calendar[0].isoformat(),
         "calendar_end": calendar[-1].isoformat(),
         "calendar_days": len(calendar),
@@ -371,6 +377,12 @@ def build_fold_execution_context(
             "codes_with_rows": len(bundle.roster.covered_codes) if bundle.roster else 0,
             "st_codes": len(bundle.roster.st_days) if bundle.roster else 0,
             "suspended_codes": len(bundle.roster.suspended_days) if bundle.roster else 0,
+            "requested_codes": bundle.roster.requested_codes if bundle.roster else 0,
+            "recorded_code_days": bundle.roster.recorded_code_days if bundle.roster else 0,
+            "recorded_non_st_code_days": (
+                bundle.roster.recorded_non_st_code_days if bundle.roster else 0),
+            "recorded_st_code_days": (
+                bundle.roster.recorded_st_code_days if bundle.roster else 0),
         },
     }
     return FoldExecutionContext(
@@ -669,6 +681,14 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         "price_basis": price_basis,
         "fee_mode": fee_mode,
         "test_days": len(days),
+        # 顶层门禁：roster 是闭世界假设，本折数字只是假设性机制回测的数字。
+        "formal_acceptance": (
+            None if context is None
+            else context.diagnostics["formal_acceptance"]),
+        "state_coverage": (
+            None if context is None else context.diagnostics["state_coverage"]),
+        "st_verification": (
+            None if context is None else context.diagnostics["st_verification"]),
         "test_window_actual": {"start": actual_lo, "end": actual_hi,
                                "n_days": int(len(days)), "n_periods": periods},
         "benchmark": {"index": DEFAULT_BENCHMARK,
@@ -696,6 +716,45 @@ def _spearman(values: list[float], other: list[float]) -> float:
     from data.labels import rank_ic
 
     return rank_ic(np.asarray(values, dtype=np.float64), np.asarray(other, dtype=np.float64))
+
+
+def _execution_gate(payloads: Mapping[str, dict]) -> dict:
+    """汇总各折的执行状态门禁口径（不解除门禁，只披露）。
+
+    任一折缺失门禁字段（c64b50c 之前产出的旧 backtest.json）按 unknown 处理：
+    旧产物没有本口径声明，不能追认为正式验收。
+    """
+    folds: dict[str, Any] = {}
+    for name, payload in payloads.items():
+        execution = payload.get("execution") or {}
+        gate = execution.get("states_gate") or {}
+        folds[name] = {
+            "price_basis": payload.get("price_basis"),
+            "formal_acceptance": payload.get("formal_acceptance"),
+            "state_coverage": payload.get("state_coverage"),
+            "st_verification": payload.get("st_verification"),
+            "st_policy": execution.get("st_policy"),
+            "observed_st_code_days": gate.get("observed_st_code_days"),
+            "assumed_non_st_code_days": gate.get("assumed_non_st_code_days"),
+            "observed_non_st_code_days": gate.get("observed_non_st_code_days"),
+            "blocking": gate.get("blocking"),
+        }
+    unverifiable = [name for name, item in folds.items()
+                    if item["st_verification"] in (None, "unverifiable")]
+    return {
+        "st_verification": "unverifiable",
+        "formal_acceptance": (
+            "hypothesis_only"
+            if any(item["formal_acceptance"] == "hypothesis_only" for item in folds.values())
+            else "unknown"),
+        # 正式执行验收门禁：本口径下恒为未通过，不得用 §5 判据宣布通过。
+        "formal_execution_gate_passed": False,
+        "unverifiable_folds": unverifiable,
+        "per_fold": folds,
+        "note": (
+            "history_status 是异常事件子集，缺行不能解释为正常；"
+            "roster 路径为闭世界假设，§5 判据只适用于假设性机制回测"),
+    }
 
 
 def _fold_criteria(payload: dict) -> dict:
@@ -784,9 +843,11 @@ def summarize(out_root: str = "logs/walkforward") -> dict:
     diagnostic_present = [fold.name for fold in DIAGNOSTIC_FOLDS
                           if (root / fold.name / "backtest.json").is_file()]
     fold_results = {name: _fold_criteria(payload) for name, payload in payloads.items()}
+    execution_gate = _execution_gate(payloads)
     summary: dict[str, Any] = {"out_root": str(root), "missing_folds": missing,
                                "folds_present": list(payloads),
                                "diagnostic_folds_excluded": diagnostic_present,
+                               "execution_gate": execution_gate,
                                "per_fold": fold_results,
                                "criteria": {}}
 
@@ -876,6 +937,13 @@ def summarize(out_root: str = "logs/walkforward") -> dict:
 
     print("\n" + "=" * 96)
     print("预注册 §5 判据（只计算与报告，不做最终宣布）")
+    gate = summary["execution_gate"]
+    first_gate = next(iter(gate["per_fold"].values()), {})
+    print(f"[执行状态门禁] state_coverage={first_gate.get('state_coverage')} "
+          f"st_verification={gate['st_verification']} "
+          f"formal_acceptance={gate['formal_acceptance']} "
+          f"→ 正式执行门禁通过={gate['formal_execution_gate_passed']}")
+    print(f"  {gate['note']}")
     if missing:
         print(f"注意：验收折仅 {len(payloads)}/{len(ACCEPTANCE_FOLD_NAMES)} 就位"
               f"（缺 {missing}），下列判据基于部分折，不得作为结论")
