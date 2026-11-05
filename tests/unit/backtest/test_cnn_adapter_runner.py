@@ -152,6 +152,32 @@ class TestRunnerDefaults(_RunnerMixin):
         second, _ = self._run_with_capture()
         self.assertEqual(first.config_hash, second.config_hash)
 
+    def test_cost_resolver_enters_hash_and_provenance_but_static_hash_unchanged(self):
+        """无 resolver 时 hash 键集零变化（旧对照可复现）；有 resolver 时身份进 hash。"""
+        from backtest_core.contracts.config import CostConfig
+
+        from backtest.cnn_adapter.historical_costs import build_cost_resolver
+
+        static, _ = self._run_with_capture()
+        self.assertEqual(static.provenance["cost_config_source"], "static")
+        resolver = build_cost_resolver(commission=CostConfig(commission_rate_buy=0.0002,
+                                                             commission_rate_sell=0.0002,
+                                                             min_commission=5.0))
+        resolved, captured = self._run_with_capture(cost_config_resolver=resolver,
+                                                    commission_rate_buy=0.0002,
+                                                    commission_rate_sell=0.0002,
+                                                    min_commission=5.0)
+        self.assertEqual(resolved.provenance["cost_config_source"], "execution_date_resolver")
+        self.assertNotEqual(static.config_hash, resolved.config_hash)
+        self.assertIs(captured["rest"]["cost_config_resolver"], resolver)
+        # 同 resolver 重复运行必须稳定（callable 不进 hash，只有 module.qualname）。
+        commission = CostConfig(commission_rate_buy=0.0002, commission_rate_sell=0.0002,
+                                min_commission=5.0)
+        again, _ = self._run_with_capture(cost_config_resolver=build_cost_resolver(
+            commission=commission), commission_rate_buy=0.0002,
+            commission_rate_sell=0.0002, min_commission=5.0)
+        self.assertEqual(resolved.config_hash, again.config_hash)
+
 
 class TestRunnerPassthrough(_RunnerMixin):
     def test_explicit_fees_reach_cost_config(self):

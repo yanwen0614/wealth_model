@@ -102,6 +102,15 @@ def _label_quality_metadata(pred_cache: Mapping) -> dict[str, str]:
     }
 
 
+def _resolver_identity(resolver: Callable[[date, str], CostConfig] | None) -> str:
+    """resolver 的可哈希身份：callable 本身不可哈希，用 ``module.qualname`` 落血缘。"""
+    if resolver is None:
+        return "static"
+    module = getattr(resolver, "__module__", None) or type(resolver).__module__
+    qualname = getattr(resolver, "__qualname__", None) or type(resolver).__qualname__
+    return f"{module}.{qualname}"
+
+
 def _verify_account_metrics(evaluated: Mapping[str, float], engine: Mapping[str, float]) -> None:
     """整段核验：快照复算与引擎 account_metrics 键集/数值一致，任一漂移显式失败."""
     if set(evaluated) != set(engine):
@@ -156,9 +165,10 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     ``mode`` 选策略：``rolling``（top_n 等权）为旧行为；``target`` 走滞后带目标持仓
     （``top_n`` 被忽略，持仓规模取 ``target_size``；rolling 下 target 五参被忽略）。
     ``cost_config_resolver``（可选，默认 None 行为零变化）：按 ``(execution_date, instrument_id)``
-    解析成交日 ``CostConfig`` 的回调（如 ``historical_costs.resolve_historical_costs`` 桥接），
+    解析成交日 ``CostConfig`` 的回调（如 ``historical_costs.build_cost_resolver``），
     引擎在每笔订单执行（含预算折算、容量截断与尾日清算）时逐单调用；回调非可调用或返回
-    非 ``CostConfig`` 由引擎显式拒绝。callable 不可哈希，故不进入 config_hash。
+    非 ``CostConfig`` 由引擎显式拒绝。callable 不可哈希，故进 ``config_hash`` 的是
+    ``_resolver_identity`` 的稳定字符串而非回调本身。
     费用前四参默认 ``None`` 即 core ``CostConfig`` 默认（旧行为零变化）；显式值逐项覆盖。
     ``transfer_fee_rate`` 默认 ``0.00001``（过户费万1双边，A股实盘口径；2023-08-28 起印花税为卖出单边万5，
     core 默认佣金万2/min5/印花万5与之一致）；传 ``None`` 回退 core 默认 0.0（无过户费旧口径）。
@@ -350,6 +360,14 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     if verify_account_metrics:
         _verify_account_metrics(account_evaluation, result.account_metrics)
     data_fingerprint = npz_fingerprint(dict(pred_cache))
+    cost_payload: dict = {"commission_rate_buy": commission_rate_buy,
+                          "commission_rate_sell": commission_rate_sell,
+                          "min_commission": min_commission,
+                          "stamp_tax_rate": stamp_tax_rate,
+                          "transfer_fee_rate": transfer_fee_rate}
+    # 默认无 resolver 时不新增键：旧对照的 config_hash 逐位不变（可复现）。
+    if cost_config_resolver is not None:
+        cost_payload["cost_config_resolver"] = _resolver_identity(cost_config_resolver)
     config_hash = _config_hash({"top_n": top_n, "horizon": PREDICTED_HORIZON,
                                 "initial_capital": float(initial_capital), "model_name": model_name,
                                 "checkpoint": checkpoint, "epoch": epoch, "bins_version": bins_version,
@@ -364,11 +382,7 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                                   "corporate_action_fingerprint": corporate_action_fingerprint,
                                   "require_known_share_tax": require_known_share_tax,
                                  "raw_market_path": str(raw_market_path) if raw_market_path is not None else None,
-                                 "mode": mode, "commission_rate_buy": commission_rate_buy,
-                                 "commission_rate_sell": commission_rate_sell,
-                                 "min_commission": min_commission,
-                                 "stamp_tax_rate": stamp_tax_rate,
-                                 "transfer_fee_rate": transfer_fee_rate, "target_size": target_size,
+                                 "mode": mode, **cost_payload, "target_size": target_size,
                                  "sell_buffer": sell_buffer,
                                  "exit_on_nonpositive": exit_on_nonpositive,
                                  "exit_threshold": exit_threshold,
@@ -383,7 +397,9 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     provenance.update({"run_id": resolved_run_id, "order_entry": ORDER_ENTRY, "top_n": str(top_n),
                         "initial_capital": str(float(initial_capital)), "config_hash": config_hash,
                         "data_fingerprint": data_fingerprint, "mode": mode,
-                        "corporate_action_fingerprint": corporate_action_fingerprint})
+                        "corporate_action_fingerprint": corporate_action_fingerprint,
+                        "cost_config_source": ("execution_date_resolver"
+                                               if cost_config_resolver is not None else "static")})
     provenance.update(tax_metadata)
     provenance.update(_label_quality_metadata(pred_cache))
     merged = {**dict(result.provenance), **provenance}

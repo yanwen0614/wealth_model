@@ -12,8 +12,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
+from backtest_core.contracts.config import CostConfig
 
 from backtest.cnn_adapter import market as market_module
+from backtest.cnn_adapter.historical_costs import build_cost_resolver
 from backtest.cnn_adapter.runner import run_cnn_backtest
 from scripts.run_backtest import load_preds
 
@@ -128,7 +130,10 @@ def _run_one(preds, parquet: Path, out_dir: Path, label: str, baseline: bool,
             pred_cache=preds, parquet_path=str(parquet), mode="target", target_size=5,
             sell_buffer=5, initial_capital=1_000_000.0,
             commission_rate_buy=0.0002, commission_rate_sell=0.0002,
-            min_commission=5.0, stamp_tax_rate=0.0005, transfer_fee_rate=0.00001,
+            min_commission=5.0,
+            # 印花税/过户费按执行日解析：本脚本回放 2021–2022 账户，固定最新费率会少计成本。
+            cost_config_resolver=build_cost_resolver(commission=CostConfig(
+                commission_rate_buy=0.0002, commission_rate_sell=0.0002, min_commission=5.0)),
             model_name="cnn_transformer", checkpoint=str(checkpoint),
             bins_version=bins_version, eval_script_version="scripts/run_backtest@n01",
         )

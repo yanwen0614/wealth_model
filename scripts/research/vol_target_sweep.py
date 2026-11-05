@@ -30,11 +30,12 @@ from backtest_core.contracts.config import CostConfig, PortfolioConfig
 from backtest_core.engine import run_account_backtest_from_orders
 from backtest_core.evaluation import evaluate_account
 
+from backtest.cnn_adapter.historical_costs import build_cost_resolver
 from backtest.cnn_adapter.market import CnnMarketDataProvider
 from backtest.cnn_adapter.predictions import CnnPredictionAdapter
 from backtest.cnn_adapter.target_strategy import CnnTargetOrderStrategy
 from scripts.research.neighborhood_validation import (
-    FEES,
+    COMMISSION,
     INITIAL_CAPITAL,
     load_index,
     slice_window,
@@ -267,7 +268,7 @@ def run_strategy_backtest(*, dates, parquet: str, strategy,
     """最小引擎调用：镜像 ``run_cnn_backtest`` 的 target 分支（无尾日清算/公司行动）。"""
     signal_days = tuple(dates)
     provider = CnnMarketDataProvider(parquet)
-    cost_config = CostConfig(**FEES)
+    cost_config = CostConfig(**COMMISSION)
     result = run_account_backtest_from_orders(
         dates=signal_days, execution_calendar=signal_days, signal_dates=signal_days,
         strategy=strategy, market=provider,
@@ -275,6 +276,7 @@ def run_strategy_backtest(*, dates, parquet: str, strategy,
             "backtest_core.contracts.config", fromlist=["ExecutionConfig"]
         ).ExecutionConfig(),
         portfolio_config=PortfolioConfig(top_n=top_n), cost_config=cost_config,
+        cost_config_resolver=build_cost_resolver(commission=cost_config),
         run_id=run_id, model_id="cnn_transformer", initial_capital=float(INITIAL_CAPITAL),
         signal_time_of_day=__import__("datetime").time(15, 0),
     )

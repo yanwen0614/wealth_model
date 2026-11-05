@@ -39,15 +39,17 @@ from backtest.cnn_adapter.batched_order_strategy import (
     holdings_violations,
     peak_holdings,
 )
+from backtest.cnn_adapter.historical_costs import build_cost_resolver
 from backtest.cnn_adapter.market import CnnMarketDataProvider
 from backtest.cnn_adapter.predictions import PREDICTED_HORIZON, CnnPredictionAdapter
 from backtest.cnn_adapter.runner import run_cnn_backtest
 from backtest.engine import benchmark_index_nav, nav_metrics
 from config.defaults import DEFAULT_PARQUET
 from scripts.research.neighborhood_validation import (
-    FEES,
+    COMMISSION,
     INITIAL_CAPITAL,
     backtest,
+    fee_kwargs,
     load_index,
     slice_window,
 )
@@ -93,13 +95,11 @@ def _adapter(preds: dict, fold_name: str) -> CnnPredictionAdapter:
 
 
 def _cost() -> CostConfig:
-    """预注册 §1 费用口径（买卖万2 / 印花万5 单边卖出 / 过户万1 双边 / 最低佣金 5）。"""
+    """券商佣金假设（买卖万2 / 最低佣金 5）；印花税/过户费由执行日 resolver 逐笔解析。"""
     return CostConfig(
-        commission_rate_buy=FEES["commission_rate_buy"],
-        commission_rate_sell=FEES["commission_rate_sell"],
-        min_commission=FEES["min_commission"],
-        stamp_tax_rate=FEES["stamp_tax_rate"],
-        transfer_fee_rate=FEES["transfer_fee_rate"],
+        commission_rate_buy=COMMISSION["commission_rate_buy"],
+        commission_rate_sell=COMMISSION["commission_rate_sell"],
+        min_commission=COMMISSION["min_commission"],
     )
 
 
@@ -141,7 +141,8 @@ def run_strategy(preds: dict, fold_name: str, policy: BatchedPolicy, *,
         strategy=strategy, market=provider,
         execution_config=ExecutionConfig(final_liquidation="force"),
         portfolio_config=PortfolioConfig(top_n=policy.max_holdings, lot_size=policy.lot_size),
-        cost_config=cost, run_id=f"staged_{fold_name}_{policy.name}",
+        cost_config=cost, cost_config_resolver=build_cost_resolver(commission=cost),
+        run_id=f"staged_{fold_name}_{policy.name}",
         model_id="cnn_transformer", initial_capital=INITIAL_CAPITAL,
     )
     filled = tuple(event.amount for event in result.trades)
@@ -167,7 +168,7 @@ def run_strategy(preds: dict, fold_name: str, policy: BatchedPolicy, *,
 def _reference_peak_holdings(cache: dict, parquet: str, **kwargs: Any) -> int:
     """对照组同样从逐日快照复核峰值持仓（口径与分批族一致，不引用 target 的常数）。"""
     outcome = run_cnn_backtest(pred_cache=cache, parquet_path=parquet,
-                               initial_capital=INITIAL_CAPITAL, **FEES, **kwargs)
+                               initial_capital=INITIAL_CAPITAL, **fee_kwargs(), **kwargs)
     return peak_holdings(outcome.result.account_snapshots)
 
 
