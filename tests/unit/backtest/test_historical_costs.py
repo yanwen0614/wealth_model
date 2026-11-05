@@ -13,7 +13,10 @@ from backtest_core.contracts.enums import EventStatus, Side
 
 from backtest.cnn_adapter.cache import load_prediction_cache, save_prediction_cache
 from backtest.cnn_adapter.historical_costs import (
+    SUPPORTED_START,
+    build_cost_resolver,
     calculate_historical_costs,
+    infer_market,
     resolve_historical_costs,
 )
 from backtest.cnn_adapter.runner import run_cnn_backtest
@@ -37,16 +40,48 @@ class HistoricalCostsTest(unittest.TestCase):
                                          side=Side.SELL, amount=100_000, commission=base)
         new = calculate_historical_costs(execution_date=date(2023, 8, 28), market="SZSE_A",
                                          side=Side.SELL, amount=100_000, commission=base)
-        for got, want in zip(old, (30.0, 100.0, 2.0)):
+        for got, want in zip(old, (30.0, 100.0, 2.0), strict=True):
             self.assertAlmostEqual(got, want, places=9)
-        for got, want in zip(mid, (30.0, 100.0, 1.0)):
+        for got, want in zip(mid, (30.0, 100.0, 1.0), strict=True):
             self.assertAlmostEqual(got, want, places=9)
-        for got, want in zip(new, (30.0, 50.0, 1.0)):
+        for got, want in zip(new, (30.0, 50.0, 1.0), strict=True):
             self.assertAlmostEqual(got, want, places=9)
+
+    def test_supported_range_starts_at_amount_based_transfer_fee(self) -> None:
+        """2015-08-01 是金额口径最早日；再早的沪市过户费按面值计，必须拒绝。"""
+        self.assertEqual(SUPPORTED_START, date(2015, 8, 1))
+        base = CostConfig()
+        for too_early in (date(2015, 7, 31), date(2013, 1, 4), date(2008, 9, 19)):
+            with self.assertRaisesRegex(ValueError, "before supported history"):
+                resolve_historical_costs(execution_date=too_early, market="SSE_A",
+                                         commission=base)
+        on_start = resolve_historical_costs(execution_date=SUPPORTED_START, market="SSE_A",
+                                            commission=base)
+        self.assertAlmostEqual(on_start.stamp_tax_rate, 0.001)
+        self.assertAlmostEqual(on_start.transfer_fee_rate, 0.00002)
+
+    def test_infer_market_and_resolver(self) -> None:
+        self.assertEqual(infer_market("600000.SH"), "SSE_A")
+        self.assertEqual(infer_market("000001.SZ"), "SZSE_A")
+        for bad in ("600000", "BJ430047.BJ", "600000.sh", "", 600000):
+            with self.assertRaises(ValueError):
+                infer_market(bad)
+        base = CostConfig(commission_rate_buy=0.0002, commission_rate_sell=0.0002,
+                          min_commission=5.0)
+        resolver = build_cost_resolver(commission=base)
+        old = resolver(date(2022, 4, 28), "600000.SH")
+        new = resolver(date(2022, 4, 29), "000001.SZ")
+        self.assertAlmostEqual(old.transfer_fee_rate, 0.00002)
+        self.assertAlmostEqual(old.stamp_tax_rate, 0.001)
+        self.assertAlmostEqual(new.transfer_fee_rate, 0.00001)
+        self.assertAlmostEqual(new.stamp_tax_rate, 0.001)
+        self.assertAlmostEqual(resolver(date(2023, 8, 28), "600000.SH").stamp_tax_rate, 0.0005)
+        with self.assertRaises(ValueError):
+            build_cost_resolver(commission=None)
 
     def test_rejects_invalid_inputs(self) -> None:
         base = CostConfig()
-        bad_dates = (datetime(2022, 4, 29), "2022-04-29", date(2020, 12, 31))  # noqa: DTZ001
+        bad_dates = (datetime(2022, 4, 29), "2022-04-29", date(2015, 7, 31))  # noqa: DTZ001
         for bad in bad_dates:
             with self.assertRaises(ValueError):
                 resolve_historical_costs(execution_date=bad, market="SSE_A", commission=base)

@@ -68,8 +68,9 @@ from backtest.cnn_adapter.runner import run_cnn_backtest
 from backtest.engine import benchmark_index_nav, nav_metrics
 from config.defaults import DEFAULT_PARQUET
 from scripts.research.neighborhood_validation import (
-    FEES,
+    FEE_MODES,
     INITIAL_CAPITAL,
+    fee_kwargs,
     load_index,
     slice_window,
 )
@@ -493,16 +494,19 @@ def _record(metrics: dict, *, benchmark_declared: dict, benchmark_actual: dict,
 
 def _run_fold_backtest(cache: Mapping[str, Any], *, parquet: str, mode: str,
                        context: FoldExecutionContext | None, raw_market_dir: str,
-                       **params: Any) -> Any:
-    """单点回测：``context`` 为原始价执行上下文时走真实价链路，否则走旧后复权链路。"""
+                       fee_mode: str = "historical", **params: Any) -> Any:
+    """单点回测：``context`` 为原始价执行上下文时走真实价链路，否则走旧后复权链路。
+
+    费用与价格基准正交：``fee_mode`` 独立决定印花税/过户费按执行日解析还是固定最新费率。
+    """
     if context is None:
         return run_cnn_backtest(
             pred_cache=cache, parquet_path=parquet, mode=mode,
-            initial_capital=INITIAL_CAPITAL, **FEES, **params,
+            initial_capital=INITIAL_CAPITAL, **fee_kwargs(fee_mode), **params,
         )
     return run_cnn_backtest(
         pred_cache=cache, parquet_path=parquet, mode=mode,
-        initial_capital=INITIAL_CAPITAL, **FEES, **params,
+        initial_capital=INITIAL_CAPITAL, **fee_kwargs(fee_mode), **params,
         execution_calendar=context.calendar, evaluation_end=context.evaluation_end,
         raw_market_path=raw_market_dir,
         verified_execution_states=context.states,
@@ -517,7 +521,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
                   index_dir: str | None = None, price_basis: str = "raw",
                   raw_market_dir: str = DEFAULT_RAW_MARKET_DIR,
                   status_db: str = DEFAULT_STATUS_DB,
-                  st_policy: str = "roster") -> Path:
+                  st_policy: str = "roster",
+                  fee_mode: str = "historical") -> Path:
     """在 fold 的 test 子窗口跑预注册 §4 全网格，落盘 backtest.json。
 
     ``price_basis``：
@@ -527,9 +532,14 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
 
     原始价下 ``initial_capital`` 由锚点日（信号首日前最后一个交易日）承载，期末
     额外 3 个 buffer 交易日用于清仓；两者由 ``build_execution_calendar`` 生成。
+
+    ``fee_mode``：``historical``（默认）按每笔成交的执行日解析印花税/过户费；
+    ``static`` 固定最新费率，仅供复现旧对照。价格基准与费用口径正交。
     """
     if price_basis not in ("raw", "adjusted"):
         raise ValueError(f"price_basis must be 'raw' or 'adjusted', got {price_basis!r}")
+    if fee_mode not in FEE_MODES:
+        raise ValueError(f"fee_mode must be one of {FEE_MODES}, got {fee_mode!r}")
     fold = get_fold(fold_name)
     fold_dir = Path(out_root) / fold.name
     fold_dir.mkdir(parents=True, exist_ok=True)
@@ -588,8 +598,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         for sell_buffer in SELL_BUFFER_GRID:
             outcome = _run_fold_backtest(
                 cache, parquet=parquet, mode="target", context=context,
-                raw_market_dir=raw_market_dir, target_size=target_size,
-                sell_buffer=sell_buffer)
+                raw_market_dir=raw_market_dir, fee_mode=fee_mode,
+                target_size=target_size, sell_buffer=sell_buffer)
             row = _row(dict(outcome.account_evaluation), target_size=target_size,
                        sell_buffer=sell_buffer)
             row["peak_holdings"] = _peak_holdings(outcome)
@@ -607,7 +617,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     rolling_rows: list[dict] = []
     for top_n in TOPN_GRID:
         outcome = _run_fold_backtest(cache, parquet=parquet, mode="rolling", context=context,
-                                     raw_market_dir=raw_market_dir, top_n=top_n)
+                                     raw_market_dir=raw_market_dir, fee_mode=fee_mode,
+                                     top_n=top_n)
         row = _row(dict(outcome.account_evaluation), top_n=top_n)
         row["peak_holdings"] = _peak_holdings(outcome)
         if context is not None:
@@ -631,6 +642,7 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         "fold": fold.as_dict(),
         "preds": str(npz),
         "price_basis": price_basis,
+        "fee_mode": fee_mode,
         "test_days": len(days),
         "test_window_actual": {"start": actual_lo, "end": actual_hi,
                                "n_days": int(len(days)), "n_periods": periods},
@@ -889,6 +901,9 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="history_status/dividend/forward_factor 源库")
     p.add_argument("--st-policy", choices=("roster", "strict"), default="roster",
                    help="ST 名册缺日处理：roster=按名册完整性假设判非 ST；strict=fail-closed")
+    p.add_argument("--fee-mode", choices=FEE_MODES, default="historical",
+                   help="historical=按执行日解析印花税/过户费（默认）；"
+                        "static=固定最新费率（仅复现旧对照）")
     return p
 
 
@@ -915,7 +930,8 @@ def main(argv: list[str] | None = None) -> int:
         backtest_fold(args.fold, parquet=args.parquet, out_root=args.out_root,
                       preds_path=args.preds, index_dir=args.index_dir,
                       price_basis=args.price_basis, raw_market_dir=args.raw_market_dir,
-                      status_db=args.status_db, st_policy=args.st_policy)
+                      status_db=args.status_db, st_policy=args.st_policy,
+                      fee_mode=args.fee_mode)
     return 0
 
 

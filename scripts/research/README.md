@@ -46,6 +46,13 @@ rule 调整 lr，与既有结果不可比。
 其他研究工具：`neighborhood_validation.py`（2025 参数邻域）、`neighborhood_stability.py`（剔除最佳月稳定性）。
 其证据索引与工作树退役记录如下。
 
+**费用口径（2026-11-05 起）**：`walkforward_eval.py` / `neighborhood_validation.py` /
+`staged_policy_sweep.py` / `vol_target_sweep.py` 默认只固定券商佣金假设（买卖万2、最低 5 元），
+印花税与过户费由 `backtest.cnn_adapter.historical_costs.build_cost_resolver` 按**每笔成交的执行日**
+逐笔解析（印花税 2023-08-28 前 0.001、之后 0.0005；过户费 2022-04-29 前 0.00002、之后 0.00001）。
+`--fee-mode static`（或 `fee_mode="static"`）保留固定最新费率，**仅用于复现 2026-11-05 之前的旧对照**，
+不得用于新验收——它会把 2021–2023 折的印花税少计一半、过户费少计一半。
+
 ## 2026-10-30 工作树退役后的资产状态
 外部材料路径均相对 `C:/Users/yanwen/AppData/Local/Temp/opencode/`；这些目录只是只读证据（报告、日志、清单），
 不等于可运行代码，也不等于当前源码身份。
