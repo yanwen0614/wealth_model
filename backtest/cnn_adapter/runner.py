@@ -39,6 +39,7 @@ from backtest.cnn_adapter.execution_audit import (
     validate_terminal_execution,
 )
 from backtest.cnn_adapter.market import CnnMarketDataProvider
+from backtest.cnn_adapter.occupancy import ExecutionOccupancy
 from backtest.cnn_adapter.order_strategy import CnnOrderStrategy
 from backtest.cnn_adapter.predictions import PREDICTED_HORIZON, CnnPredictionAdapter
 from backtest.cnn_adapter.target_strategy import CnnTargetOrderStrategy
@@ -303,6 +304,10 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     if transfer_fee_rate is not None:
         cost_kwargs["transfer_fee_rate"] = transfer_fee_rate
     cost_config = CostConfig(**cost_kwargs)
+    # 原始价 + 公司行动链路会产出 AccountView 不可见的未上市送转权益；这些权益在上市
+    # 当日变成持仓，若不提前占名额就会与新买入叠加突破持仓上限。占用集由 core 观察者
+    # 提供（只读 post_state），其余链路没有此类权益，保持零行为变化。
+    occupancy = ExecutionOccupancy() if corporate_action_provider is not None else None
     if mode == "target":
         strategy = CnnTargetOrderStrategy(adapter, target_size=target_size,
                                           sell_buffer=sell_buffer,
@@ -312,7 +317,8 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                                           min_edge=min_edge,
                                           min_edge_tail_ratio=min_edge_tail_ratio,
                                           stop_half=stop_half,
-                                          stop_full=stop_full)
+                                          stop_full=stop_full,
+                                          occupancy=occupancy)
         portfolio_top_n = target_size
     else:
         ic_gate = None
@@ -324,7 +330,7 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                 window=ic_gate_window or 10, min_ic=ic_gate_min_ic or 0.02,
                 horizon=PREDICTED_HORIZON, trading_calendar=execution_days,
             )
-        strategy = CnnOrderStrategy(adapter, top_n=top_n, ic_gate=ic_gate)
+        strategy = CnnOrderStrategy(adapter, top_n=top_n, ic_gate=ic_gate, occupancy=occupancy)
         portfolio_top_n = top_n
     resolved_methodology = methodology if methodology is not None else MetricMethodology()
     if not isinstance(resolved_methodology, MetricMethodology):
@@ -359,7 +365,7 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
         cost_config=cost_config, cost_config_resolver=cost_config_resolver,
         methodology=resolved_methodology, run_id=resolved_run_id,
         model_id=model_name, initial_capital=float(initial_capital),
-        signal_time_of_day=time(15, 0),
+        signal_time_of_day=time(15, 0), observer=occupancy,
     )
     if terminal_plan is None:
         main_snapshots = result.account_snapshots

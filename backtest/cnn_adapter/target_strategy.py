@@ -13,6 +13,9 @@ exp_ret < ``min_edge`` 同样跳过（0.0 = 关闭；goal v6 同语义的 cnn �
 - 本策略：``可用现金 / 当日实际成交家数``，另有 ``_MAX_HOLDINGS = 10`` 独立
   持仓上限；``target_size`` 仅表示买入带名次带宽（默认 100），不是预算分母。
   因此被门槛跳过的槽位，其份额会分摊给当日实际成交的标的。
+- 持仓名额包含 ``AccountView`` 看不见的占用：除权日新增的送转权益在上市前存放于
+  core ``unlisted_entitlements``。这些占用由调用方通过 ``occupancy``（暴露
+  ``occupied_codes``）补齐；未传时退化为仅按已登记持仓计数（旧行为）。
 - 旧引擎 ``run_backtest_target``：``nav / target_size`` 每槽固定预算，无持仓
   上限概念；被跳过的槽位留作现金、不补位。
 - 后果：``strong_buy_threshold``/``min_edge`` 开启时，两者的现金比**不可直接
@@ -79,7 +82,8 @@ class CnnTargetOrderStrategy:
                  sell_buffer: int = 500, exit_on_nonpositive: bool = False,
                  exit_threshold: float = 0.0, strong_buy_threshold: float = 0.0,
                  min_edge: float = 0.0, min_edge_tail_ratio: float = 0.3,
-                 stop_half: float | None = None, stop_full: float | None = None) -> None:
+                 stop_half: float | None = None, stop_full: float | None = None,
+                 occupancy=None) -> None:
         if not isinstance(prediction_adapter, CnnPredictionAdapter):
             raise ValueError(  # noqa: TRY004
                 f"prediction_adapter must be a CnnPredictionAdapter, got {prediction_adapter!r}"
@@ -117,6 +121,7 @@ class CnnTargetOrderStrategy:
         self._strong_buy_threshold = strong_buy_threshold
         self._min_edge = min_edge
         self._min_edge_tail_ratio = float(min_edge_tail_ratio)
+        self._occupancy = self._checked_occupancy(occupancy)
         self._buy_order_count = 0
         self._sell_order_count = 0
         self._skipped_strong_buy_count = 0
@@ -147,6 +152,18 @@ class CnnTargetOrderStrategy:
         if not math.isfinite(result) or not 0.0 < result < 1.0:
             raise ValueError(f"{name} must be in (0, 1) or 0.0/None (disabled), got {value!r}")
         return result
+
+    @staticmethod
+    def _checked_occupancy(value: object):
+        """占用来源校验：None 或暴露 ``occupied_codes`` 的对象（真实引擎不新增影子状态）。"""
+        if value is None:
+            return None
+        codes = getattr(value, "occupied_codes", None)
+        if codes is None:
+            raise TypeError(
+                "occupancy must be None or expose occupied_codes, "
+                f"got {type(value).__name__}")
+        return value
 
     @property
     def target_size(self) -> int:
@@ -308,6 +325,19 @@ class CnnTargetOrderStrategy:
             return half if half > 0 else None
         return None
 
+    def _occupied_codes(self, account: AccountView) -> set[str]:
+        """当日名额占用代码集：已登记持仓 ∪ 引擎可见的未入账占用。
+
+        ``occupancy`` 缺省时退化为仅按 ``account.positions`` 计数（旧行为）；runner 在
+        原始价 + 公司行动链路下传入 core 观察者的占用集，把除权日未上市送转权益一并
+        计入，避免上市当日新买入与权益叠加冲破 ``_MAX_HOLDINGS``。
+        """
+        occupied = {code for code, position in account.positions.items()
+                    if int(position.shares) > 0}
+        if self._occupancy is not None:
+            occupied.update(self._occupancy.occupied_codes)
+        return occupied
+
     def _buy_orders(self, account: AccountView, buy_band: Sequence[str],
                     exp_map: dict) -> tuple[list[OrderIntent], int, int]:
         """买入带等权现金单：已持有不动；两道买入门槛（均跳过）.
@@ -324,8 +354,10 @@ class CnnTargetOrderStrategy:
         skipped_min_edge = 0
         tail_size = math.ceil(len(buy_band) * self._min_edge_tail_ratio)
         tail_start = len(buy_band) - tail_size
+        # 名额占用集含 AccountView 不可见的部分（除权日未上市送转权益）。
+        occupied = self._occupied_codes(account)
         for pos, code in enumerate(buy_band):
-            if code in account.positions:
+            if code in occupied:
                 continue
             if self._strong_buy_threshold > 0.0 and exp_map[code] < self._strong_buy_threshold:
                 skipped_strong_buy += 1
@@ -335,9 +367,8 @@ class CnnTargetOrderStrategy:
                 skipped_min_edge += 1
                 continue
             candidates.append(code)
-        # 所有当前仓位（包括当日可能被拒绝的卖单）先占用名额，不能预支卖出成交。
-        held_count = sum(int(position.shares) > 0 for position in account.positions.values())
-        slots = max(_MAX_HOLDINGS - held_count, 0)
+        # 所有当前占用（含当日可能被拒绝的卖单）先占名额，不能预支卖出成交。
+        slots = max(_MAX_HOLDINGS - len(occupied), 0)
         candidates = candidates[:slots]
         if not candidates:
             return [], skipped_strong_buy, skipped_min_edge
