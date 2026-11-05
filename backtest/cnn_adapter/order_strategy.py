@@ -252,7 +252,7 @@ class CnnOrderStrategy:
     """
 
     def __init__(self, prediction_adapter: CnnPredictionAdapter, *, top_n: int = DEFAULT_TOP_N,
-                 ic_gate: RollingIcGate | None = None) -> None:
+                 ic_gate: RollingIcGate | None = None, occupancy=None) -> None:
         if not isinstance(prediction_adapter, CnnPredictionAdapter):
             raise ValueError(  # noqa: TRY004
                 f"prediction_adapter must be a CnnPredictionAdapter, got {prediction_adapter!r}"
@@ -262,9 +262,29 @@ class CnnOrderStrategy:
         self._adapter = prediction_adapter
         self._top_n = top_n
         self._ic_gate = ic_gate
+        self._occupancy = self._checked_occupancy(occupancy)
         self._skip_count = 0  # IC 门跳过的交易天数
         self._buy_order_count = 0
         self._sell_order_count = 0
+
+    @staticmethod
+    def _checked_occupancy(value: object):
+        """占用来源校验：None 或暴露 ``occupied_codes`` 的对象（与 target 策略同口径）。"""
+        if value is None:
+            return None
+        if getattr(value, "occupied_codes", None) is None:
+            raise TypeError(
+                "occupancy must be None or expose occupied_codes, "
+                f"got {type(value).__name__}")
+        return value
+
+    def _occupied_codes(self, account: AccountView) -> set[str]:
+        """当日名额占用代码集：已登记持仓 ∪ 引擎可见的未入账占用（缺省退化为仅持仓）。"""
+        occupied = {code for code, position in account.positions.items()
+                    if int(position.shares) > 0}
+        if self._occupancy is not None:
+            occupied.update(self._occupancy.occupied_codes)
+        return occupied
 
     @property
     def top_n(self) -> int:
@@ -342,22 +362,22 @@ class CnnOrderStrategy:
     def _buy_orders(self, account: AccountView, targets: Sequence[str]) -> list[OrderIntent]:
         """等权现金单：``cash_amount = 可用现金 / 目标持仓数``；已持有目标不动.
 
-        持仓上限：当日买入单数受 ``MAX_HOLDINGS - 当前持仓数`` 约束（``top_n`` 是
-        买入目标数，不是持仓上限）。当前持仓取执行时点的 ``account.positions``，
-        当日卖单尚未成交，其旧仓仍占槽位（跌停/停牌/整单拒绝时不能假设卖出成功）；
-        无价格/已退市标的只要 ``shares > 0`` 同样计入。预算分母仍是 ``len(targets)``，
-        槽位不足只减少下单家数、不追补预算，因此 ``top_n <= MAX_HOLDINGS`` 且未触顶时
-        逐单输出与旧实现完全一致（改动只影响超限档）。
+        持仓上限：当日买入单数受 ``MAX_HOLDINGS - 当前占用数`` 约束（``top_n`` 是
+        买入目标数，不是持仓上限）。当前占用取执行时点的 ``account.positions`` 并叠加
+        ``occupancy``（除权日未上市送转权益），当日卖单尚未成交，其旧仓仍占槽位
+        （跌停/停牌/整单拒绝时不能假设卖出成功）；无价格/已退市标的只要
+        ``shares > 0`` 同样计入。预算分母仍是 ``len(targets)``，槽位不足只减少下单家数、
+        不追补预算，因此 ``top_n <= MAX_HOLDINGS`` 且未触顶时逐单输出与旧实现完全一致
+        （改动只影响超限档）。
         """
         if not targets:
             return []
         usable = float(account.available_cash)
         if usable <= 0.0 or not math.isfinite(usable):
             return []
-        held_count = sum(1 for position in account.positions.values()
-                         if int(position.shares) > 0)
-        slots = max(MAX_HOLDINGS - held_count, 0)
-        candidates = [code for code in targets if code not in account.positions]
+        occupied = self._occupied_codes(account)
+        slots = max(MAX_HOLDINGS - len(occupied), 0)
+        candidates = [code for code in targets if code not in occupied]
         budget = usable / len(targets)
         return [OrderIntent(instrument_id=code, side=Side.BUY, cash_amount=budget)
                 for code in candidates[:slots]]
