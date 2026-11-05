@@ -31,9 +31,15 @@ uv run --project . python -m unittest tests.unit.test_ci_gate tests.unit.data.te
 # 全量单测（需 Temp 下 4 个证据目录就位，见 docs/agent/handoff-cnn-experiment-20261031.md §5.1；当前 1100 项 = 0F/10E/40S，均为已知非引擎缺陷，见「Gotchas」）
 uv run --project . python -m unittest discover -s tests -t . -q
 
-# 全量/分段
+# 前视因子训练（GPU util 优化）
 uv run --project . python train.py --epochs 50 --batch_size 256 --num_workers 4
 uv run --project . python train.py --train_start 2013-01-01 --train_end 2025-06-30 --val_start 2025-07-01 --val_end 2025-12-31
+
+# GPU 性能优化（launch-bound：bs256 GPU util ~37%，每步 986 个 CUDA kernel）
+# CPU 发射 cudaLaunchKernel 占 20.3ms，GPU kernel 仅 24.5ms，step 墙钟 66ms
+# 推荐 --batch_size 1024 --num_workers 4 --lr 1.2e-3（linear scaling）→ util ~71%，epoch 加速 3.4x
+# 改 bs 后不可与历史 bs256 结果直接比较（梯度噪声与更新次数均变）
+uv run --project . python train.py --epochs 50 --batch_size 1024 --num_workers 4 --lr 1.2e-3
 
 # 静态检查（T15 锁定：ruff 窄名单 select，research/goal 与 scripts/frozen 为只读快照已 exclude，零告警口径）
 uv run --project . python -m compileall -q data training backtest config scripts models criterion log_manager tests train.py train_retail.py

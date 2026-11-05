@@ -140,6 +140,14 @@
 - 四棵工作树已于 2026-10-30 全部退役（CA、W1、2025、core），无保留 ZIP 归档。core `stop_after_close` 补丁（a176be9）已在 core 主区合并提交。
 - 三棵旧树归档 ZIP 仍存于 `C:/Users/yanwen/AppData/Local/Temp/opencode/worktree_retirement_20261028/`。
 
+## 训练吞吐根因：launch-bound（2026-11-04 诊断，2026-11-06 标记强制规则）
+
+- **GPU util 38% 的根因是 batch_size=256 太小，不是内存/IO**。profiler 实测：bs256 每步发射 **986 个 CUDA kernel**，`cudaLaunchKernel` 772 次/步占 **20.3ms CPU**，而 GPU kernel 合计仅 **24.5ms**，step 墙钟 66ms → util 37~38%。
+- 推荐 `--batch_size 1024 --num_workers 2/4 --lr 1.2e-3`（linear scaling）；util 可升至 ~71%，epoch 加速 3.4x。
+- **改 bs 后不可与历史 bs256 结果直接比较**（梯度噪声与更新次数均变）。
+- **口径一致性优先于吞吐**：同一实验矩阵内所有折必须用同一 batch/优化器配置，中途切换会使整轮基线作废（`NEXT_EXPERIMENT_PLAN.md` §8.1）。已启动的 D0 全程 bs256，不因吞吐改配置。
+- bs1024 若要用，须**整轮重跑并单独命名**（如 `d0_opt/`），不作为现有基线的替代。
+
 ## 待办与已知缺口（2026-10-31 更新）
 - **P0 已完成（2026-10-31）**：opencode.db 冷备份 + 4 个 scaler pkl 异盘保全（含身份 JSON），均在 `G:\backups\cnn_full_20261030\`。
 - **core wheel 对齐已完成（2026-10-31），三个仓全部升到 0.1.1**：core `1f0c83f` + cnn `8205f27` + quant `e4b4814`，均已推送。三个 `wheels/backtest_core-0.1.1-py3-none-any.whl` 是同一份构建（sha256 `bbb061c2…`），两个 venv 实测 `__version__=0.1.1` 且 `stop_after_close` 在签名中。
