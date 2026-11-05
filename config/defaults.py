@@ -7,17 +7,18 @@ import numpy as np
 import torch
 
 if sys.platform == "win32":
-    # PIT 版（财务因子逐版本 as-of），止于 2026-09-30。旧
-    # ``...20260831_26c3db036a26.parquet`` 的 13 个财务列含前视偏差
-    # （重述值早于更正公告日生效，影响 42.8% 股票），不得用于验收。
+    # 股本 as-of 修复版（消息可知日口径），止于 2026-09-30。财务因子
+    # 逐版本 as-of + 公告 T+1 生效；TOT_SHARE 按 max(公告日, 变动日) 可知，
+    # 首条记录前为 NaN（不再 bfill 倒推）。旧 PIT 版 ``...e4b4814f0786``
+    # 的 TOT_SHARE 按变动日生效，公告滞后最长达 961 天。
     _DEFAULT_PARQUET = (
-        "Z:/dev/train_data_pit/"
-        "train_data_v1_F60-0f3a9834_20130101-20260930_e4b4814f0786.parquet"
+        "Z:/dev/train_data_t1_v2/"
+        "train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet"
     )
 else:
     _DEFAULT_PARQUET = (
         "data/test/train_data/"
-        "train_data_v1_F60-0f3a9834_20130101-20260930_e4b4814f0786.parquet"
+        "train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet"
     )
 
 DEFAULT_PARQUET = _DEFAULT_PARQUET
