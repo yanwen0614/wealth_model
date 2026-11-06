@@ -288,6 +288,7 @@ def build_val_loader(args, preprocessing: EvalPreprocessing) -> tuple[DataLoader
         mkt_factor_list=run_cfg.get("MKT_FACTOR_LIST"),
         role="evaluation",
         label_mode=run_cfg.get("LABEL_MODE", "absolute"),
+        require_labels=not getattr(args, "inference_only", False),
     )
     scaler_stats = preprocessing.scaler_stats
     if scaler_stats is not None:
@@ -386,6 +387,32 @@ def evaluate(args) -> dict:
     true52 = np.concatenate(all_true52)
     true_ret = np.concatenate(all_true_ret)
     exp_ret = np.concatenate(all_ret_pred) if pure_reg else (probs * CENTERS52).sum(axis=1)
+
+    # 交易推理模式：尾部样本没有标签，不能计算任何标签指标（也不得把 NaN 当 0）。
+    # 只导出预测与标签可用性，供下游账户回测使用；IC/准确率另按有效标签子集计算。
+    if getattr(args, "inference_only", False):
+        dates = np.concatenate(all_dates)
+        codes = np.concatenate(all_codes)
+        label_ok = ds.label_availability()
+        if args.preds_cache:
+            os.makedirs(os.path.dirname(os.path.abspath(args.preds_cache)), exist_ok=True)
+            save_prediction_cache(args.preds_cache, exp_ret, true_ret, dates, codes)
+            print(f"[eval] 推理预测已缓存: {args.preds_cache} "
+                  f"(样本 {len(exp_ret):,}，有标签 {int(label_ok.sum()):,}，"
+                  f"无标签 {int((~label_ok).sum()):,})")
+        return {
+            "purpose": "trading_inference",
+            "require_labels": False,
+            "label_mode": preprocessing.run_config.get("LABEL_MODE", "absolute"),
+            "horizon": int(args.horizon),
+            "n_samples": int(len(exp_ret)),
+            "n_labeled": int(label_ok.sum()),
+            "n_unlabeled": int((~label_ok).sum()),
+            "first_signal_date": str(np.min(dates))[:10],
+            "last_signal_date": str(np.max(dates))[:10],
+            "label_metrics": "not_computed_in_inference_mode",
+        }
+
     pred11 = np.digitize(exp_ret, bins11).astype(int)  # 0..10
     true11 = np.digitize(true_ret, bins11).astype(int)
     pred13 = np.digitize(exp_ret, bins13).astype(int)  # 0..12
@@ -574,6 +601,10 @@ def parse_args():
     p.add_argument("--device", default=None)
     p.add_argument("--out", default=None)
     p.add_argument("--y_ret_type", default="open_open", choices=["open_open", "open_close"])
+    p.add_argument("--inference_only", action="store_true",
+                   help="交易推理模式：只要求历史窗口（require_labels=False），"
+                        "覆盖到数据末日；不因未来标签缺失丢弃信号。"
+                        "无标签样本的 true_ret 为 NaN，评价侧必须按 label_available 过滤")
     return p.parse_args()
 
 
