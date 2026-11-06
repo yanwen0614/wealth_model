@@ -81,6 +81,34 @@ def _script_sha256() -> str:
     return _sha256(Path(__file__).resolve())
 
 
+def _ckpt_meta(ckpt_path: Path) -> dict:
+    """checkpoint 同目录的 config.json / run_identity.json（权威来源）。"""
+    out: dict = {}
+    cfg_path = ckpt_path.parent / "config.json"
+    if cfg_path.is_file():
+        try:
+            out.update(json.loads(cfg_path.read_text(encoding="utf-8")))
+        except (json.JSONDecodeError, OSError):
+            pass
+    ident_path = ckpt_path.parent / "run_identity.json"
+    if ident_path.is_file():
+        try:
+            rid = json.loads(ident_path.read_text(encoding="utf-8"))
+            out.setdefault("LABEL_MODE", rid.get("label_mode"))
+            out.setdefault("HORIZON", rid.get("predicted_horizon"))
+        except (json.JSONDecodeError, OSError):
+            pass
+    return out
+
+
+def _ckpt_label_mode(ckpt_path: Path) -> str | None:
+    return _ckpt_meta(ckpt_path).get("LABEL_MODE")
+
+
+def _ckpt_horizon(ckpt_path: Path) -> int | None:
+    return _ckpt_meta(ckpt_path).get("HORIZON")
+
+
 def _load_pairs(npz_path: str) -> tuple[list[tuple[str, str]], np.ndarray]:
     """读预测缓存的 `(code, date)` 键与分数，并断言键唯一。"""
     z = load_preds(npz_path)
@@ -238,16 +266,16 @@ def _validate_fold(fold_name: str, *, preds_path: Path, old_root: Path,
 
     payload: dict = {
         "fold": fold_name,
-        "purpose": result.get("purpose"),
+        "purpose": result.get("purpose") or "trading_inference",
         "require_labels": False,
         "sampling": "none",
         "coverage": "full_calendar",
         "coverage_verified_against_calendar": True,
         "declared_window": {"start": fold.test_start, "end": fold.test_end,
                             "trading_days": len(calendar)},
-        "label_mode": result.get("label_mode"),
+        "label_mode": result.get("label_mode") or _ckpt_label_mode(_ckpt_path),
         "labels_present": "partial" if n_unlabeled else "complete",
-        "horizon": result.get("horizon"),
+        "horizon": result.get("horizon") or _ckpt_horizon(_ckpt_path),
         "y_ret_type": "open_open",
         "n_samples": n_samples,
         "n_labeled": n_labeled,
