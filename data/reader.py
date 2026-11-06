@@ -565,26 +565,32 @@ def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[st
         # 用 is_context 保证标签日恒为非 context 的真实交易日。
         is_context = group["_transform_context"].to_numpy()
         n = len(group)
-        if n < cfg.seq_len + cfg.horizon + 1:
+        require_labels = getattr(cfg, "require_labels", True)
+        # 推理模式只需完整历史窗口；带标签模式还需 horizon 的未来行算标签。
+        min_rows = cfg.seq_len + (cfg.horizon + 1 if require_labels else 0)
+        if n < min_rows:
             skipped_codes += 1
             continue
 
         future_ret = _future_ret_open_open(open_arr, cfg.horizon)
 
-        max_s = n - cfg.seq_len - cfg.horizon
+        # 带标签：max_s = n - seq_len - horizon（窗口末行 + horizon 必须存在）
+        # 推理：  max_s = n - seq_len + 1     （只要窗口末行存在即可出信号）
+        max_s = (n - cfg.seq_len - cfg.horizon) if require_labels else (n - cfg.seq_len + 1)
         if max_s <= 0:
             skipped_codes += 1
             continue
 
-        # 预先过滤 context 标签日与标签 NaN 的窗口
+        # 预先过滤 context 标签日；带标签模式额外要求标签非 NaN。
+        # 推理模式不因未来标签缺失丢弃样本（标签只用于事后评价）。
         valid_starts = []
         for s in range(max_s):
             label_pos = s + cfg.seq_len - 1
             if is_context[label_pos]:
                 continue
-            if not np.isnan(future_ret[label_pos]):
-                # 可选：过滤特征窗口内全 NaN 过多的样本（已填充，此处可跳过）
-                valid_starts.append(s)
+            if require_labels and np.isnan(future_ret[label_pos]):
+                continue
+            valid_starts.append(s)
 
         # 限制每股最大窗口数（随机采样或截断）
         if cfg.max_windows_per_code is not None and len(valid_starts) > cfg.max_windows_per_code:

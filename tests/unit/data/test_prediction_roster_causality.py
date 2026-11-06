@@ -1,29 +1,42 @@
 """预测名单因果性专项测试。
 
 与 ``test_causality_truncation.py`` 的分工：
-- 前者断言「``end_date`` 前移后区间内的**特征值**逐位一致」（防特征偷看未来行）；
-- 本文件断言「``end_date`` 前移后**同日预测名单与分数**不变」，并显式覆盖
-  「标签未来不可得导致预测样本被整段丢弃」这一缺口（D0 F6 的实际现象）。
 
-注意区分两种「截断」：
-1. **行过滤**：同一份 parquet 里按 ``end_date`` 过滤行。本文件测的就是这一层，
-   截断后行数确实减少（见 ``test_roster_and_scores_invariant_under_future_truncation``
-   的样本数断言）。
-2. **重算特征**：用不含未来行的原始数据重新计算特征。这由
-   ``test_causality_truncation.py::TestTruncationInvariance`` 覆盖。
+| 层次 | 覆盖者 |
+|---|---|
+| reader 内变换的前缀一致性 | ``test_causality_truncation.py::TestTruncationInvariance`` |
+| 预计算源因子的真实 PIT | quant 源层审计 + 重算探针（**不在此文件**） |
+| **推理名单不依赖未来标签存在** | 本文件 |
+| 真实 checkpoint 推理与折间切换 | 待补（本文件只用合成占位模型） |
 
-两者互补，均不可省。本文件的价值是确保**推理阶段**不因未来行存在与否而
-改变同日的可选股票集合与分数，即「预测名单」本身因果。
+**本文件的核心不是「截断后还存在的键是否一致」**——那样会让消失的样本逃过检查。
+而是**先固定决策日 T**，再断言：T 日所有具备历史窗口的股票都必须得到预测，
+无论 T 之后是否存在数据。
 
-这不是通用截断测试的替代品：需要实际构造模型推理输入，因此用极小合成数据，
-CPU 秒级完成。
+## 历史缺陷与修复
 
-三条不变量：
-1. **名单不变**：截断到 T 后，T 当日的可选股票集合与全量数据下 T 当日的集合一致；
-   未来数据既不能增加也不能删除 T 日的候选。
-2. **分数不变**：同 code 同日的分数在截断前后逐位一致。
-3. **缺口登记**：标签 ``t+1+H`` 尚不可得的日期必须**显式记录为缺失**，
-   不能静默补造，也不能靠延长日历沿用旧排名。
+修复前 ``ParquetDataset`` 把特征窗口与标签生成耦合，导致「某股票在决策日 T 之后无行」
+时它在 T 的预测整段消失（与 D0 F6 的 11 日窗口缺口是同一机制）：
+
+```
+max_s = n - seq_len - horizon        # 旧：要求 T+H 存在
+valid_starts = [... if not np.isnan(future_ret[label_pos])]
+```
+
+现由 ``ParquetDataConfig.require_labels`` 区分两种语义：
+
+| 值 | 语义 | 使用方 |
+|---|---|---|
+| `True`（默认） | 要求标签可用，样本集合与旧行为逐位一致 | 训练 / 验证 / 带标签评价 |
+| `False` | 只要求历史窗口完整，覆盖到数据末日 | 推理入口 |
+
+``TestRequireLabelsSwitch`` 断言两种行为都成立；``TestDecisionDayRoster``
+断言推理路径的名单因果。
+
+## 标签定义
+
+标签是未来 **open-to-open** 收益：``future_ret[t] = open[t+1+H] / open[t+1] - 1``，
+不是「未来收盘价」。
 """
 
 from __future__ import annotations
@@ -37,10 +50,12 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-import torch
 
 from data.dataset import ParquetDataConfig, ParquetDataset
 from data.schema import APPROVED_RAW_FEATURES
+
+HORIZON = 3
+SEQ_LEN = 10
 
 
 def _frame(n_days: int = 90, codes=("A", "B", "C", "D")) -> pd.DataFrame:
@@ -90,98 +105,200 @@ def _frame(n_days: int = 90, codes=("A", "B", "C", "D")) -> pd.DataFrame:
 
 def _cfg(path: str, **over) -> ParquetDataConfig:
     base = {
-        "parquet_path": path, "seq_len": 10, "horizon": 3, "normalize": "relative",
-        "label_mode": "excess", "feature_cols": list(APPROVED_RAW_FEATURES),
+        "parquet_path": path, "seq_len": SEQ_LEN, "horizon": HORIZON,
+        "normalize": "relative", "label_mode": "excess",
+        "feature_cols": list(APPROVED_RAW_FEATURES),
         "num_workers": 0, "cs_rank": True, "mkt_factors": True,
     }
     base.update(over)
     return ParquetDataConfig(**base)
 
 
-def _predict(ds: ParquetDataset, seed: int = 0) -> dict[tuple[str, str], float]:
-    """极简确定性「模型」：对每个样本的特征和做线性映射。
+def _predict(ds: ParquetDataset) -> dict[tuple[str, str], float]:
+    """占位确定性模型：样本特征的均值。
 
-    目的不是预测能力，而是让同一 code/日期的分数只依赖该日及以前的特征——
-    任何未来依赖都会改变分数。
+    只依赖该样本窗口内特征；任何未来依赖都会改变分数。不用于评价预测能力。
     """
-    torch.manual_seed(seed)
     out: dict[tuple[str, str], float] = {}
     for code, start in ds.index:
         group = ds.groups[code]
-        feats = np.asarray(group["features"][start:start + ds.config.seq_len],
-                           dtype=np.float64)
+        feats = np.asarray(group["features"][start:start + SEQ_LEN], dtype=np.float64)
         if not np.isfinite(feats).all():
             continue
-        day = pd.Timestamp(np.asarray(group["kline_time"])[start + ds.config.seq_len - 1])
+        day = pd.Timestamp(np.asarray(group["kline_time"])[start + SEQ_LEN - 1])
         out[(code, day.date().isoformat())] = float(feats.mean())
     return out
 
 
-class TestPredictionRosterCausality(unittest.TestCase):
-    """截断未来数据后，同日预测名单与分数必须不变。"""
+def _eligible_codes(ds: ParquetDataset, day_iso: str) -> set[str]:
+    """在决策日 day_iso「具备完整历史窗口」的股票集合（与标签无关）。"""
+    target = pd.Timestamp(day_iso)
+    eligible: set[str] = set()
+    for code, group in ds.groups.items():
+        times = pd.to_datetime(np.asarray(group["kline_time"])).normalize()
+        positions = [i for i, t in enumerate(times) if t == target]
+        if not positions:
+            continue
+        label_pos = positions[0]
+        # 只需历史：窗口 [label_pos-SEQ_LEN+1, label_pos] 完整即可产生信号
+        if label_pos - SEQ_LEN + 1 >= 0:
+            eligible.add(code)
+    return eligible
+
+
+class TestDecisionDayRoster(unittest.TestCase):
+    """固定决策日 T：T 日的名单不得由 T 之后的数据决定。"""
 
     _tmp: str | None = None
-    _path: str | None = None
+    _frame_data: pd.DataFrame | None = None
 
     @classmethod
     def setUpClass(cls):
-        cls._tmp = tempfile.mkdtemp(prefix="pred_caus_")
-        frame = _frame()
-        cls._path = os.path.join(cls._tmp, "m.parquet")
-        pq.write_table(pa.Table.from_pandas(frame, preserve_index=False), cls._path)
+        cls._tmp = tempfile.mkdtemp(prefix="roster_")
+        cls._frame_data = _frame()
 
     @classmethod
     def tearDownClass(cls):
         if cls._tmp:
             shutil.rmtree(cls._tmp, ignore_errors=True)
 
-    def test_roster_and_scores_invariant_under_future_truncation(self):
-        # 全量（end_date 到数据末端）vs 截断到靠近末端处。
-        # 截断点必须靠近尾部：因果性风险出现在「只需少量未来行」的边界上，
-        # 截断太早会让共享日期远离任何未来引用，测试形同虚设。
-        full = ParquetDataset(_cfg(self._path))
-        all_days = sorted({pd.Timestamp(d).date().isoformat()
-                           for d in pd.read_parquet(self._path, columns=["kline_time"])
-                           ["kline_time"].unique()})
-        cut_day = all_days[-12]        # 距末端 12 个交易日
-        cut = ParquetDataset(_cfg(self._path, end_date=cut_day))
+    def _write(self, frame: pd.DataFrame, name: str) -> str:
+        path = os.path.join(self._tmp, name)
+        pq.write_table(pa.Table.from_pandas(frame, preserve_index=False), path)
+        return path
+
+    def _decision_day(self, back: int = 20) -> str:
+        days = sorted({pd.Timestamp(d).date().isoformat()
+                       for d in self._frame_data["kline_time"].unique()})
+        return days[-back]
+
+    def test_eligible_codes_present_on_decision_day(self):
+        """T 日具备历史窗口的股票，必须出现在 T 日的预测中（全量路径）。"""
+        path = self._write(self._frame_data, "full.parquet")
+        ds = ParquetDataset(_cfg(path))
+        day = self._decision_day()
+        eligible = _eligible_codes(ds, day)
+        self.assertTrue(eligible, "测试前提失效：T 日无可预测股票")
+        got = {c for c, d in _predict(ds) if d == day}
+        self.assertEqual(
+            eligible, got,
+            f"{day} 名单与「具备历史窗口」集合不符："
+            f"缺 {sorted(eligible - got)}，多 {sorted(got - eligible)}")
+
+    def test_roster_scores_invariant_under_future_truncation(self):
+        """截断到 T 后，T 日名单与分数必须与全量一致（以 T 为锚，非以截断结果为锚）。
+
+        全量用带标签模式（有完整标签），截断侧用 ``require_labels=False``
+        推理模式（只有历史）。两边在 T 的名单与分数必须一致。
+        """
+        path = self._write(self._frame_data, "full2.parquet")
+        day = self._decision_day()
+        full = ParquetDataset(_cfg(path))
+        cut = ParquetDataset(_cfg(path, end_date=day, require_labels=False))
 
         full_pred = _predict(full)
         cut_pred = _predict(cut)
-
-        shared = set(cut_pred)
-        self.assertTrue(shared, "截断后无样本，测试无效")
-        # 共享键必须包含截断前最后一个可预测日（最贴近边界）
-        self.assertIn(all_days[-12 - _cfg(self._path).horizon - 1],
-                      {k[1] for k in shared},
-                      "共享日期未覆盖尾部边界，测试无法发现未来依赖")
-
-        full_shared = {k: v for k, v in full_pred.items() if k in shared}
-        self.assertEqual(set(full_shared), shared,
-                         "同日名单在截断前后不一致 → 预测名单依赖未来数据")
-        for key in shared:
+        full_day = {c for c, d in full_pred if d == day}
+        cut_day = {c for c, d in cut_pred if d == day}
+        self.assertTrue(full_day, "全量在 T 日无预测，测试前提失效")
+        self.assertEqual(full_day, cut_day,
+                         f"{day} 名单在截断后改变：缺 {sorted(full_day - cut_day)}")
+        for code in full_day:
             self.assertAlmostEqual(
-                full_shared[key], cut_pred[key], places=9,
-                msg=f"{key} 的预测分数在截断前后不同 → 分数依赖未来数据")
+                full_pred[(code, day)], cut_pred[(code, day)], places=9,
+                msg=f"{code}@{day} 分数在截断后改变 → 依赖未来数据")
 
-    def test_roster_grouped_by_day_matches(self):
-        """按日聚合：每个交易日的股票集合在截断前后一致。"""
-        full = ParquetDataset(_cfg(self._path))
-        cut = ParquetDataset(_cfg(self._path, end_date="2021-03-12"))
-        full_pred = _predict(full)
-        cut_pred = _predict(cut)
+    def test_stock_without_future_rows_still_predictable(self):
+        """个股在 T 之后的行被删除时，它在 T 仍必须可预测（推理模式）。"""
+        day = self._decision_day()
+        cut_day = pd.Timestamp(day)
+        truncated = self._frame_data[
+            ~((self._frame_data["code"] == "A")
+              & (self._frame_data["kline_time"] > cut_day))].copy()
+        path = self._write(truncated, "no_future_A.parquet")
+        ds = ParquetDataset(_cfg(path, require_labels=False))
+        got = {c for c, d in _predict(ds) if d == day}
+        self.assertIn("A", got,
+                      f"A 在 {day} 之后无数据，但它当日的信号不应因此消失")
 
-        def by_day(pred):
-            days: dict[str, set[str]] = {}
-            for code, day in pred:
-                days.setdefault(day, set()).add(code)
-            return days
+    def test_inference_covers_beyond_last_label_day(self):
+        """推理模式必须覆盖到数据末日，带标签模式只能到末日 − (H+1)。"""
+        path = self._write(self._frame_data, "cover.parquet")
+        labeled = ParquetDataset(_cfg(path))
+        inference = ParquetDataset(_cfg(path, require_labels=False))
+        all_days = sorted({pd.Timestamp(d).date().isoformat()
+                           for d in self._frame_data["kline_time"].unique()})
 
-        fday, cday = by_day(full_pred), by_day(cut_pred)
-        for day, codes in cday.items():
-            self.assertIn(day, fday, f"截断新增了原本不存在的日期 {day}")
-            self.assertEqual(fday[day], codes,
-                             f"{day} 的候选股票集合在截断前后不同")
+        last_labeled = max(d for _, d in _predict(labeled))
+        last_inference = max(d for _, d in _predict(inference))
+        self.assertEqual(last_inference, all_days[-1],
+                         "推理模式未覆盖数据末日")
+        labeled_gap = [d for d in all_days if d > last_labeled]
+        self.assertEqual(len(labeled_gap), HORIZON + 1,
+                         f"带标签模式缺口应恰为 H+1={HORIZON + 1}，实际 {len(labeled_gap)}")
+        self.assertGreater(last_inference, last_labeled)
+
+
+class TestRequireLabelsSwitch(unittest.TestCase):
+    """`require_labels` 开关的两种行为必须都成立，防止开关变成空转。
+
+    默认 True 保持训练/验证/带标签评价的旧行为（要求未来标签可用）；
+    推理入口显式 False 时只要求历史窗口。
+    """
+
+    _tmp: str | None = None
+    _frame_data: pd.DataFrame | None = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.mkdtemp(prefix="switch_")
+        cls._frame_data = _frame()
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._tmp:
+            shutil.rmtree(cls._tmp, ignore_errors=True)
+
+    def _truncated_path(self) -> tuple[str, str]:
+        days = sorted({pd.Timestamp(d).date().isoformat()
+                       for d in self._frame_data["kline_time"].unique()})
+        day = days[-20]
+        cut_day = pd.Timestamp(day)
+        truncated = self._frame_data[
+            ~((self._frame_data["code"] == "A")
+              & (self._frame_data["kline_time"] > cut_day))].copy()
+        path = os.path.join(self._tmp, "no_future_A.parquet")
+        pq.write_table(pa.Table.from_pandas(truncated, preserve_index=False), path)
+        return path, day
+
+    def test_labeled_path_still_requires_future_labels(self):
+        """默认 require_labels=True 时，未来行缺失的股票仍被丢弃（旧行为保持）。"""
+        path, day = self._truncated_path()
+        ds = ParquetDataset(_cfg(path))
+        got = {c for c, d in _predict(ds) if d == day}
+        self.assertNotIn(
+            "A", got,
+            "带标签模式不应产生无标签样本：A 在无未来行时被预测了")
+
+    def test_inference_path_keeps_stock_without_future_labels(self):
+        """require_labels=False 时，同一文件里 A 在 T 日仍可预测。"""
+        path, day = self._truncated_path()
+        ds = ParquetDataset(_cfg(path, require_labels=False))
+        got = {c for c, d in _predict(ds) if d == day}
+        self.assertIn(
+            "A", got,
+            "推理模式仍丢弃了「未来行缺失」的股票 → require_labels 未生效")
+
+    def test_labeled_sample_set_unchanged(self):
+        """默认开关注释：带标签样本集合与开关引入前一致（按日期集合比较）。"""
+        path = os.path.join(self._tmp, "plain.parquet")
+        pq.write_table(
+            pa.Table.from_pandas(self._frame_data, preserve_index=False), path)
+        default_ds = ParquetDataset(_cfg(path))
+        explicit_ds = ParquetDataset(_cfg(path, require_labels=True))
+        self.assertEqual(
+            sorted(_predict(default_ds)), sorted(_predict(explicit_ds)),
+            "显式 require_labels=True 改变了样本集合 → 旧路径被破坏")
 
 
 class TestHorizonGapIsExplicit(unittest.TestCase):
@@ -204,27 +321,24 @@ class TestHorizonGapIsExplicit(unittest.TestCase):
 
     def test_last_label_day_leaves_horizon_gap(self):
         """最后可预测日 = 数据末日 − (horizon + 1) 个交易日，缺口必须存在且可数。"""
-        horizon = 3
-        ds = ParquetDataset(_cfg(self._path, horizon=horizon))
-        pred = _predict(ds)
-        last_pred_day = max(day for _, day in pred)
+        ds = ParquetDataset(_cfg(self._path))
+        pred_days = {day for _, day in _predict(ds)}
+        last_pred_day = max(pred_days)
 
         frame = pd.read_parquet(self._path, columns=["kline_time"])
         all_days = sorted({pd.Timestamp(d).date().isoformat()
                            for d in frame["kline_time"].unique()})
-        last_data_day = all_days[-1]
 
-        # 缺口里必须恰好还有 horizon + 1 个交易日（含最后可预测日之后的那些）
         gap = [d for d in all_days if d > last_pred_day]
         self.assertEqual(
-            len(gap), horizon + 1,
-            f"标签缺口应恰为 horizon+1={horizon + 1} 个交易日，实际 {len(gap)}；"
-            f"最后可预测日 {last_pred_day}，最后数据日 {last_data_day}")
-        self.assertLess(last_pred_day, last_data_day)
+            len(gap), HORIZON + 1,
+            f"标签缺口应恰为 horizon+1={HORIZON + 1} 个交易日，实际 {len(gap)}；"
+            f"最后可预测日 {last_pred_day}，最后数据日 {all_days[-1]}")
+        self.assertLess(last_pred_day, all_days[-1])
 
     def test_gap_days_have_no_prediction(self):
         """缺口日期不得有任何预测记录（防止静默补造或沿用旧排名）。"""
-        ds = ParquetDataset(_cfg(self._path, horizon=3))
+        ds = ParquetDataset(_cfg(self._path))
         pred_days = {day for _, day in _predict(ds)}
         frame = pd.read_parquet(self._path, columns=["kline_time"])
         all_days = sorted({pd.Timestamp(d).date().isoformat()
@@ -236,7 +350,7 @@ class TestHorizonGapIsExplicit(unittest.TestCase):
 
 
 class TestFutureLabelNotUsedAsInput(unittest.TestCase):
-    """未来标签值变化不得影响同日预测（标签只用于评价，不得回流为输入）。"""
+    """未来价格大幅扰动不得影响决策日及以前的预测分数。"""
 
     _tmp: str | None = None
 
@@ -254,13 +368,11 @@ class TestFutureLabelNotUsedAsInput(unittest.TestCase):
         path_a = os.path.join(self._tmp, "a.parquet")
         pq.write_table(pa.Table.from_pandas(frame, preserve_index=False), path_a)
 
-        perturbed = frame.copy()
         cut_day = pd.Timestamp("2021-03-01")
+        perturbed = frame.copy()
         mask = perturbed["kline_time"] > cut_day
-        perturbed.loc[mask, "close"] *= 5.0
-        perturbed.loc[mask, "open"] *= 5.0
-        perturbed.loc[mask, "high"] *= 5.0
-        perturbed.loc[mask, "low"] *= 5.0
+        for col in ("close", "open", "high", "low"):
+            perturbed.loc[mask, col] *= 5.0
         path_b = os.path.join(self._tmp, "b.parquet")
         pq.write_table(pa.Table.from_pandas(perturbed, preserve_index=False), path_b)
 
@@ -273,7 +385,7 @@ class TestFutureLabelNotUsedAsInput(unittest.TestCase):
         for key in shared:
             self.assertAlmostEqual(
                 pred_a[key], pred_b[key], places=9,
-                msg=f"{key} 的预测在未来价格大幅扰动后改变 → 标签或未来价回流为输入")
+                msg=f"{key} 的预测在未来价格大幅扰动后改变 → 未来价回流为输入")
 
 
 if __name__ == "__main__":

@@ -142,6 +142,11 @@ class ParquetDataConfig:
     max_codes: int | None = None
     # 采样：每股最大窗口数（用于快速验证）
     max_windows_per_code: int | None = None
+    # 推理模式：False 时只要求历史窗口完整（seq_len），不要求未来标签可用。
+    # 训练/验证/带标签评价必须保持 True（默认），否则样本集合会变。
+    # 关闭时 valid_starts 用 `n - seq_len + 1`，标签位置为 NaN 的样本仍可产生预测；
+    # 下游评价需自行把缺失标签当缺失处理，不得当 0。
+    require_labels: bool = True
     # per_code 专用：是否添加 G9 mask
     per_code_add_mask: bool = True
     # feature memmap 磁盘缓存（默认关，train.py 默认开；见 data/feature_cache.py）

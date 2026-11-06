@@ -554,8 +554,9 @@ def _isolated_conflict_exposure(context: Any, snapshots: Mapping[str, Any]) -> d
 def attribute_fold(*, parquet: str, preds_path: str, out: str,
                    index_dir: str | None = None,
                    raw_market_dir: str = DEFAULT_RAW_MARKET_DIR,
-                   status_db: str = DEFAULT_STATUS_DB) -> dict[str, Any]:
-    fold = get_fold(FOLD)
+                   status_db: str = DEFAULT_STATUS_DB,
+                   fold_name: str = FOLD) -> dict[str, Any]:
+    fold = get_fold(fold_name)
     preds = load_preds(preds_path)
     cache, days = slice_window(preds, fold.test_start, fold.test_end)
     resolved_index_dir = index_dir or (
@@ -774,10 +775,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--index-dir", default=None)
     parser.add_argument("--raw-market-dir", default=DEFAULT_RAW_MARKET_DIR)
     parser.add_argument("--status-db", default=DEFAULT_STATUS_DB)
+    parser.add_argument("--fold", default=FOLD,
+                        help="折名（默认 F1）；F6 等单折归因复用同一脚本")
     args = parser.parse_args(argv)
     attribute_fold(parquet=args.parquet, preds_path=args.preds, out=args.out,
                    index_dir=args.index_dir, raw_market_dir=args.raw_market_dir,
-                   status_db=args.status_db)
+                   status_db=args.status_db, fold_name=args.fold)
     return 0
 
 
