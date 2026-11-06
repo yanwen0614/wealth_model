@@ -25,7 +25,7 @@ profit = nav_end − 1,000,000
 | `unrealized` | `end_state.position_market_value − Σ(shares × cost)`；`cost` 为引擎维护的每股均价，**不含买入费用** |
 | `dividends` | `account_semantics.gross_cash_dividends_paid`（税前） |
 | `unlisted` | `end_state.unlisted_value`（八折均为 0） |
-| `resid_A` | 残差，口径 A |
+| `resid_A` | 残差，口径 A（已实现取卖出日前一快照成本） |
 
 残差的两类成因：
 
@@ -40,7 +40,14 @@ cost_timing = cost_prior × (sell_shares + remaining_shares/(1+ratio) − prev_s
 （`cost_prior` 为除权前每股成本，`ratio` 为送转比例。）
 
 由此得到恒等式：`resid_A = cost_timing − buy_fees`，等价写法 `resid_B + buy_fees = 0`
-（`resid_B` 为口径 B：改用除权前成本计算已实现损益后的残差）。
+（`resid_B` 为口径 B：改用**公司行动处理后、该笔成交发生前**的成本计算已实现损益后的残差）。
+
+**方向说明**：原方法误用的是**除权前**的前一日成本；正确方法应使用
+**公司行动处理后、该笔成交发生前**的成本。
+
+**表中闭合项是 `resid_A + 买入费用 − cost_timing`，不是 `resid_A + 买入费用`。**
+F8 的 `resid_A + 买入费用` = 24,154.29（即 `cost_timing`），其余七折该列才为 0。
+`−12,903.64` 是**八折**买入费用合计，不是前七折。
 
 ## 2. 八折总表
 
@@ -107,7 +114,7 @@ cost_timing = cost_prior × (sell_shares + remaining_shares/(1+ratio) − prev_s
 | 2025-06-18 | 301255.SZ | 2,000 | 2,000 | 800 | 0.4 | F8 | **是** |
 
 F4 的四次送转与 F8 的 301117.SZ 均无当日卖出，因此不产生 `cost_timing`，
-只影响之后卖出的每股成本（快照法取到的已是除权后成本，与引擎一致）。
+只影响之后卖出的每股成本（后续交易日的快照取到的已是除权后成本，与引擎一致）。
 301255.SZ 因除权日同时卖出而命中 `cost_timing`，比例需按
 `(剩余 800 + 当日卖出 2,000) / 前股数 2,000 − 1 = 0.4` 反解。
 
@@ -182,7 +189,7 @@ F6 与其他折同类，**不构成独立缺陷**。
 
 | 校验 | 结果 |
 |---|---|
-| `resid_A = cost_timing − buy_fees`（八折） | 全部成立，残差 ≤ 1e-10 |
+| `resid_A + buy_fees − cost_timing = 0`（八折） | 全部成立，残差 ≤ 1e-10 |
 | 逐日累积 = 总表 `resid_A` | 全部成立（含首日费用显式计入） |
 | 未解释 `unclassified` | 八折均 **0.00** |
 
