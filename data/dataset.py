@@ -176,6 +176,17 @@ class ParquetDataset(Dataset):
             raise ValueError(f"未知 dataset role: {config.role}")
         if config.label_mode not in {"absolute", "excess", "crash_conditioned"}:
             raise ValueError(f"未知 label_mode: {config.label_mode}, 可选 absolute/excess/crash_conditioned")
+        if not getattr(config, "require_labels", True):
+            # 推理模式要覆盖完整日历；沿用训练采样上限会让某些交易日整日无信号。
+            if config.max_windows_per_code is not None:
+                raise ValueError(
+                    "require_labels=False 时禁止设置 max_windows_per_code"
+                    f"（当前 {config.max_windows_per_code}）：完整日历推理不能按股采样，"
+                    "请删除训练侧的采样配置；小样本调试请另行显式标记为 sampled")
+            if config.role == "training":
+                raise ValueError(
+                    "require_labels=False 只用于推理，不能用于 training role："
+                    "训练入口必须要求标签可用")
         self.config = config
         self.bins = np.array(config.bins, dtype=np.float64)
 
@@ -357,6 +368,25 @@ class ParquetDataset(Dataset):
 
     def __len__(self):
         return len(self.index)
+
+    def label_available(self, idx: int) -> bool:
+        """该样本是否有可用的评价标签（而非 F80 输入特征）。
+
+        ``require_labels=False`` 的推理样本可能覆盖到数据末日，此时
+        ``future_ret`` 为 NaN。下游 IC/准确率必须按本方法过滤，
+        不能用 ``np.digitize`` 得到的离散值（NaN 会落成看似合法的类别）。
+        """
+        code, s = self.index[idx]
+        label_pos = s + self.config.seq_len - 1
+        return bool(np.isfinite(self.groups[code]["future_ret"][label_pos]))
+
+    def label_availability(self) -> np.ndarray:
+        """逐样本的标签可用性布尔数组（长度 = ``len(self)``）。"""
+        out = np.zeros(len(self.index), dtype=bool)
+        for i, (code, s) in enumerate(self.index):
+            label_pos = s + self.config.seq_len - 1
+            out[i] = np.isfinite(self.groups[code]["future_ret"][label_pos])
+        return out
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         code, s = self.index[idx]

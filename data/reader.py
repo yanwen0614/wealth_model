@@ -592,8 +592,11 @@ def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[st
                 continue
             valid_starts.append(s)
 
-        # 限制每股最大窗口数（随机采样或截断）
-        if cfg.max_windows_per_code is not None and len(valid_starts) > cfg.max_windows_per_code:
+        # 限制每股最大窗口数（随机采样或截断）。
+        # 推理模式（require_labels=False）由 ParquetDataset 保证传入上限为 None，
+        # 此处不再静默覆盖调用方值。
+        if (cfg.max_windows_per_code is not None
+                and len(valid_starts) > cfg.max_windows_per_code):
             # 均匀采样以保留时序覆盖
             idx = np.linspace(0, len(valid_starts) - 1, cfg.max_windows_per_code, dtype=int)
             valid_starts = [valid_starts[i] for i in idx]

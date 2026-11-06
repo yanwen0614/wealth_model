@@ -114,6 +114,13 @@ def _cfg(path: str, **over) -> ParquetDataConfig:
     return ParquetDataConfig(**base)
 
 
+def _inference_cfg(path: str, **over) -> ParquetDataConfig:
+    """推理配置：evaluation role + require_labels=False（不能用 training role）。"""
+    base = {"role": "evaluation", "require_labels": False}
+    base.update(over)
+    return _cfg(path, **base)
+
+
 def _predict(ds: ParquetDataset) -> dict[tuple[str, str], float]:
     """占位确定性模型：样本特征的均值。
 
@@ -194,7 +201,7 @@ class TestDecisionDayRoster(unittest.TestCase):
         path = self._write(self._frame_data, "full2.parquet")
         day = self._decision_day()
         full = ParquetDataset(_cfg(path))
-        cut = ParquetDataset(_cfg(path, end_date=day, require_labels=False))
+        cut = ParquetDataset(_inference_cfg(path, end_date=day))
 
         full_pred = _predict(full)
         cut_pred = _predict(cut)
@@ -216,7 +223,7 @@ class TestDecisionDayRoster(unittest.TestCase):
             ~((self._frame_data["code"] == "A")
               & (self._frame_data["kline_time"] > cut_day))].copy()
         path = self._write(truncated, "no_future_A.parquet")
-        ds = ParquetDataset(_cfg(path, require_labels=False))
+        ds = ParquetDataset(_inference_cfg(path))
         got = {c for c, d in _predict(ds) if d == day}
         self.assertIn("A", got,
                       f"A 在 {day} 之后无数据，但它当日的信号不应因此消失")
@@ -225,7 +232,7 @@ class TestDecisionDayRoster(unittest.TestCase):
         """推理模式必须覆盖到数据末日，带标签模式只能到末日 − (H+1)。"""
         path = self._write(self._frame_data, "cover.parquet")
         labeled = ParquetDataset(_cfg(path))
-        inference = ParquetDataset(_cfg(path, require_labels=False))
+        inference = ParquetDataset(_inference_cfg(path))
         all_days = sorted({pd.Timestamp(d).date().isoformat()
                            for d in self._frame_data["kline_time"].unique()})
 
@@ -283,7 +290,7 @@ class TestRequireLabelsSwitch(unittest.TestCase):
     def test_inference_path_keeps_stock_without_future_labels(self):
         """require_labels=False 时，同一文件里 A 在 T 日仍可预测。"""
         path, day = self._truncated_path()
-        ds = ParquetDataset(_cfg(path, require_labels=False))
+        ds = ParquetDataset(_inference_cfg(path))
         got = {c for c, d in _predict(ds) if d == day}
         self.assertIn(
             "A", got,
@@ -299,6 +306,51 @@ class TestRequireLabelsSwitch(unittest.TestCase):
         self.assertEqual(
             sorted(_predict(default_ds)), sorted(_predict(explicit_ds)),
             "显式 require_labels=True 改变了样本集合 → 旧路径被破坏")
+
+    def test_inference_rejects_sampling_limit(self):
+        """完整日历推理拒绝训练采样上限（不能让某些交易日整日缺信号）。"""
+        path = os.path.join(self._tmp, "sampling.parquet")
+        pq.write_table(
+            pa.Table.from_pandas(self._frame_data, preserve_index=False), path)
+        with self.assertRaises(ValueError) as ctx:
+            ParquetDataset(_inference_cfg(path, max_windows_per_code=5))
+        self.assertIn("max_windows_per_code", str(ctx.exception))
+
+    def test_inference_rejects_training_role(self):
+        """推理模式不得挂在 training role 上，避免训练入口误消费无标签样本。"""
+        path = os.path.join(self._tmp, "training_role.parquet")
+        pq.write_table(
+            pa.Table.from_pandas(self._frame_data, preserve_index=False), path)
+        with self.assertRaises(ValueError) as ctx:
+            ParquetDataset(_cfg(path, require_labels=False, role="training"))
+        self.assertIn("training", str(ctx.exception))
+
+    def test_label_availability_marks_tail_samples(self):
+        """推理模式的尾部样本必须被标记为无标签，评价侧不得计入 IC。"""
+        path = os.path.join(self._tmp, "availability.parquet")
+        pq.write_table(
+            pa.Table.from_pandas(self._frame_data, preserve_index=False), path)
+        inference = ParquetDataset(_inference_cfg(path))
+        labeled = ParquetDataset(_cfg(path))
+
+        inf_avail = inference.label_availability()
+        self.assertEqual(len(inf_avail), len(inference))
+        self.assertTrue(inf_avail.any(), "推理样本全部无标签，测试前提可疑")
+        self.assertFalse(inf_avail.all(),
+                         "推理覆盖到数据末日，尾部样本必然无标签")
+        # 带标签路径：每个样本都必须有标签（否则入选条件被破坏）
+        self.assertTrue(labeled.label_availability().all())
+
+    def test_label_available_matches_finite_future_ret(self):
+        """label_available 必须与 future_ret 有限性逐位一致。"""
+        path = os.path.join(self._tmp, "consistency.parquet")
+        pq.write_table(
+            pa.Table.from_pandas(self._frame_data, preserve_index=False), path)
+        ds = ParquetDataset(_inference_cfg(path))
+        for i, (code, s) in enumerate(ds.index):
+            label_pos = s + ds.config.seq_len - 1
+            finite = bool(np.isfinite(ds.groups[code]["future_ret"][label_pos]))
+            self.assertEqual(ds.label_available(i), finite, f"idx={i} 不一致")
 
 
 class TestHorizonGapIsExplicit(unittest.TestCase):

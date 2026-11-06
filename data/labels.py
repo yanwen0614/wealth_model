@@ -59,9 +59,17 @@ def quantile_labels(scores: np.ndarray, n_bins: int = 5) -> np.ndarray:
 
 
 def rank_ic(scores: np.ndarray, future_ret: np.ndarray) -> float:
-    """无 scipy 依赖的 Spearman（rank 后 Pearson）；输入须无 NaN（调用方先过滤）."""
+    """无 scipy 依赖的 Spearman（rank 后 Pearson）。
+
+    输入不得含 NaN 或非有限值：``np.argsort`` 会把 NaN 排到末尾并给出看似正常的
+    数值，导致静默错误。调用方必须先按标签可用性过滤；此处显式拒绝而不是静默返回。
+    """
     x = np.asarray(scores, dtype=np.float64)
     y = np.asarray(future_ret, dtype=np.float64)
+    if not np.isfinite(x).all() or not np.isfinite(y).all():
+        raise ValueError(
+            "rank_ic 输入含 NaN/Inf：请先按标签可用性过滤样本，"
+            "不得把缺失标签当作有效值参与 rank")
     xr = np.argsort(np.argsort(x)).astype(np.float64)
     yr = np.argsort(np.argsort(y)).astype(np.float64)
     xr -= xr.mean()
