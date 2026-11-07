@@ -48,6 +48,7 @@
 | `d0_pnl_bridge_20261106.md` | 八折利润桥接统一闭合：`resid_A + buy_fees − cost_timing = 0`，未解释 0.00 |
 | `d0_targetsize_verify_20261106.md` | `target_size` 实测：规则层买入输出与 `target_size` 恒等，网格差异全部来自退出阈值 |
 | `d0_permutation_pilot_20261107.md` | 固定全局置换试运行（F1/F7 × 3 种子）：F1 真实低于全部置换、F7 高于全部；跨折方向不一致 |
+| `d0_permutation_formal_20261107.md` | **正式置换批次（F1–F8 × 种子 1001–1010 = 80 条）**：八折等权真实 +6.27% vs 置换 +2.44%，真实−组均值全为正（+0.41~+8.53pp）；含跨 backtest-core 0.1.1/0.1.2 版本溯源与不能证明的范围 |
 
 ### 历史对照（已作废，不得作验收依据）
 
