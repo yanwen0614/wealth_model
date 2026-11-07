@@ -120,6 +120,19 @@ def _resolver_identity(resolver: Callable[[date, str], CostConfig] | None) -> st
     return f"{module}.{qualname}"
 
 
+def _lookup_identity(lookup: object) -> str:
+    """当日股票池的可哈希身份：Mapping 取内容指纹，callable 取 ``module.qualname``。"""
+    if isinstance(lookup, Mapping):
+        digest = hashlib.sha1(
+            json.dumps([[str(k), sorted(map(str, v))] for k, v in sorted(
+                lookup.items(), key=lambda kv: str(kv[0]))],
+                ensure_ascii=False).encode("utf-8")).hexdigest()
+        return f"mapping:{digest}"
+    module = getattr(lookup, "__module__", None) or type(lookup).__module__
+    qualname = getattr(lookup, "__qualname__", None) or type(lookup).__qualname__
+    return f"{module}.{qualname}"
+
+
 def _snapshot_state(snapshot) -> dict[str, Any]:
     """期末账户状态（跨折携带口径）：余仓按代码保留，绝不折算成现金。"""
     positions: dict[str, dict[str, Any]] = {}
@@ -181,6 +194,9 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                       min_edge_tail_ratio: float = 0.3,
                       stop_half: float | None = None,
                       stop_full: float | None = None,
+                      rank_universe_lookup: Mapping[date, frozenset[str]] | Callable[[date], frozenset[str]] | None = None,
+                      buy_eligible_lookup: Mapping[date, frozenset[str]] | Callable[[date], frozenset[str]] | None = None,
+                      buy_budget_denominator: str = "actual",
                        ic_gate_window: int | None = None,
                        ic_gate_min_ic: float | None = None,
                         cost_config_resolver: Callable[[date, str], CostConfig] | None = None,
@@ -318,7 +334,10 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                                           min_edge_tail_ratio=min_edge_tail_ratio,
                                           stop_half=stop_half,
                                           stop_full=stop_full,
-                                          occupancy=occupancy)
+                                          occupancy=occupancy,
+                                          rank_universe_lookup=rank_universe_lookup,
+                                          buy_eligible_lookup=buy_eligible_lookup,
+                                          buy_budget_denominator=buy_budget_denominator)
         portfolio_top_n = target_size
     else:
         ic_gate = None
@@ -440,6 +459,13 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     # 默认无 resolver 时不新增键：旧对照的 config_hash 逐位不变（可复现）。
     if cost_config_resolver is not None:
         cost_payload["cost_config_resolver"] = _resolver_identity(cost_config_resolver)
+    # 股票池参数同理：仅在实际启用时进 config_hash，默认 None/'actual' 保持旧哈希。
+    if rank_universe_lookup is not None:
+        cost_payload["rank_universe_lookup"] = _lookup_identity(rank_universe_lookup)
+    if buy_eligible_lookup is not None:
+        cost_payload["buy_eligible_lookup"] = _lookup_identity(buy_eligible_lookup)
+    if buy_budget_denominator != "actual":
+        cost_payload["buy_budget_denominator"] = buy_budget_denominator
     config_hash = _config_hash({"top_n": top_n, "horizon": PREDICTED_HORIZON,
                                 "initial_capital": float(initial_capital), "model_name": model_name,
                                 "checkpoint": checkpoint, "epoch": epoch, "bins_version": bins_version,
