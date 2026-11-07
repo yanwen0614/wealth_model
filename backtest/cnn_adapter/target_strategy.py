@@ -432,9 +432,9 @@ class CnnTargetOrderStrategy:
           的候选家数」，被股票池排除的槽位其份额留作现金（计划 §6.2）。
         """
         candidates: list[str] = []
+        pre_filter_candidates: list[str] = []
         skipped_strong_buy = 0
         skipped_min_edge = 0
-        skipped_universe = 0
         tail_size = math.ceil(len(buy_band) * self._min_edge_tail_ratio)
         tail_start = len(buy_band) - tail_size
         # 名额占用集含 AccountView 不可见的部分（除权日未上市送转权益）。
@@ -449,24 +449,27 @@ class CnnTargetOrderStrategy:
                     and exp_map[code] < self._min_edge):
                 skipped_min_edge += 1
                 continue
+            pre_filter_candidates.append(code)
             if buy_eligible is not None and code not in buy_eligible:
-                skipped_universe += 1
                 continue
             candidates.append(code)
+        excluded_by_universe = (len(pre_filter_candidates) - len(candidates)
+                                if buy_eligible is not None else 0)
         # 所有当前占用（含当日可能被拒绝的卖单）先占名额，不能预支卖出成交。
         slots = max(_MAX_HOLDINGS - len(occupied), 0)
+        pre_filter_slots = min(len(pre_filter_candidates), slots)
         candidates = candidates[:slots]
         if not candidates:
-            return [], skipped_strong_buy, skipped_min_edge, skipped_universe
+            return [], skipped_strong_buy, skipped_min_edge, excluded_by_universe
         usable = float(account.available_cash)
         if usable <= 0.0 or not math.isfinite(usable):
-            return [], skipped_strong_buy, skipped_min_edge, skipped_universe
+            return [], skipped_strong_buy, skipped_min_edge, excluded_by_universe
         if self._buy_budget_denominator == "pre_filter" and buy_eligible is not None:
-            # 股票池过滤前、同样受名额与门槛约束的候选家数。
-            denominator = len(candidates) + skipped_universe
+            # 股票池过滤前、同样受名额与门槛约束的槽位数：被排除者的份额留作现金。
+            denominator = pre_filter_slots
         else:
             denominator = len(candidates)
         budget = usable / denominator
         orders = [OrderIntent(instrument_id=code, side=Side.BUY, cash_amount=budget)
                   for code in candidates]
-        return orders, skipped_strong_buy, skipped_min_edge, skipped_universe
+        return orders, skipped_strong_buy, skipped_min_edge, excluded_by_universe
