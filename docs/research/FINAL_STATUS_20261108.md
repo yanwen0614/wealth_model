@@ -89,7 +89,8 @@
 | **E 组四组**（U0/UD × 原分数/残差 SR） | 联合通过 B0 **5/8**、E1 **2/8**、E2 **4/8**、E3 **4/8**；`promoted_group = None` | `e_group_results_20261107.md` |
 | **PV 面值退市过滤**（4 口径） | 联合通过 raw / PV_allow / PV_deny / PV_ownrows_allow **均 5/8**；`promoted = None` | `par_value_filter_20261108.md` |
 | **G 训练对照** | **未启动**：val 前置诊断三项预注册判据全部不成立 → `no_training_contrast_supported`；未做任何训练 | `head_diagnosis_20261108.md` |
-| **W1/W2 仓位设计** | **未启动**：机制诊断定位到建仓预算公式 `available_cash/candidates`（`target_strategy.py:472`，复算 corr 0.8965），但**未模拟 W1/新预算路径，不给收益判定**；W1/W2 均未跑 | `weight_drift_20261108.md` |
+| **建仓预算 fixed_nav** | **未晋级**：`min(nav/10, available_cash/slots)` vs `available_cash/len(candidates)`；八折基线逐位复现冻结 D0（8/8 `frozen_match`）；联合通过 **5/8 = 基线**，收益非负 **6/8→5/8**；F1 +2.98pp/F5 +0.43pp 改善被 F7 −2.99pp 抵消 | `entry_budget_fixed_nav_20261108.md` |
+| **W1/W2 仓位设计** | **未启动**：`fixed_nav`（建仓预算）已测且未晋级，但 W1 是持有期 ±3pp 再平衡、机制不同；**未模拟 W1 路径，不给收益判定** | `weight_drift_20261108.md` |
 | **波动率目标** | 已证伪（历史结论） | `vol_target_20261104.md` |
 
 ### 3.1 E 组连续账户（单账户跨八折，端点 2025-09-30，periods 970）
@@ -266,7 +267,8 @@ periods 均为 970）。
 | **E 组** | `logs/egroup8_actual/` | 四组八折 json / summary / matrix / `continuous_<G>/` |
 | | `logs/egroup8/` | 预算分母 `pre_filter` 敏感性 32 格 |
 | **PV** | `logs/parvalue_v2/` | 四组八折 json / `matrix.csv` / `summary.json` / `continuous_<G>/` |
-| **权重漂移诊断** | `logs/weight_drift/` | 逐日漂移 `weight_drift_per_day.parquet`、集中度、可执行调仓机会、按月表 |
+| **权重漂移诊断** | `logs/weight_drift/` | `diagnosis_d0.json`、`per_day_d0.parquet`、`episodes_d0.parquet`、`static_opportunities_d0.parquet`、`entry_mechanism_d0.json` |
+| **建仓预算实验** | `logs/entry_budget/` | `F1..F8.json`（两组 + 冻结 D0 逐位核对）、`matrix.csv`、`summary.json` |
 | **G 前置诊断** | `logs/head_diagnosis/` | `val_preds/`、`val_group_returns.csv`、`verdict.json`、实际持仓与退出机会 |
 | **信号诊断** | `logs/signal_ic_diagnosis/` | 日度 RankIC、分组收益、标签验证、换手代理 |
 | | `logs/portfolio_bridge/` | 逐折 `trades.parquet` / `daily_positions.parquet` / `realized_sells.parquet` |
@@ -284,6 +286,7 @@ periods 均为 970）。
 | | `docs/research/par_value_filter_20261108.md` | PV 面值退市过滤 |
 | | `docs/research/head_diagnosis_20261108.md` | G 前置诊断（未训练） |
 | | `docs/research/weight_drift_20261108.md` | W1 前置机制诊断（权重漂移/集中度/可执行性） |
+| | `docs/research/entry_budget_fixed_nav_20261108.md` | 建仓预算分母单因素实验（预注册 + 未晋级结果） |
 
 ---
 
@@ -291,5 +294,5 @@ periods 均为 970）。
 
 D0 完整日历基线**未通过正式验收**：收益非负 6/8、超额为正 6/8、**联合通过 5/8**（需 7/8），
 参数稳定性三条判据全部未过；E 组、PV 组各四组均未晋级；G 阶段未做训练；
-权重漂移诊断只量化现状，不构成 W1 收益结论。执行状态门禁、行业 PIT、税务三项仍未解除。
+建仓预算 `fixed_nav` 已测且未晋级（联合 5/8 = 基线）；权重漂移诊断不构成 W1 收益结论。执行状态门禁、行业 PIT、税务三项仍未解除。
 **部分因果审计（`#10`）不等于整个正式门禁通过。** 干净验收需要 2026-10-01 之后的新数据。
