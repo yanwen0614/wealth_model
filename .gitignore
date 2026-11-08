@@ -35,3 +35,4 @@ research/goal_repro/runs/
 tmp/
 .opencode/*
 !.opencode/memory/
+.bluecode/
