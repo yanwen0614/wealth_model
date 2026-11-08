@@ -44,5 +44,32 @@ class LossOnDeviceCliTest(unittest.TestCase):
         self.assertTrue(opts.loss_on_device)
 
 
+class ThroughputCliTest(unittest.TestCase):
+    """吞吐相关 CLI 默认必须保持现状（不改默认值），只允许显式 opt-in。"""
+
+    def test_batch_size_and_workers_defaults_unchanged(self):
+        opts, _rest = _build_parser().parse_known_args(["--fold", "F5"])
+        self.assertEqual(opts.batch_size, 256)
+        self.assertEqual(opts.num_workers, 4)
+
+    def test_batch_size_flag(self):
+        opts, _rest = _build_parser().parse_known_args(["--fold", "F5", "--batch_size", "1024"])
+        self.assertEqual(opts.batch_size, 1024)
+
+    def test_prefetch_factor_default_none_and_flag(self):
+        opts, _rest = _build_parser().parse_known_args(["--fold", "F5"])
+        self.assertIsNone(opts.prefetch_factor)
+        opts, _rest = _build_parser().parse_known_args(
+            ["--fold", "F5", "--prefetch_factor", "1"])
+        self.assertEqual(opts.prefetch_factor, 1)
+
+    def test_cudnn_benchmark_default_off_and_flag(self):
+        opts, _rest = _build_parser().parse_known_args(["--fold", "F5"])
+        self.assertFalse(opts.cudnn_benchmark)
+        opts, _rest = _build_parser().parse_known_args(
+            ["--fold", "F5", "--cudnn_benchmark"])
+        self.assertTrue(opts.cudnn_benchmark)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -60,6 +60,18 @@ def set_all_seeds(seed: int):
     torch.backends.cudnn.benchmark = False
 
 
+def apply_cudnn_settings(benchmark: bool) -> None:
+    """--cudnn_benchmark：输入尺寸固定（seq_len/F/batch 恒定）时自动选最快卷积算法。
+
+    ``set_all_seeds`` 恒置 ``deterministic=True, benchmark=False``（可复现优先）；本开关
+    显式覆盖为 ``deterministic=False, benchmark=True``。两者互斥：benchmark 会选非确定性
+    算法，同种子不再逐位可复现，故默认关且必须显式 opt-in。
+    """
+    if benchmark:
+        torch.backends.cudnn.deterministic = False
+        torch.backends.cudnn.benchmark = True
+
+
 def configure_preprocessing(config: dict, normalize: str, rolling_scope: str = "e5") -> None:
     """Apply the explicit preprocessing choice and isolate its artifacts.
 
@@ -184,6 +196,12 @@ def parse_args(argv: list[str] | None = None, *, retail: bool = False):
                    help="feature memmap 缓存根目录（默认 None：CNN_DATA_CACHE > 平台默认）")
     p.add_argument("--no_cache", action="store_true", help="关闭 feature memmap 缓存，回到原内存路径")
     p.add_argument("--rebuild_cache", action="store_true", help="跳过缓存命中，强制重建并写新 generation")
+    p.add_argument("--prefetch_factor", type=int, default=config["PREFETCH_FACTOR"],
+                   help="DataLoader 每 worker 预取批数（默认 None=PyTorch 的 2）。"
+                        "调低到 1 可省每 worker 1 个 batch 常驻内存；需 --num_workers>0")
+    p.add_argument("--cudnn_benchmark", action="store_true",
+                   help="设 torch.backends.cudnn.benchmark=True（输入尺寸固定时自动选最快卷积算法）。"
+                        "注意与 set_all_seeds 的 deterministic=True 冲突：开启后同种子不再逐位可复现")
     # 模型选择
     p.add_argument("--model", choices=["cnn_transformer", "retail_friendly"],
                    default=("retail_friendly" if retail else "cnn_transformer"),
@@ -226,6 +244,7 @@ def apply_args_to_config(cfg: dict, args, *, retail: bool = False) -> None:
     cfg['HORIZON'] = args.horizon
     cfg['BATCH_SIZE'] = args.batch_size
     cfg['NUM_WORKERS'] = args.num_workers
+    cfg['PREFETCH_FACTOR'] = args.prefetch_factor
     cfg['TRAIN_START'] = args.train_start
     cfg['TRAIN_END'] = args.train_end
     cfg['VAL_START'] = args.val_start
@@ -291,6 +310,7 @@ def build_parquet_data_config(cfg: dict) -> ParquetDataConfig:
         cache_enabled=cfg.get('CACHE_ENABLED', False),
         cache_dir=cfg.get('CACHE_DIR'),
         rebuild_cache=cfg.get('REBUILD_CACHE', False),
+        prefetch_factor=cfg.get('PREFETCH_FACTOR'),
         sample_weight=cfg.get('SAMPLE_WEIGHT', False),
         sample_weight_threshold=cfg.get('SAMPLE_WEIGHT_THRESHOLD', -0.02),
         sample_weight_factor=cfg.get('SAMPLE_WEIGHT_FACTOR', 2.0),
@@ -390,6 +410,7 @@ def main():
 
     # 覆盖 config（T13：经 apply_args_to_config 单一装配，主/零售共享）
     apply_args_to_config(config, args)
+    apply_cudnn_settings(args.cudnn_benchmark)
     if args.smoke and args.max_codes is None:
         config['MAX_CODES'] = 20
     config["CNNTransformerConfig"]['seq_len'] = config['SEQ_LEN']

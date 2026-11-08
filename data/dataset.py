@@ -149,10 +149,13 @@ class ParquetDataConfig:
     require_labels: bool = True
     # per_code 专用：是否添加 G9 mask
     per_code_add_mask: bool = True
-    # feature memmap 磁盘缓存（默认关，train.py 默认开；见 data/feature_cache.py）
+    # 特征 memmap 磁盘缓存（默认关，train.py 默认开；见 data/feature_cache.py）
     cache_enabled: bool = False
     cache_dir: str | None = None  # None -> 由 resolve_cache_root 决定（env/平台默认）
     rebuild_cache: bool = False  # True 时跳过命中、强制重建并写新 generation
+    # DataLoader 预取：None 用 PyTorch 默认（workers>0 时为 2）。每个 worker 预取
+    # prefetch_factor 个 batch，故峰值驻留 ≈ workers × prefetch × batch × 单样本字节。
+    prefetch_factor: int | None = None
     # 交易门头（head gate）：gate_label = 1（正常交易）if y_ret >= -0.015 else 0（跳过）
     gate_head: bool = False
     # 市场状态自适应损失加权
@@ -477,14 +480,7 @@ class ParquetDataset(Dataset):
         print("=" * 60)
         print(f"[create_dataloaders] 创建训练集: {train_start} -> {train_end}")
         train_dataset = cls(train_cfg)
-        train_loader = DataLoader(
-            train_dataset,
-            batch_size=config.batch_size,
-            shuffle=True,
-            num_workers=config.num_workers,
-            pin_memory=True,
-            persistent_workers=config.num_workers > 0,
-        )
+        train_loader = cls._make_loader(train_dataset, config, shuffle=True)
         print(f"[create_dataloaders] 训练集样本数: {len(train_dataset):,} 特征数: {train_dataset.num_features}")
 
         val_loader = None
@@ -505,17 +501,28 @@ class ParquetDataset(Dataset):
             # 校验训练集与验证集输出特征数一致
             if val_dataset.num_features != train_dataset.num_features:
                 print(f"[create_dataloaders] 警告：训练/验证特征数不一致 {train_dataset.num_features} vs {val_dataset.num_features}，以训练集为准")
-            val_loader = DataLoader(
-                val_dataset,
-                batch_size=config.batch_size,
-                shuffle=False,
-                num_workers=config.num_workers,
-                pin_memory=True,
-                persistent_workers=config.num_workers > 0,
-            )
+            val_loader = cls._make_loader(val_dataset, config, shuffle=False)
             print(f"[create_dataloaders] 验证集样本数: {len(val_dataset):,} 特征数: {val_dataset.num_features}")
 
         return train_loader, val_loader, train_dataset.scaler_stats
+
+    @staticmethod
+    def _make_loader(dataset, config: ParquetDataConfig, *, shuffle: bool) -> DataLoader:
+        """按 config 构建 DataLoader；prefetch_factor 仅在 workers>0 且显式指定时下传。
+
+        PyTorch 在 ``num_workers=0`` 时对 ``prefetch_factor`` 报错，故 None 一律不下传；
+        显式值同时用于压低峰值内存（workers × prefetch 个 batch 常驻）。
+        """
+        kwargs: dict = {
+            "batch_size": config.batch_size,
+            "shuffle": shuffle,
+            "num_workers": config.num_workers,
+            "pin_memory": True,
+            "persistent_workers": config.num_workers > 0,
+        }
+        if config.num_workers > 0 and config.prefetch_factor is not None:
+            kwargs["prefetch_factor"] = int(config.prefetch_factor)
+        return DataLoader(dataset, **kwargs)
 
 
 if __name__ == "__main__":

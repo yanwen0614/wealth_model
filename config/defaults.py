@@ -99,6 +99,9 @@ _BASE_CONFIG = {
     "WARMUP_EPOCHS": 3, "LEARNING_RATE": 3e-4, "WEIGHT_DECAY": 1e-5, "EPOCHS": 50,
     "PATIENCE": 10, "LOG_DIR": "./logs",
     "CACHE_ENABLED": True, "CACHE_DIR": None, "REBUILD_CACHE": False,
+    # DataLoader 预取批数；None = PyTorch 默认（workers>0 时 2）。降到 1 可省
+    # 每 worker 1 个 batch 的常驻内存（峰值 ≈ workers × prefetch × batch）。
+    "PREFETCH_FACTOR": None,
     "SAMPLE_WEIGHT": False, "SAMPLE_WEIGHT_THRESHOLD": -0.02, "SAMPLE_WEIGHT_FACTOR": 2.0,
     # 交易门头（默认关）
     "GATE_HEAD": False, "GATE_LOSS_LAMBDA": 0.3, "GATE_POS_WEIGHT": 0.5,
