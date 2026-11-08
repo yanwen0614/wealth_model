@@ -1,5 +1,8 @@
 # 参数稳定性判据适配性与 F1/F5 亏损归因（T+1 数据，2026-11-04）
 
+> **复现状态说明**：本报告的复现命令指向的 `tmp/` 脚本已不在仓库中（`tmp/` 不入库，脚本未保留）。报告结论仍以上述产物为准，但**下文复现命令不可直接执行**。
+
+
 > 数据：`Z:/dev/train_data_t1/train_data_v1_F60-0f3a9834_20130101-20260930_a47e233c2120.parquet`
 > 产物：`logs/walkforward_t1/F1..F10/`（既有 T+1 轮），本报告新增 `tmp/val_preds/F*/val_preds.npz`（val 窗推理）
 > 判据来源：`docs/research/walkforward_prereg_20261101.md`（§5 冻结，本报告不改阈值）

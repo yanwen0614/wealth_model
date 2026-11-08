@@ -1,5 +1,8 @@
 # 种子稳健性检验与训练动态异常（T+1 数据，2026-11-04）
 
+> **复现状态说明**：本报告的复现命令指向的 `tmp/` 脚本已不在仓库中（`tmp/` 不入库，脚本未保留）。报告结论仍以上述产物为准，但**下文复现命令不可直接执行**。
+
+
 > 数据：`Z:/dev/train_data_t1/train_data_v1_F60-0f3a9834_20130101-20260930_a47e233c2120.parquet`
 > 产物：`wt-w/logs/seed_robust/`（6 run = F5/F8 × seed {42,123,2024}）
 > 配置：与主线完全一致（bs256 / nw2 / rel / excess / H=10 / max_windows_per_code=250 / patience=5）
