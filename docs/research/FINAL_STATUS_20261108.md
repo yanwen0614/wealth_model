@@ -208,7 +208,7 @@ periods 均为 970）。
   后续 10 日 NAV +1.27% vs 其余 +0.36%，但那是**同期共变**（权重被涨幅推高），
   不是预测关系，未做显著性检验。
 - **建仓偏移机制已定位到代码**：`backtest/cnn_adapter/target_strategy.py` 的
-  `_plan_buys`，默认 `buy_budget_denominator="actual"` 时
+  `_buy_orders`，默认 `buy_budget_denominator="actual"` 时
   `budget = usable / len(candidates)`（`usable = account.available_cash`）——
   建仓预算不是 `10% × NAV`，而是「全部可用现金 ÷ 当日候选数」。故
   `单笔占NAV ≈ 前一日现金 / (候选数 × 前一日NAV)`，实测 **corr 0.8965、残差中位

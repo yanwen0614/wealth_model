@@ -186,7 +186,7 @@ p75 11.12%、p90 12.12%、min 5.28%、max 20.18%；std **1.61pp**。
 
 **成因已定位到代码，且可复现。**
 
-`backtest/cnn_adapter/target_strategy.py` 的 `_plan_buys`（默认
+`backtest/cnn_adapter/target_strategy.py` 的 `_buy_orders`（默认
 `buy_budget_denominator="actual"` 分支）：
 
 ```python
@@ -311,7 +311,7 @@ budget = usable / denominator     # usable = account.available_cash
 1. **偏离水平主要与初始分配有关**：504 片段口径下方差 **85.6%** 来自入场偏移
    （506 片段口径 88.7%），片段内权重极差中位 0.80pp。
    建仓首日权重中位 10.17%，整体分配是准的，离散来自尾部。
-   **成因已定位到 `target_strategy.py` `_plan_buys` 的 `budget = usable / len(candidates)`**
+   **成因已定位到 `target_strategy.py` `_buy_orders` 的 `budget = usable / len(candidates)`**
    （`usable = account.available_cash`）：建仓预算不是 10% NAV 而是「全部可用现金 ÷
    当日候选数」，复算 corr 0.8965、残差中位 0.00064。现金充裕时超配、紧张时低配。
 2. **但这不是「W1 只能覆盖 0.5%」的证据**：入场偏离在整段持续存在，
@@ -327,7 +327,7 @@ budget = usable / denominator     # usable = account.available_cash
 **当前建议**：不启动 W1/W2，也不扩自适应阈值。
 
 **「建仓预算偏移是否可复现」——已确认可复现，且定位到代码。**
-`target_strategy.py` `_plan_buys` 的默认分支 `budget = usable / len(candidates)`
+`target_strategy.py` `_buy_orders` 的默认分支 `budget = usable / len(candidates)`
 意味着建仓预算不是 `10% × NAV`，而是「全部可用现金 ÷ 当日候选数」。用前一日现金与 NAV
 复算占比，与实际占比 **corr = 0.8965**、残差中位 **0.00064**。
 「同日多笔等分剩余现金」的猜测**已被否证**（同日 2 笔时每笔中位 9.89%）。
