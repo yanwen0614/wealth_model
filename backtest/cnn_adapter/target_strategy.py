@@ -38,7 +38,11 @@ exp_ret < ``min_edge`` 同样跳过（0.0 = 关闭；goal v6 同语义的 cnn �
   ``"actual"``（默认）= ``可用现金 / 实际候选家数``，被过滤的槽位份额分摊给
   实际成交者（引入前的既有行为）；``"pre_filter"`` = ``可用现金 / 通过持仓与
   门槛过滤但尚未应用新买入可选性的候选家数``，被排除者的份额留作现金
-  （对应计划 §6.2「名单不足…持现金，不降低质量门槛补满」）。
+  （对应计划 §6.2「名单不足…持现金，不降低质量门槛补满」）；
+  ``"fixed_nav"`` = 每笔目标预算固定为 ``nav / max_holdings``（即目标等权
+  ``1/max_holdings`` 的 NAV），再按可用现金与空槽数封顶：
+  ``min(nav/max_holdings, 可用现金/空槽数)``。与候选家数无关，不再把
+  「全部可用现金均分给当日候选」——现金积累时不会单笔超配。
 
 两档止损（可选，默认关闭）：``stop_half``（如 0.03）触发持仓浮亏
 ``price / cost - 1 <= -stop_half`` 时卖出一半可卖股数；
@@ -93,7 +97,7 @@ def _ranked_predictions(adapter: CnnPredictionAdapter, trading_date: date) -> tu
                         key=lambda pred: (-pred.value, pred.instrument_id)))
 
 
-_BUY_BUDGET_DENOMINATORS = ("actual", "pre_filter")
+_BUY_BUDGET_DENOMINATORS = ("actual", "pre_filter", "fixed_nav")
 
 
 def _resolve_lookup(value: object, trading_date: date, name: str) -> frozenset[str] | None:
@@ -467,6 +471,17 @@ class CnnTargetOrderStrategy:
         if self._buy_budget_denominator == "pre_filter" and buy_eligible is not None:
             # 股票池过滤前、同样受名额与门槛约束的槽位数：被排除者的份额留作现金。
             denominator = pre_filter_slots
+        elif self._buy_budget_denominator == "fixed_nav":
+            # 每笔目标预算 = NAV / max_holdings（目标等权），再按可用现金与空槽封顶。
+            # 与候选家数无关：现金积累时不会把全部现金压到少数几只上。
+            target_unit = float(account.nav) / _MAX_HOLDINGS
+            cap = usable / slots if slots > 0 else 0.0
+            budget = max(0.0, min(target_unit, cap))
+            orders = [
+                OrderIntent(instrument_id=code, side=Side.BUY, cash_amount=budget)
+                for code in candidates
+            ]
+            return orders, skipped_strong_buy, skipped_min_edge, excluded_by_universe
         else:
             denominator = len(candidates)
         budget = usable / denominator
