@@ -321,6 +321,7 @@ periods 均为 970）。
 | | `logs/egroup8/` | 预算分母 `pre_filter` 敏感性 32 格 |
 | **PV** | `logs/parvalue_v2/` | 四组八折 json / `matrix.csv` / `summary.json` / `continuous_<G>/` |
 | **权重漂移诊断** | `logs/weight_drift/` | `diagnosis_d0.json`、`per_day_d0.parquet`、`episodes_d0.parquet`、`static_opportunities_d0.parquet`、`entry_mechanism_d0.json` |
+| **参数网格稳定性** | `logs/grid_stability/` | 18 点 × 8 折联合通过/非负/超额统计 |
 | **种子诊断** | `logs/walkforward_seed123_fullcalendar/` | seed=123 F1/F5 完整日历 preds + backtest |
 | **建仓预算实验** | `logs/entry_budget/` | `F1..F8.json`（两组 + 冻结 D0 逐位核对）、`matrix.csv`、`summary.json` |
 | **G 前置诊断** | `logs/head_diagnosis/` | `val_preds/`、`val_group_returns.csv`、`verdict.json`、实际持仓与退出机会 |
@@ -342,6 +343,7 @@ periods 均为 970）。
 | | `docs/research/weight_drift_20261108.md` | W1 前置机制诊断（权重漂移/集中度/可执行性） |
 | | `docs/research/entry_budget_fixed_nav_20261108.md` | 建仓预算分母单因素实验（预注册 + 未晋级结果） |
 | | `docs/research/seed_robustness_20261108.md` | 种子敏感性局部诊断（F1/F5 完整日历同口径） |
+| | `docs/research/grid_stability_20261108.md` | 参数稳定性 18 点 × 8 折全量统计 |
 
 ---
 
