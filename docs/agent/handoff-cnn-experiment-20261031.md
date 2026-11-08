@@ -269,16 +269,16 @@ rolling `topn=10` → 年化 **-44.51%**、超额 **-42.65%**；同期基准 `00
 
 ## 5. 必须知道的坑（都实测过）
 
-### 5.1 全量测试：有 Temp 目录前置，基线 0F/10E/42S（1112 项）
+### 5.1 全量测试：有 Temp 目录前置，基线 0F/10E/40S（1356 项）
 
 ```powershell
 uv run --project . python -m unittest discover -s tests -t . -q
 ```
 
-**真基线（Temp 证据已就位）= 1112 项 → 0 failures / 10 errors / 42 skipped**（2026-11-03 实测）。
+**真基线（Temp 证据已就位）= 1356 项 → 0 failures / 10 errors / 40 skipped**（2026-11-08 实测）。
 `LegacyBacktestDisabledError` 出现 **0 次**（回测已迁到 `backtest/cnn_adapter/`）。
 
-**前置：4 个 Temp 目录必须存在**，否则会退化成 1F/30E/42S。它们不在仓库内：
+**前置：4 个 Temp 目录必须存在**，否则会退化（2026-11-03 口径为 1F/30E/42S）。它们不在仓库内：
 
 | 目录（父路径 `C:\Users\yanwen\AppData\Local\Temp\opencode\`） | 用它的测试 | 缺失后果 |
 |---|---|---|
@@ -308,7 +308,7 @@ New-Item -ItemType Directory -Force -Path "$dst\validation_2025_restricted_deliv
 （`validation_2025_ab_v1_unique` 的第 14 组 14 个与 `w1_real_prefix_exploration_20261029_v2` 的 149 个同样不在）。
 即：复制后能恢复出真基线，但 snapshot 那 49 个文件是**无哈希校验**的。
 
-不恢复时的退化基线实测为 **1F/30E/42S**（附加 20 个 `FileNotFoundError` + 1 个
+不恢复时的退化基线（2026-11-03 实测，**未随测试总数变化重测**）为 **1F/30E/42S**（附加 20 个 `FileNotFoundError` + 1 个
 `AssertionError`，来自 `test_historical_costs` 的「证据目录不存在」断言），不是引擎缺陷。
 
 **真基线明细（Temp 就位时）**：
