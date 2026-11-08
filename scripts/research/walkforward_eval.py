@@ -16,12 +16,15 @@
   ``scripts.research.walkforward_period``。
 
 基准口径（声明窗 vs 实际窗）：
-- 预测因标签 ``t+1+H`` 而在声明窗结束日前约 11 个交易日截断，**实际可交易窗**
-  （``preds.npz`` 的 ``dates`` 去重）比协议 **声明窗**（``fold.test_start ~
-  fold.test_end``）短。基准必须按声明窗完整计算，否则折间空档的指数收益被删掉。
-- 因此每折同时记录 ``benchmark_declared``（主比较期，§5 判据用）与
-  ``benchmark_actual``（诊断）；``excess = annual - benchmark_declared``，
-  ``excess_actual`` 仅作诊断。
+- 推理走 ``require_labels=False``（因果推断修复 ``8896234``），预测名单只依赖
+  ``seq_len`` 输入窗口、不依赖 ``t+1+H`` 标签，因此 ``preds.npz`` 的 ``dates``
+  覆盖**完整声明窗** ``fold.test_start ~ fold.test_end``。八折实测
+  ``benchmark_declared`` 与 ``benchmark_actual`` 的起止日与 ``n_periods``
+  完全相同（F1 119/119 … F8 126/126），故 ``excess``/``excess_align``/
+  ``excess_actual`` 三者逐位相等。
+- 旧标签耦合口径（预测需要未来标签，实际窗比声明窗短约 11 个交易日）已不适用；
+  两字段仍分别保留，供将来推理长度门槛变化时对比。
+
 
 参数陷阱（务必保持）：
 - ``eval_bins_mapping.parse_args`` 的 ``--max_codes`` 默认值是 **20**（"调试用"），
