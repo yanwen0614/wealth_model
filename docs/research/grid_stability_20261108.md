@@ -99,5 +99,5 @@ F3、F7 则相反，18 个点全部通过。
 ## 6. 复现
 
 ```bash
-uv run --project . python tmp/grid_stability.py
+uv run --project . python -m scripts.research.grid_stability
 ```

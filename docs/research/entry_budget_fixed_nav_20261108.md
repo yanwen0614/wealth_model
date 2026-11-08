@@ -175,7 +175,7 @@ F7 的累计差 **−2.99pp** 对上年化变化 **−8.45%**（比值约 2.83�
 回测（会重跑引擎，本次修正**未**执行）：
 
 ```bash
-uv run --project . python tmp/entry_budget_run.py
+uv run --project . python -m scripts.research.entry_budget_run
 ```
 
 仅重算统计（本次实际执行的口径）：

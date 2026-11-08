@@ -270,10 +270,10 @@ F6 的改善与 stale 占比下降同向，但**F6 相对同窗基准仍为负�
 复现：
 
 ```bash
-uv run --project . python tmp/build_close_cache.py          # 若无 tmp/raw_close_2021_2025.parquet
-uv run --project . python tmp/parvalue_v2.py               # 八折四组
-uv run --project . python tmp/parvalue_summary.py          # 汇总
-uv run --project . python tmp/parvalue_continuous.py       # 连续账户四组
+uv run --project . python -m scripts.research.build_close_cache          # 若无 tmp/raw_close_2021_2025.parquet
+uv run --project . python -m scripts.research.parvalue_v2               # 八折四组
+uv run --project . python -m scripts.research.parvalue_summary          # 汇总
+uv run --project . python -m scripts.research.parvalue_continuous       # 连续账户四组
 uv run --project . python -m unittest tests.unit.backtest.test_par_value_filter
 ```
 

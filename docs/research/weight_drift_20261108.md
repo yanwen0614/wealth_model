@@ -364,7 +364,7 @@ budget = usable / denominator     # usable = account.available_cash
 复现：
 
 ```bash
-uv run --project . python tmp/weight_drift_d0.py
+uv run --project . python -m scripts.research.weight_drift_d0
 ```
 
 > **`diagnosis_d0.json` 已知缺陷（两个字段）**，正文数字已按正确口径单列，引用 JSON 时请避开：
