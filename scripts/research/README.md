@@ -4,9 +4,15 @@
 
 ## 滚动验证（walkforward）工具链
 
-按预注册 `docs/research/walkforward_prereg_20261101.md` 实现，四步流水线。权威数据是 PIT 版
-`Z:/dev/train_data_pit/train_data_v1_F60-0f3a9834_20130101-20260930_e4b4814f0786.parquet`（各脚本的 `--parquet` 缺省仍是
-`config/defaults.py` `DEFAULT_PARQUET` 指向的旧 F60，跑验收必须显式传 PIT 路径）。
+按预注册 `docs/research/walkforward_prereg_20261101.md` 实现，四步流水线。
+
+**当前数据契约（D0）**：`config/defaults.py` `DEFAULT_PARQUET` =
+`Z:/dev/train_data_t1_v2/train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet`
+（12,404,539 行 × 70 列，股本 as-of 修复版：`TOT_SHARE` 按 `max(公告日, 变动日)` 可知，
+首条记录前 NaN）。各脚本 `--parquet` 缺省即指向它，**无需显式传路径**。
+
+> 历史版本 `Z:/dev/train_data_pit/...e4b4814f0786.parquet` 的 `TOT_SHARE` 按变动日生效，
+> 公告滞后最长达 961 天，**不得用于新验收**。
 
 | 脚本 | 作用 | 主要产物 |
 |---|---|---|
@@ -20,21 +26,73 @@
 | `early_stop_metric_diagnosis.py` | 只读既有产物，测 val 期指标与 test 年化的 Spearman（n=8 精确置换 + Bonferroni）；给出 best-epoch 与 epoch 级两种口径、替代指标（`t1/t10/t100/head_rev/十分位单调性`）与留一稳健性 | 终端表（无落盘） |
 | `f1_execution_attribution.py` | F1 单折执行路径归因：固定同一份 `preds.npz`，按 价格基准 × 费用口径 × 期末清算 跑 A/B/C（任务指定）与 D/E/H（补充正交格）；记录首笔成交分叉日账务、逐日收益差分解（持仓选择/同名收益差/残差）、拒单、封板成交审计、公司行动暴露与终值分项 | `tmp/f1attr/attribution.json` |
 
-常用命令：
+## 当前 D0 标准入口（验收口径）
+
+**两套推理路径必须区分**，否则会重现「少 11 个交易日」的截尾错误：
+
+| 路径 | 脚本 | 覆盖 | 用途 |
+|---|---|---|---|
+| **完整日历（D0 标准）** | `walkforward_fullcalendar.py` | 声明窗全交易日（F1 119 日、F5 118 日…） | **验收/判据/连续账户** |
+| 标签耦合（历史路径） | `walkforward_eval.py` 默认推理 | 仅 `require_labels=True` 可覆盖日（F1 108 日） | 仅供对照，**不可与冻结 D0 比** |
+
+D0 标准命令：
 
 ```bash
-# 单折 dry-run（校验参数装配）
+# 1) 训练：必须带 half_year 协议（6 月训练 / 6 月 val / 6 月 test；val RankIC 早停）
+#    --fold 逐折执行，或用 --all 串行跑 F1..F8
+uv run --project . python -m scripts.research.walkforward_train \
+    --fold F1 --seed 42 --train_protocol half_year \
+    --out-root logs/walkforward_d0
+uv run --project . python -m scripts.research.walkforward_train \
+    --all --seed 42 --train_protocol half_year \
+    --out-root logs/walkforward_d0
+#    注意 --all 会跑 F1..F10（含诊断折 F9/F10）；验收判据只取 F1–F8
+
+# 2) 完整日历推理（require_labels=False，覆盖到声明窗结束日）
+#    须在 8 个检查点都存在后执行
+uv run --project . python -m scripts.research.walkforward_fullcalendar \
+    --folds F1 F2 F3 F4 F5 F6 F7 F8 \
+    --old-root logs/walkforward_d0 --run-dir run_s42 \
+    --out-root logs/walkforward_d0_fullcalendar --batch_size 1024 --num_workers 0
+
+# 3) 八折回测（吃完整日历 preds，落 §5 判据所需的 grid）——逐折执行
+uv run --project . python -m scripts.research.walkforward_eval \
+    --fold F1 --backtest \
+    --preds logs/walkforward_d0_fullcalendar/F1/preds.npz \
+    --out-root logs/walkforward_d0_fullcalendar_bt
+
+# 4) 连续账户（折间不重置资金；折边界只切信号来源）
+#    必须显式给 8 个完整日历 preds 与独立 out-root：
+#    默认 --out-root logs/walkforward 会去读 logs/walkforward/F1..F8/preds.npz（旧路径）
+uv run --project . python -m scripts.research.walkforward_continuous \
+    --preds logs/walkforward_d0_fullcalendar/F1/preds.npz \
+            logs/walkforward_d0_fullcalendar/F2/preds.npz \
+            logs/walkforward_d0_fullcalendar/F3/preds.npz \
+            logs/walkforward_d0_fullcalendar/F4/preds.npz \
+            logs/walkforward_d0_fullcalendar/F5/preds.npz \
+            logs/walkforward_d0_fullcalendar/F6/preds.npz \
+            logs/walkforward_d0_fullcalendar/F7/preds.npz \
+            logs/walkforward_d0_fullcalendar/F8/preds.npz \
+    --out-root logs/walkforward_continuous_fullcalendar
+```
+
+> **`walkforward_continuous` 的默认值陷阱**：`--out-root` 缺省 `logs/walkforward`，
+> 且 `--preds` 缺省按 `out-root/F1..F8/preds.npz` 取——那是**标签耦合旧路径**。
+> D0 口径必须显式传 8 个完整日历 preds，并指定独立 out-root，否则会读错缓存
+> 或覆盖旧产物。
+
+> `--run-dir` 缺省为 `run_s42`，非 42 种子用 `run_s<seed>`。
+
+**历史/辅助命令**（非 D0 验收口径）：
+
+```bash
+# dry-run 校验参数装配
 uv run --project . python -m scripts.research.walkforward_train --fold F5 --dry-run
-# 全折训练（提速：bs1024 + loss_on_device，F7 实测 552s/epoch → 220s/epoch）
-uv run --project . python -m scripts.research.walkforward_train --all \
-    --batch_size 1024 --loss_on_device --num_workers 4
-# 评估 → 回测 → 判据 → 全期汇总
-uv run --project . python -m scripts.research.walkforward_eval --fold F5 --run logs/walkforward/F5/run_s42/best_model.pth
-uv run --project . python -m scripts.research.walkforward_eval --fold F5 --backtest
-uv run --project . python -m scripts.research.walkforward_eval --summary
+# 标签耦合路径（仅供对照；注意它默认产出 108 日而非 119 日）
+uv run --project . python -m scripts.research.walkforward_eval \
+    --fold F5 --run logs/walkforward/F5/run_s42/best_model.pth
+# 逐折全期拼接（matched / continuous 双口径，非连续账户）
 uv run --project . python -m scripts.research.walkforward_period --mode target
-# 连续账户（折间不重置资金；耗时长，建议 tmux）
-uv run --project . python -m scripts.research.walkforward_continuous
 ```
 
 **收益口径**：每次回测的 `account_evaluation["total_return"]` 是**账面 NAV 总收益**
@@ -65,9 +123,62 @@ rule 调整 lr，与既有结果不可比。
 `--fee-mode static`（或 `fee_mode="static"`）保留固定最新费率，**仅用于复现 2026-11-05 之前的旧对照**，
 不得用于新验收——它会把 2021–2023 折的印花税少计一半、过户费少计一半。
 
-## 2026-10-30 工作树退役后的资产状态
-外部材料路径均相对 `C:/Users/yanwen/AppData/Local/Temp/opencode/`；这些目录只是只读证据（报告、日志、清单），
-不等于可运行代码，也不等于当前源码身份。
+## 实验复现脚本索引（2026-11-08 归档，受版本控制）
+
+从 `tmp/`（gitignore，不入库）迁入，使 `docs/research/` 各报告的复现命令可用。
+调用方式统一为 `uv run --project . python -m scripts.research.<name>`。
+所有脚本以 `Path(__file__).resolve().parents[2]` 定位仓库根，产物写 `logs/`。
+
+**输入条件**：脚本读取训练 parquet、`Z:/dev/kline/day` 原始行情、
+`Z:/dev/quant_data_dev.db` 状态库与 `logs/` 下既有预测/回测产物。
+除 `logs/` 与 `tmp/` 外均不在版本库；**复现需这些外部数据就位**。
+
+### 依赖中枢
+
+| 脚本 | 用途 | 依赖 |
+|---|---|---|
+| `perm6_run.py` | 固定置换引擎执行层（`run_one`） | 无本地依赖 |
+| `egroup8_run.py` | E 组执行链中枢（数据加载/指标提取/`_run_with_adapter`） | → `perm6_run` |
+
+### 正式置换批次
+
+| 脚本 | 用途 | 依赖 |
+|---|---|---|
+| `perm_restricted.py` | 全局置换构造函数与校验（`build` / `validate`） | 无 |
+| `perm_formal.py` | 正式 80 条置换批次驱动 | → `perm6_run.run_one`、`perm_restricted.build/validate` |
+
+### E 组
+
+| 脚本 | 用途 | 依赖 |
+|---|---|---|
+| `egroup8_run.py` | `pre_filter` 预算分母辅助链 | → `perm6_run` |
+| `egroup8_actual.py` | **E 主 actual 口径**八折 | → `egroup8_run`、`perm6_run` |
+| `egroup8_continuous.py` | **E 连续账户** | → `egroup8_run` |
+| `egroup8_summary.py` | E 组汇总（matrix / summary） | 只读 `logs/` |
+
+### 建仓预算与面值退市过滤
+
+| 脚本 | 用途 | 依赖 |
+|---|---|---|
+| `entry_budget_run.py` | `fixed_nav` 八折单因素 | → `egroup8_run` |
+| `parvalue_v2.py` | PV 四口径八折 | → `egroup8_run` |
+| `parvalue_summary.py` | PV 八折汇总 | 只读 `logs/` |
+| `parvalue_continuous.py` | PV 连续账户四组 | → `egroup8_run`、`parvalue_v2` |
+| `build_close_cache.py` | 构建 PV 所需原始收盘价缓存 | 读 `Z:/dev/kline/day` |
+
+### 诊断
+
+| 脚本 | 用途 | 依赖 |
+|---|---|---|
+| `weight_drift_d0.py` | D0 单账户权重漂移/集中度/静态调仓（只读） | 读 `logs/daily_exposure` |
+| `grid_stability.py` | 18 点 × 8 折参数网格统计（只读） | 读 `logs/*/backtest.json` |
+| `seed_compare.py` | 训练阶段 seed 对比（只读） | 读 `run_identity.json`/`epoch_metrics.json` |
+
+**未归档的复现层级**：以下 `tmp/` 脚本未迁入，对应报告的复现**不能完整重跑**：
+一次性诊断类（`bridge_*`、`f8_*`、`targetsize_*`、`f56_*`、`head_diag_*`、`pnl_*`）、
+`tmp/c/` 账户审计、`tmp/audit_leakage/` 因果审计探针、
+以及 3 份旧报告（`seed_robustness_20261104`、`stability_and_loss_20261104`、
+`walkforward_t1_20261104`）引用的脚本**已明确遗失**，其报告内已加死链说明。
 
 ## 2026-10-30 工作树退役后的资产状态
 
