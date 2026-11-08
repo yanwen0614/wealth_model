@@ -91,6 +91,7 @@
 | **G 训练对照** | **未启动**：val 前置诊断三项预注册判据全部不成立 → `no_training_contrast_supported`；未做任何训练 | `head_diagnosis_20261108.md` |
 | **建仓预算 fixed_nav** | **未晋级**：`min(nav/10, available_cash/slots)` vs `available_cash/len(candidates)`；八折基线逐位复现冻结 D0（8/8 `frozen_match`）；联合通过 **5/8 = 基线**，收益非负 **6/8→5/8**；F1 +2.98pp/F5 +0.43pp 改善被 F7 −2.99pp 抵消 | `entry_budget_fixed_nav_20261108.md` |
 | **W1/W2 仓位设计** | **未启动**：`fixed_nav`（建仓预算）已测且未晋级，但 W1 是持有期 ±3pp 再平衡、机制不同；**未模拟 W1 路径，不给收益判定** | `weight_drift_20261108.md` |
+| **种子敏感性 F1/F5** | **局部诊断（非矩阵）**：完整日历同口径下 F1 −13.13%→−9.50%、F5 −15.89%→−21.86%；periods 与冻结 D0 一致；全市场排序相关 0.58 但 Top10 重合 7.8%/8.6%；**不构成稳健性结论** | `seed_robustness_20261108.md` |
 | **波动率目标** | 已证伪（历史结论） | `vol_target_20261104.md` |
 
 ### 3.1 E 组连续账户（单账户跨八折，端点 2025-09-30，periods 970）
@@ -268,6 +269,7 @@ periods 均为 970）。
 | | `logs/egroup8/` | 预算分母 `pre_filter` 敏感性 32 格 |
 | **PV** | `logs/parvalue_v2/` | 四组八折 json / `matrix.csv` / `summary.json` / `continuous_<G>/` |
 | **权重漂移诊断** | `logs/weight_drift/` | `diagnosis_d0.json`、`per_day_d0.parquet`、`episodes_d0.parquet`、`static_opportunities_d0.parquet`、`entry_mechanism_d0.json` |
+| **种子诊断** | `logs/walkforward_seed123_fullcalendar/` | seed=123 F1/F5 完整日历 preds + backtest |
 | **建仓预算实验** | `logs/entry_budget/` | `F1..F8.json`（两组 + 冻结 D0 逐位核对）、`matrix.csv`、`summary.json` |
 | **G 前置诊断** | `logs/head_diagnosis/` | `val_preds/`、`val_group_returns.csv`、`verdict.json`、实际持仓与退出机会 |
 | **信号诊断** | `logs/signal_ic_diagnosis/` | 日度 RankIC、分组收益、标签验证、换手代理 |
@@ -287,6 +289,7 @@ periods 均为 970）。
 | | `docs/research/head_diagnosis_20261108.md` | G 前置诊断（未训练） |
 | | `docs/research/weight_drift_20261108.md` | W1 前置机制诊断（权重漂移/集中度/可执行性） |
 | | `docs/research/entry_budget_fixed_nav_20261108.md` | 建仓预算分母单因素实验（预注册 + 未晋级结果） |
+| | `docs/research/seed_robustness_20261108.md` | 种子敏感性局部诊断（F1/F5 完整日历同口径） |
 
 ---
 
