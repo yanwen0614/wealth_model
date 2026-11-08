@@ -4,16 +4,15 @@
 
 预注册：`docs/research/entry_budget_fixed_nav_20261108.md`（跑前冻结，未改判据）
 
-> **勘误（2026-11-08）**：上一版 `logs/entry_budget/summary.json` 的 `exc` 字段把
-> **累计收益变化（pp）** 与 **冻结年化超额（%）** 直接相加，是单位混用错误
-> （如 F1：`+2.134% + 2.976pp = +5.111%` 被误记为一个"超额"）。
-> 本版将超额拆为 `exc_cumulative`（累计口径）与 `exc_annual`（年化口径）两个独立字段，
-> 各自复算。**回测引擎未重跑**：收益与现金取自已有的
-> `logs/entry_budget/{F}.json`，基准取自冻结的
-> `logs/walkforward_d0_fullcalendar_bt/{F}/backtest.json` 的
-> `primary.target.benchmark_declared`，`periods` 取同文件 `primary.target.periods`。
-> 年化用 `(1+total_return)**(242/periods) - 1`（242 = 策略年化交易日数），
-> 复算的 baseline 年化超额与冻结 `excess_declared` **逐位相同（8/8 折 diff = 0.0）**。
+> **超额口径**：本报告的超额分两个独立字段，单位不同、不可相加，也不可互相替代。
+> - `exc_cumulative`（累计口径，pp）= `total_return − benchmark_declared.cumulative`
+> - `exc_annual`（年化口径，%）= `(1+total_return)**(242/periods) − 1 − benchmark_declared.annual`
+>
+> 242 = 策略年化交易日数。收益与现金取自 `logs/entry_budget/{F}.json`；基准与 `periods`
+> 取自冻结的 `logs/walkforward_d0_fullcalendar_bt/{F}/backtest.json` 的
+> `primary.target.benchmark_declared` 与 `primary.target.periods`。按此口径复算的
+> baseline 年化超额与冻结 `excess_declared` 逐位相同（8/8 折 diff = 0.0）。
+> 各折 `periods` 不同（117–125），年化对同一累计差的放大倍数约 2.0–2.8 倍。
 
 ## 0. 结论
 
@@ -74,7 +73,7 @@
 作用于**收益本身**而非超额差，且两组收益水平不同、放大倍数因此不同。
 结果就是 F1 的累计改善 **+2.98pp** 对上年化变化 **+5.36%**（比值约 1.80），
 F7 的累计差 **−2.99pp** 对上年化变化 **−8.45%**（比值约 2.83）。
-把这些百分比与 pp 直接相加正是上一版的错误来源，故本版分列。
+百分比（%）与百分点（pp）是两种单位，求趋势时必须按同一口径比较。
 
 ## 3. 判据对照
 
@@ -129,8 +128,7 @@ F7 的累计差 **−2.99pp** 对上年化变化 **−8.45%**（比值约 2.83�
 
 ## 7. 现金占比（`cash_pct_mean`）
 
-数据来源 `logs/entry_budget/{F}.json` 的 `groups.{baseline_actual,fixed_nav}.cash_pct_mean`
-（该字段**已存在**，上一版称"未取"有误）。
+数据来源 `logs/entry_budget/{F}.json` 的 `groups.{baseline_actual,fixed_nav}.cash_pct_mean`。
 
 | 折 | 基线现金占比 | fixed_nav 现金占比 | 变化 |
 |---|---:|---:|---:|

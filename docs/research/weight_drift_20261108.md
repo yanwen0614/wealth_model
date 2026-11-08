@@ -46,9 +46,10 @@
 periods 同为 970。因此本报告全部口径（权重、漂移、现金、成交）来自**同一账户**，
 不存在 D0/B0 混算。
 
-> 上一版报告把日度 NAV、成交与候选池取自 `logs/egroup8_actual/continuous_B0/`
-> （NAV 1,364,164.85），与权重来源的 D0 raw（1,332,454.98）是**两条不同的账户路径**。
-> 那种混用不能用来判断 D0 的资金可行性或「占该账户成交额的比例」。本版已统一。
+> **口径隔离**：`logs/egroup8_actual/continuous_B0/` 是另一条账户路径
+> （端点 NAV 1,364,164.85），与本文的 D0 raw（1,332,454.98）不同，
+> 不能用于判断本文账户的资金可行性或「占该账户成交额的比例」。
+> 本文全部指标只用 D0 raw，不跨账户混算。
 
 **已对齐的验证**：tradable 行的 `price` 与 `Z:/dev/kline/day` 当日 `close` 逐位一致
 （max |diff| = 0.0），故涨跌停判定与权重口径自洽。
@@ -113,8 +114,10 @@ periods 同为 970。因此本报告全部口径（权重、漂移、现金、�
 **片段识别规则**：同 code 的**连续交易日持仓存在性**（相邻两个持仓日必须是相邻交易日）。
 卖光后短期重买 = 两个独立片段。
 
-> 上一版用「同 code 相邻记录间隔 ≤ 20 日」合并，把 **5 个真实持仓段**错误合并
-> （499 vs 正确 504；含 tradable 过滤后 506 片段）。本版已修正。
+> **片段计数口径**：以全部持仓行切片段得 **504** 个片段；先按 `tradable` 过滤再切片得
+> **506** 个（300093.SZ / 688622.SH 各多 1 段，另有 5 个片段同时含 tradable 与 stale 行）。
+> 本文 §2.5、§2.6 的入场日与入场权重用 506 片段口径；§2.4 的方差分解用 504 片段口径
+> （该口径下入场偏移占比 85.6%，506 片段口径下为 88.7%）。
 
 | 分量 | 标准差 | 方差贡献 |
 |---|---:|---:|
@@ -140,8 +143,7 @@ periods 同为 970。因此本报告全部口径（权重、漂移、现金、�
 ±3pp 触发在入场之后的每一天都会命中。**「入场偏移 9.2%（对整段重复计数）」与
 「持有期内新增 0.5%」不是互斥事件，不可相减，更不能推出 W1 覆盖率只有 0.5%。**
 
-> 上一版据此写「W1 只能覆盖 0.5% 的持仓日」「数据不支持 W1」，属于**统计口径错误
-> 导致的因果越界**，本版已删除该判定。
+这两个数字分别对应 504 片段（§2.4）与 506 片段（本节）两套切割；差异来源见 §2.4 的口径说明。
 
 ### 2.6 入场权重分布（建仓机制是否可复现）
 
@@ -184,7 +186,8 @@ p75 11.12%、p90 12.12%、min 5.28%、max 20.18%；std **1.61pp**。
 
 **成因已定位到代码，且可复现。**
 
-`backtest/cnn_adapter/target_strategy.py:472`：
+`backtest/cnn_adapter/target_strategy.py` 的 `_plan_buys`（默认
+`buy_budget_denominator="actual"` 分支）：
 
 ```python
 budget = usable / denominator     # usable = account.available_cash
@@ -305,11 +308,12 @@ budget = usable / denominator     # usable = account.available_cash
 
 ## 6. 结论
 
-1. **偏离水平主要与初始分配有关**：方差 85.6% 来自入场偏移，片段内权重极差中位 0.80pp。
+1. **偏离水平主要与初始分配有关**：504 片段口径下方差 **85.6%** 来自入场偏移
+   （506 片段口径 88.7%），片段内权重极差中位 0.80pp。
    建仓首日权重中位 10.17%，整体分配是准的，离散来自尾部。
-   **成因已定位到 `target_strategy.py:472`**：`budget = available_cash / len(candidates)`，
-   建仓预算不是 10% NAV 而是「全部可用现金 ÷ 当日候选数」，复算 corr 0.8965、
-   残差中位 0.00064。现金充裕时超配、紧张时低配。
+   **成因已定位到 `target_strategy.py` `_plan_buys` 的 `budget = usable / len(candidates)`**
+   （`usable = account.available_cash`）：建仓预算不是 10% NAV 而是「全部可用现金 ÷
+   当日候选数」，复算 corr 0.8965、残差中位 0.00064。现金充裕时超配、紧张时低配。
 2. **但这不是「W1 只能覆盖 0.5%」的证据**：入场偏离在整段持续存在，
    首日超阈值的 37 个片段覆盖 850 个持仓日、其中 665 天持续超阈值。
    **本文不给出 W1 的收益判定**——未模拟 W1 执行路径，全部结论限于静态描述。
@@ -323,14 +327,16 @@ budget = usable / denominator     # usable = account.available_cash
 **当前建议**：不启动 W1/W2，也不扩自适应阈值。
 
 **「建仓预算偏移是否可复现」——已确认可复现，且定位到代码。**
-`target_strategy.py:472` 的 `budget = available_cash / len(candidates)` 意味着
-建仓预算不是 `10% × NAV`，而是「全部可用现金 ÷ 当日候选数」。用前一日现金与 NAV
+`target_strategy.py` `_plan_buys` 的默认分支 `budget = usable / len(candidates)`
+意味着建仓预算不是 `10% × NAV`，而是「全部可用现金 ÷ 当日候选数」。用前一日现金与 NAV
 复算占比，与实际占比 **corr = 0.8965**、残差中位 **0.00064**。
 「同日多笔等分剩余现金」的猜测**已被否证**（同日 2 笔时每笔中位 9.89%）。
 
 **因此这是一个明确的单因素候选：把建仓预算的分母改成固定 10% NAV（或按空槽数
 `max_holdings − 已占用` 归一），与当前 `available_cash / candidates` 对照。**
-这是**代码里可定位、可复现、有明确处理定义**的改动。
+这是**代码里可定位、可复现、有明确处理定义**的改动。代码已有对应开关
+`buy_budget_denominator`（`"actual"` / `"pre_filter"` / `"fixed_nav"`），
+`"fixed_nav"` 即 `budget = min(nav / max_holdings, available_cash / slots)`。
 
 但本报告**仍不建议立刻登记**，理由有两条边界：
 1. 本文只证明「偏离来自这条公式」，**没有证明改掉它能改善收益**——
@@ -349,7 +355,7 @@ budget = usable / denominator     # usable = account.available_cash
 | 路径 | 内容 |
 |---|---|
 | `tmp/weight_drift_d0.py` | 诊断脚本（只读；`tmp/` 被 gitignore） |
-| `logs/weight_drift/diagnosis_d0.json` | 全部指标汇总 |
+| `logs/weight_drift/diagnosis_d0.json` | 全部指标汇总（**两个字段与正文不符，见下方警示**） |
 | `logs/weight_drift/per_day_d0.parquet` | 逐日 max/min drift、权重标准差、是否越阈值 |
 | `logs/weight_drift/episodes_d0.parquet` | 片段权重极差与长度 |
 | `logs/weight_drift/static_opportunities_d0.parquet` | 865 条静态机会明细 |
@@ -361,8 +367,23 @@ budget = usable / denominator     # usable = account.available_cash
 uv run --project . python tmp/weight_drift_d0.py
 ```
 
-> 上一版产物 `diagnosis.json` / `weight_drift_per_day.parquet` /
-> `rebalance_opportunities.parquet` 等基于 D0/B0 混用口径，**已过时**，勿引用。
+> **`diagnosis_d0.json` 已知缺陷（两个字段）**，正文数字已按正确口径单列，引用 JSON 时请避开：
+> 1. `A_weight_drift.beyond_tradable_tradable_denom`：脚本在
+>    `tr.rename(columns={"drift_trad": "drift"})` 处产生**重名列**，使该字段在
+>    8,198×2=16,394 个元素上统计，得到 `beyond_abs_3pp = 3,438`、
+>    `share = 20.97%`。**正确值**（当日 tradable 市值合计作分母）为
+>    `2,573 / 31.39%`，见 §2.2 第三行。
+> 2. `B_concentration.n_positions_distribution`：统计总体是 **tradable 行**的每日只数
+>    （故 10 只仅 392 天），不是每日持仓只数。**正确的持仓只数分布**见 §3：
+>    10 只 619 天、9 只 253、8 只 67，其余 30 天 2–7 只。
+>
+> 这两个字段不影响正文其他任何数字（`beyond_tradable_nav_denom`、`per_day_any_beyond_3pp`、
+> 集中度均值/峰值、静态机会 865/810/562 等均正确）。
+
+> 同目录下 `diagnosis.json` / `weight_drift_per_day.parquet` /
+> `rebalance_opportunities.parquet` / `concentration_daily.parquet` /
+> `weight_drift_monthly.csv` / `forward_return_groups.parquet` 来自更早的
+> D0/B0 混用口径，**不作为本文依据**，勿引用。本文只用 `*_d0.*` 系列。
 
 ## 8. 已知限制
 
