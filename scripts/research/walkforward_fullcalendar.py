@@ -229,7 +229,7 @@ def _diagnostic_tie_flip(common: list[str], new_scores: dict[str, float],
     }
 
 
-def _validate_fold(fold_name: str, *, preds_path: Path, old_root: Path,
+def _validate_fold(fold_name: str, *, preds_path: Path, old_root: Path, run_dir: str,
                    index_dir: str, parquet: str, device: str | None,
                    batch_size: int, max_codes: int, result: dict,
                    fold) -> dict:
@@ -237,7 +237,7 @@ def _validate_fold(fold_name: str, *, preds_path: Path, old_root: Path,
 
     与推理解耦：可直接对已有 ``preds.npz`` 重新验收，无需重跑 GPU。
     """
-    _ckpt_path = old_root / fold_name / "run_s42" / "best_model.pth"
+    _ckpt_path = old_root / fold_name / run_dir / "best_model.pth"
     keys, scores = _load_pairs(str(preds_path))
     new_map = _flatten(keys, scores)
     days_new = sorted({k[1] for k in keys})
@@ -401,11 +401,11 @@ def _validate_fold(fold_name: str, *, preds_path: Path, old_root: Path,
 
 def run_fold(fold_name: str, *, parquet: str, out_root: Path, old_root: Path,
              device: str | None, batch_size: int, num_workers: int,
-             max_codes: int, index_dir: str) -> dict:
+             max_codes: int, index_dir: str, run_dir: str = "run_s42") -> dict:
     import scripts.eval_bins_mapping as eval_mod
 
     fold = get_fold(fold_name)
-    run_path = old_root / fold_name / "run_s42" / "best_model.pth"
+    run_path = old_root / fold_name / run_dir / "best_model.pth"
     if not run_path.is_file():
         raise FileNotFoundError(f"checkpoint 不存在: {run_path}")
 
@@ -445,7 +445,7 @@ def run_fold(fold_name: str, *, parquet: str, out_root: Path, old_root: Path,
         raise CoverageError(f"{fold_name}: 预测缓存未生成")
 
     payload = _validate_fold(
-        fold_name, preds_path=preds_path, old_root=old_root,
+        fold_name, preds_path=preds_path, old_root=old_root, run_dir=run_dir,
         index_dir=index_dir, parquet=parquet, device=device,
         batch_size=batch_size, max_codes=max_codes, result=result, fold=fold)
 
@@ -462,7 +462,8 @@ def run_fold(fold_name: str, *, parquet: str, out_root: Path, old_root: Path,
 
 def revalidate_fold(fold_name: str, *, out_root: Path, old_root: Path,
                     index_dir: str, parquet: str, device: str | None,
-                    batch_size: int, max_codes: int) -> dict:
+                    batch_size: int, max_codes: int,
+                    run_dir: str = "run_s42") -> dict:
     """对已有 ``preds.npz`` 重新验收并补写 meta，不重跑推理。"""
     fold = get_fold(fold_name)
     preds_path = out_root / fold_name / "preds.npz"
@@ -485,7 +486,7 @@ def revalidate_fold(fold_name: str, *, out_root: Path, old_root: Path,
         except (json.JSONDecodeError, OSError):
             result = {}
     payload = _validate_fold(
-        fold_name, preds_path=preds_path, old_root=old_root,
+        fold_name, preds_path=preds_path, old_root=old_root, run_dir=run_dir,
         index_dir=index_dir, parquet=parquet, device=device,
         batch_size=batch_size, max_codes=max_codes, result=result, fold=fold)
     payload["completed"] = True
@@ -504,6 +505,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--parquet", default=DEFAULT_PARQUET)
     ap.add_argument("--out-root", default="logs/walkforward_d0_fullcalendar")
     ap.add_argument("--old-root", default="logs/walkforward_d0")
+    ap.add_argument("--run-dir", default="run_s42",
+                    help="old-root 下的训练 run 目录名（默认 run_s42；非 42 种子用 run_s<seed>）")
     ap.add_argument("--folds", nargs="*", default=FOLDS_ALL)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--batch_size", type=int, default=256)
@@ -541,13 +544,13 @@ def main(argv: list[str] | None = None) -> int:
                 name, out_root=out_root, old_root=old_root,
                 index_dir=index_dir, parquet=args.parquet,
                 device=args.device, batch_size=args.batch_size,
-                max_codes=args.max_codes)
+                max_codes=args.max_codes, run_dir=args.run_dir)
         else:
             payload = run_fold(
                 name, parquet=args.parquet, out_root=out_root, old_root=old_root,
                 device=args.device, batch_size=args.batch_size,
                 num_workers=args.num_workers, max_codes=args.max_codes,
-                index_dir=index_dir)
+                index_dir=index_dir, run_dir=args.run_dir)
         results = [p for p in results if p.get("fold") != name] + [payload]
         results.sort(key=lambda p: p["fold"])
         # 每折完成即刷新 manifest，进程中断也不会丢已完成结果
