@@ -730,10 +730,15 @@ D0 完整日历基线**未通过正式验收**：收益非负 6/8、超额为正
   **以 `v2_cap_selection.json` 为准**，`v2_pipeline.py status` 也只读它。
 - **10 折训练进行中**：`logs/walkforward_v2/source_fingerprint.json` 已落盘
   （`fingerprint_version="v1"`、`git_head=32052bf…`、`git_dirty=true`、22 个源文件全部存在且无缺失，
-  `extra.stage="train"`、`extra.cap="None"`、`extra.folds=F1..F10`）。`logs/walkforward_v2/F1/run_s42/`
-  现有 `config.json`、`training.log`、`best_model.pth`，训练按 epoch 推进；
-  **尚无 `run_identity.json` / `epoch_metrics.json`**，即 F1 尚未训练完成，F2–F10 未开始，
-  `logs/walkforward_v2/train_progress.json` 未生成。下表 `cap_probe` 记录与本次正式训练是两次独立运行。
+  `extra.stage="train"`、`extra.cap="None"`、`extra.folds=F1..F10`）。
+  该快照是**训练启动时**的覆盖范围（22 项）；后续 `run_fingerprint` 已扩到 29 项
+  （新增 `train.py`/`data/cs_mkt.py`/`training/batch.py`/`training/checkpoint.py` 及 3 个评估链文件），
+  **不回填旧快照**，启动快照的 4 项历史覆盖缺口由 `diff_fingerprint()` 按链分组披露。
+  训练依赖链实测零漂移（23 项训练依赖全部与启动 hash 一致），F1–F10 使用同一份训练源码；
+  评估链漂移（`walkforward_eval.py`、`v2_pipeline.py`）不影响训练产物有效性。
+  已完成折：F1（best_epoch=6, val RankIC 0.106013）、F2（5, 0.096440）、F3（8, 0.064244），
+  F4 训练中，F5–F10 未开始。
+  下表 `cap_probe` 记录与本次正式训练是两次独立运行。
 - **cap_probe 三档 × F1/F10 共 6 个 run 已完成**（6 个目录均有 `run_identity.json` / `epoch_metrics.json`；
   `logs/cap_probe_status.json` 只登记其中 **5** 条，缺 `F1_cap250`，但该目录产物齐全）：
   `n_train` / `best_epoch` / `best_score`（val RankIC）如下。
@@ -820,7 +825,21 @@ D0 完整日历基线**未通过正式验收**：收益非负 6/8、超额为正
 |---|---|
 | `scripts/research/walkforward_folds_v2.py` | v2 折定义与一致性校验（10 折、`TRAIN_START_V2`、覆盖区间、`D0_TO_V2`）；只定义不训练 |
 | `scripts/research/v2_pipeline.py` | 全流程编排，子命令 `status` / `select-cap` / `train` / `infer` / `backtest` / `continuous` / `neighborhood` / `summary` / `all`；每阶段幂等，`select-cap` 禁止读 test 窗产物，`summary` 以邻域齐备为硬门禁 |
-| `scripts/research/run_fingerprint.py` | 源文件 + 环境指纹快照（`FINGERPRINT_VERSION="v1"`、`SOURCE_FILES` 共 **22** 个文件），各阶段开始落 `source_fingerprint.json` |
+| `scripts/research/run_fingerprint.py` | 源文件 + 环境指纹快照（`FINGERPRINT_VERSION="v1"`、`SOURCE_FILES` 共 **29** 个文件，分 `TRAIN_DEPENDENCY_FILES` 23 项 / `EVAL_DEPENDENCY_FILES` 6 项）；各阶段开始落 `source_fingerprint.json`，`diff_fingerprint()` 按链分组报告漂移 |
 | `backtest/cnn_adapter/st_filter.py` | 策略层「新买入资格」过滤（诊断臂专用）；`StFilterConfig` 见 §9.6 |
-| 其他 | `walkforward_train.py` / `walkforward_eval.py` / `walkforward_fullcalendar.py` / `walkforward_sample_counts.py` 均带 `--fold-set {d0,v2}`（默认 `d0`） |
+| 其他 | `walkforward_train.py` / `walkforward_eval.py` / `walkforward_fullcalendar.py` / `walkforward_sample_counts.py` / `walkforward_continuous.py` 均带 `--fold-set {d0,v2}`（默认 `d0`） |
+
+### 9.10 因果性审计的覆盖边界
+
+v2 的因果性审计见 `causality_audit_v2_20261109.md`：**19 项检查覆盖代码路径与只读探针，未发现未来函数或特征泄漏**。
+
+该结论的范围必须按以下边界理解，不得扩大为「整体无未来函数」或「#10 正式通过」：
+
+- **未覆盖源数据层 PIT**：R 组财务因子（`roe`/`roa`/`net_margin`/`gross_margin`）的 as-of 正确性属 quant 源层审计；本仓的截断不变性测试只覆盖 reader 侧变换后的前缀一致性，**不能替代**源层回溯核验。
+- **未做运行时 IO 追踪**：「训练期间从未物理读取 test 窗」是代码路径（`TEST_*=None`）+ `run_identity.test_window.read=false` 的双重静态/元数据证据，非 syscall 级实证。
+- **未逐折核实全部 10 折**：审计时仅 F1/F2 完成训练，A3/D13/F19 的逐折数值未核实，只核实折定义与代码路径。
+- **v2 尚无完整日历推理/回测产物**：D12/D14/E15/E16 仅核实代码，未对产物实测。
+- 审计自身记录的**输入一致性观察**（非泄漏）：warmup context 行的截面特征在不完整股票池日期上重算，声明窗内差异为 0；`_apply_excess_labels` 的截面均值按各数据集自身帧计算，train/val 帧口径略有差异。
+- 该审计**不解除** §9.8 的任何门禁（执行状态 / 行业 PIT / 税务）。
+
 
