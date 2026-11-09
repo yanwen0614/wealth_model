@@ -173,7 +173,7 @@ R 组 5 个财务因子的整体非空率为 **97.0%~99.8%**（`gross_margin` �
 | #10 因果性 | 见 `tests/`（本脚本不判定），§1.1 | — | 部分 |
 
 **#6 的统计口径（已裁决）**：判据本体固定为**「剔除最好折后的算术平均」**
-（`walkforward_eval.py:888-889`，`np.mean(ordered[1:])`），**不改为中位数**。
+（`walkforward_eval.py:1200`，`np.mean(ordered[1:])`），**不改为中位数**。
 中位数仅作并列报告字段，不参与通过判定。
 
 F1–F8 主档（100/500）的两种口径并列：
@@ -274,7 +274,7 @@ F1–F8 主档（100/500）的两种口径并列：
 （F5 最好点收益 −12.00% / 年化超额 −15.14pp；F6 最好点收益 +5.88% / 年化超额 −12.64pp）。
 - `rolling` 主档：联合通过 2/8、负超额 4 折、#6 为 −0.1148、#8 均值 0.775、#9 极差 0.0778 —— 该档同样未通过 #4/#5/#6
 
-### 2.2 两类稳定性网格（方向已定，未实施）
+### 2.2 两类稳定性网格（网格 2 已落成 v2 代码，网格 1 未实施）
 
 现有 18 点是**单一维度上的大间隔扫描**，无法回答"参数面是否连续"。验证稳定性需要两类互补的网格：
 
@@ -283,10 +283,12 @@ F1–F8 主档（100/500）的两种口径并列：
 | 对象 | 模型层参（`d_model`/`nhead`/`layers`/`kernels`/`dropout`/`seq_len`）+ 训练随机数（seed） | 交易参数（准入 + 退出） |
 | 是否需要重训 | **是** | 否（复用同一批 preds） |
 | 目的 | 换模型/换种子后结论是否同号 | 参数面是否有平台、是否为噪声拟合 |
-| 现状证据 | 71 个历史 run 的六项结构超参 **100% 一致**，无第二组取值（§5.1 第 2 项） | 18 点覆盖阈值 60~700，间隔最大 160 |
+| 现状证据 | 71 个历史 run 的六项结构超参 **100% 一致**，无第二组取值（§5.1 第 2 项） | D0 的 18 点覆盖阈值 60~700；v2 已落成显式阈值网格 `{590,595,598,600,602,605,610}`（`v2_pipeline.py` `NEIGHBORHOOD_THRESHOLDS`，band=5，主阈值 600），尚未跑 |
 
 **网格 2 的设计要点**：局部邻域小步长（如 step 2/5），而非继续扩大现有 18 点网格。
 原因：现有间隔 20~160 个名次已改变策略口径，扩大它不能证明平滑性。
+v2 通过 `walkforward_eval.py --thresholds` 固定 `target_size=100` 后逐阈值回测
+（`walkforward_eval.py:746-763`），每个阈值只跑一次。
 
 **执行前必须接受的事实**：主参数 600 附近持仓日 rank 分布极稀——
 600±2 仅 7 个持仓日（0.08%）、600±5 仅 13 个（0.15%）、600±20 仅 62 个（0.74%）
@@ -294,19 +296,20 @@ F1–F8 主档（100/500）的两种口径并列：
 **不能推出"结果不变"**：任一次卖出时点变化都会改变回款日 → 买入预算 → 后续持仓集合
 → 后续 rank 判定，路径依赖可发散。真实差异必须实际回测。
 
-**判据缺口**：现有 `#7` 的"邻域"定义（`walkforward_eval.py:801-817`）取
+**判据缺口**：现有 `#7` 的"邻域"定义（`walkforward_eval.py:1076-1106`）取
 `target_size ∈ {80,100,120}` × `sell_buffer ∈ {200,500}`，相对主参数 (100,500)
 等于阈值 `{280,300,320,580,600,620}`——把 ±20 的局部带与 −320 的远端混在一起算同号，
-**语义混杂**。网格 2 落地时需重新定义邻域范围。
+**语义混杂**。v2 已改为显式阈值局部带（`{595,598,600,602,605}`，`neighborhood_band=5`），
+见 §9；**D0 的原判据、原邻域、原结果保持不变**。
 
-### 2.3 下一代训练协议与折排期（已定方向，未实施）
+### 2.3 下一代训练协议与折排期（已落成 v2 代码，见 §9）
 
 | 项 | 值 | 状态 |
 |---|---|---|
-| batch / lr | **bs1024 + workers 4 + lr 1.2e-3** | 已写入 `AGENTS.md`，尚未执行 |
-| 训练起点 | **2015-07-01**（expanding） | 未实施 |
-| 折数 | **10** | 未实施 |
-| 下采样上限 cap | **250 / 500 / None 待对比实验** | 未实施 |
+| batch / lr | **bs1024 + lr 1.2e-3**（预注册 workers=4；实际运行 worker=2，见 §9.1） | 已落成，训练进行中 |
+| 训练起点 | **2015-07-01**（expanding） | 已落成 `walkforward_folds_v2.py` 常量 |
+| 折数 | **10** | 已落成；独立折集，D0 折表未改 |
+| 下采样上限 cap | **已定选 `None`（不截断）** | 已定选，依据见 §9 |
 
 **10 折排期 = 保留现有 F1–F8 的 val/test 边界不动，向前补 2 折**：
 
@@ -330,13 +333,15 @@ F1–F8 主档（100/500）的两种口径并列：
 - **新 F3–F10 与 D0 F1–F8 的 val/test 边界逐位相同** → 可做**同一 test 窗下两套协议整体表现**的
   配对比较。这是选此排期的唯一理由。**该比较不隔离训练长度**：新旧同时差在
   batch（256→1024）、lr（3e-4→1.2e-3）、cap 是否生效与训练窗长度，**不可归因为延长训练窗的单因素效果**。
-- 代码需改：`walkforward_folds.py` 的 `FOLDS`、`COVERAGE_START`（→`2020-10-01`）、
-  `COVERAGE_END`（→`2025-09-30`）、`TRAIN_START`（→`2015-07-01`）。
-- 判据分母：折数 8→10 后，**`MIN_PASS_FOLDS` 从 7 改为 8**（即 **8/10 = 80%**，
-  比现行 7/8 = 87.5% 略宽）。**已裁决**。现有 D0 的判定仍按 7/8 不变——它是 8 折口径的既有结论。
+- 代码落点：**独立折集模块** `scripts/research/walkforward_folds_v2.py`（`FOLDS_V2` / `TRAIN_START_V2=2015-07-01` / `COVERAGE_START_V2=2020-10-01` / `COVERAGE_END_V2=2025-09-30` / `MIN_PASS_FOLDS_V2=8` / `D0_TO_V2`），只复用 `Fold` dataclass。
+  **`walkforward_folds.py`（D0 折集）的常量与折表不变**；脚本通过 `--fold-set d0|v2`（默认 `d0`）选择折集。
+- 判据分母：v2 折数为 10 后，阈值取 **`MIN_PASS_FOLDS_V2=8`**（即 **8/10 = 80%**，
+  比 D0 的 7/8 = 87.5% 略宽）；`MIN_PASS_FOLDS_BY_FOLD_SET` 分档承载，v2 负超额折上限仍为 3。
+  **现有 D0 的判定仍按 7/8 不变**——它是 8 折口径的既有结论。
 
 **cap 的必要性**：`data/reader.py:598-602` 在每股可用窗口超过 `max_windows_per_code`
-时用 `np.linspace` 均匀抽样，当前 `walkforward_train.py:91` 设为 **250**。
+时用 `np.linspace` 均匀抽样，`walkforward_train.py:101` 的默认值为 **250**
+（`DEFAULT_MAX_WINDOWS_PER_CODE`），但 `--max_windows_per_code` 可显式覆盖。
 
 现有 half_year 下 cap=250 **不触发**：训练保留最多 **59 行 context**（`reader.py:271-301`，
 `context_limit = max(seq_len-1, 1)`），实际每股窗口数由**有效标签日**及缺失/上市/停牌条件决定
@@ -346,11 +351,8 @@ F1–F8 主档（100/500）的两种口径并列：
 （补充扫描：F1 窗口按每股最多 59 行 context 重算得 mean 104 / max 107 / sum 407,499，
 与冻结 407,764 差 265（约 0.065%），差异未闭合，**不作为精确复现依据**。）
 
-训练窗改到 2015-07 起后，每股可用窗口会显著超过 250，**cap 将首次生效**。
-但**新窗下 cap 剔除比例与样本总量均未实测**，不能写死具体百分比或样本数。
-因此 cap 作为**独立对比变量**：至少比 `250 / 500 / None` 三档，并在 F1（最短窗）与
-F10（最长窗）两个端点实测其有效性，不得沿用默认 250 当作"无操作"。
-（实测时应记录：每股有效标签日数、`len(valid_starts)` 裁剪前后、实际 `n_train`。）
+训练窗改到 2015-07 起后 cap 首次实际生效，三档已在 F1/F10 实测（§9）：F1 `n_train`
+250→858,750 / 500→1,684,952 / None→3,286,831；F10 250→1,250,292 / 500→2,435,056 / None→8,104,687。
 
 ---
 
@@ -509,10 +511,10 @@ periods 均为 970）。
 ### 4.6 执行逻辑事实（代码核实）
 
 **卖出规则只有一条启用**：`rank > target_size + sell_buffer`（`target_strategy.py:352`）。
-其余退出/择时开关默认全关（`runner.py:189-199`）：
+其余退出/择时开关默认全关（`runner.py:189-202`）：
 `exit_on_nonpositive=False`、`exit_threshold=0.0`、`strong_buy_threshold=0.0`、
 `min_edge=0.0`、`stop_half=None`、`stop_full=None`、`ic_gate_window=None`、`ic_gate_min_ic=None`。
-`walkforward_eval.py:638-643` 只传 `target_size` / `sell_buffer`，因此 D0 主档
+`walkforward_eval.py:766-771` 只传 `target_size` / `sell_buffer`，因此 D0 主档
 **只按排名退出**，没有任何止损、强买或 IC 门槛参与。
 
 **`stop_half` / `stop_full` 的语义（当前未启用，此处仅记录实现）**：浮亏比例
@@ -555,14 +557,14 @@ T+1 开盘执行，可卖量 = `shares − locked`。
 |---|---|---|---|
 | 1 | **预注册写 expanding，实跑 half_year**；「预注册 expanding + 当前 D0 数据」从未执行 | `未做实验`（含已记录的协议偏离） | `walkforward_prereg_20261101.md:20-22` 规定 expanding；`logs/walkforward_d0/F*/run_s42/run_identity.json` 8/8 为 `half_year`（见 §1.3）。旧 expanding 产物 `logs/walkforward/` 用的是含前视的旧 parquet `...26c3db036a26`，**不可与当前 D0 对比** |
 | 2 | **模型结构超参无搜索/敏感性证据**（`d_model` / `nhead` / `num_encoder_layers` / `cnn_kernel_sizes` / `dropout_rate` / `seq_len` 无第二组取值） | `未做实验` | `logs/**/config.json` 71 个配置中 `CNNTransformerConfig` 六项取值 **100% 一致**（256 / 8 / 4 / [1,3,5,7,10] / 0.3 / 60）。无 HPO 框架（`data/ training/ backtest/ config/ scripts/ models/ criterion/` 内 grep `optuna\|ray.tune\|hyperopt` = 0 命中）；无 `seq_len` / `dropout` 敏感性实验；无主链路 LSTM/GRU/TCN 对照（`models/` 仅 `cnn_transformer` 与同骨架 `retail_friendly`；`logs/m_research/REPORT.md` 的 LSTM/GRU/TCN 是**市场方向任务**且源码不在仓库）。**学习率有 1 组单折对照**（历史 expanding 口径，早于 D0）：`logs/seed_robust/F5/run_s42/`（lr 3e-4，best val RankIC **0.1012**，epoch 1）vs `logs/seed_robust_lr/F5/run_s42_lr1e4/`（lr 1e-4，**0.1470**，epoch 2）。配套 `logs/seed_robust_lr/eval_s42/F5/F5/backtest.json` 为 −12.60% / 超额 −18.38%，但该回测是**标签耦合窗（107 日）**、非完整日历，**无八折**。注意 D0 的 F5（half_year，`n_train=505,310`）best val RankIC 是 **0.0807**，与前两者训练集不同，**三条不可直接并列比较**。预注册主参数仍 3e-4 |
-| 3 | **退出阈值只测过 60~700**；700 以上、60 以下从未测过 | `未做实验` | `walkforward_eval.py:106-107`：`TARGET_SIZE_GRID=(60,80,100,120,150,200)`、`SELL_BUFFER_GRID=(0,200,500)` → 18 个点的阈值为 60/80/100/120/150/200/260/280/300/320/350/400/560/580/600/620/650/700，**全部互异**。见 §2.1 |
-| 4 | **18 点网格实为 1 维退出阈值扫描**，不是 2 维策略网格；`target_size` 不改变买入集合 | `认知纠偏` | 卖出条件只有 `rank > target_size + sell_buffer`（`target_strategy.py:352`），两参数只以**和**起作用。实测 504 笔 filled 买入的当日预测名次：中位 2、最大 10、最小 1，**无一落在 11–100 名**（`buy_band` 长度 60–200 远超空槽数，`target_strategy.py:463-465`） |
-| 5 | **无空仓 / 降仓 / 择时能力**（仓位逻辑写死为尽量满仓） | `已知缺陷`（结构性） | `runner.py:189-199` 的 `exit_on_nonpositive` / `strong_buy_threshold` / `min_edge` / `stop_half` / `stop_full` / `ic_gate_*` 默认全关；`walkforward_eval.py:638-643` 只传 `target_size` / `sell_buffer`。`logs/daily_exposure/daily_exposure.parquet` 971 个日度快照（2021-09-30~2025-09-30，对应 970 个收益区间）中，100% 现金仅 **2 天**（2021-09-30、2021-10-08，均在首笔成交前）；最高现金 80.48%（2022-04-06）是**卖出回款 T+1 到账 vs 买入预算取信号时点现金**的机械滞后，不是风控动作 |
+| 3 | **退出阈值只测过 60~700**；700 以上、60 以下从未测过 | `未做实验` | `walkforward_eval.py:138-139`：`TARGET_SIZE_GRID=(60,80,100,120,150,200)`、`SELL_BUFFER_GRID=(0,200,500)` → 18 个点的阈值为 60/80/100/120/150/200/260/280/300/320/350/400/560/580/600/620/650/700，**全部互异**。见 §2.1 |
+| 4 | **18 点网格实为 1 维退出阈值扫描**，不是 2 维策略网格；`target_size` 不改变买入集合 | `认知纠偏` | 卖出条件只有 `rank > target_size + sell_buffer`（`target_strategy.py:352`），两参数只以**和**起作用。实测 504 笔 filled 买入的当日预测名次：中位 2、最大 10、最小 1，**无一落在 11–100 名**（`buy_band = order_list[:target_size]`，`target_strategy.py:329`；买入名额 `target_strategy.py:463-465`） |
+| 5 | **无空仓 / 降仓 / 择时能力**（仓位逻辑写死为尽量满仓） | `已知缺陷`（结构性） | `runner.py:189-202` 的 `exit_on_nonpositive` / `strong_buy_threshold` / `min_edge` / `stop_half` / `stop_full` / `ic_gate_*` 默认全关；`walkforward_eval.py:766-771` 只传 `target_size` / `sell_buffer`。`logs/daily_exposure/daily_exposure.parquet` 971 个日度快照（2021-09-30~2025-09-30，对应 970 个收益区间）中，100% 现金仅 **2 天**（2021-09-30、2021-10-08，均在首笔成交前）；最高现金 80.48%（2022-04-06）是**卖出回款 T+1 到账 vs 买入预算取信号时点现金**的机械滞后，不是风控动作 |
 | 6 | **无分批买入 / 加仓**（`BatchedOrderStrategy` 已实现但未接入主链路） | `已知缺陷`（结构性） | `target_strategy.py:444-448` 对已占用 code 直接 `continue`。成交级实测（`logs/parvalue_v2/continuous/continuous_raw/trades.parquet`）：504 笔 filled 买入中「前一交易日已持有同代码」的加仓 = **0 笔**；同代码出现 2 次买入的 30 例，**30/30 都有一次中间 filled 卖单**（卖光后重买），无一是在持仓中加仓。`BatchedOrderStrategy` 仅被 `scripts/research/staged_policy_sweep.py:136` 使用，D0 链路未加载 |
 | 7 | **缺预测 = 永远持有**（`rank=0` 永不触发 `> target_size+sell_buffer`，退市股永久占名额） | `已知缺陷` | `target_strategy.py:352` 用 `rank_map.get(code, 0) > target_size + sell_buffer`，缺预测时 rank=0 恒不满足。F6 三只退市股占期末 **26.99% NAV**（另见 §5 原条目与 §4.2） |
-| 8 | **c6 判据用均值，产物无 median 口径**（现仅 `logs/parvalue_v2/summary.json` 有 `median_cumulative_excess_pp`） | `已知缺陷`（口径缺失）；**用户已裁决保留均值，不改中位数** | `walkforward_eval.py:888-889` `drop_best_mean = float(np.mean(ordered[1:]))`，`c6_ok = drop_best_mean > 0`。判据本体不动；中位数只作并列报告（见 §2 表） |
-| 9 | **`backtest.json` 的 `fold.train_start` 恒为 `2013-01-01` 是误导字段** | `已知缺陷`（产物误导） | 该字段来自 `fold.as_dict()` 默认折对象，不参与取数或回测决策；真实训练窗见 `run_identity.json`。`d0_fullcalendar_20261106.md:157-160` 亦有说明（另见 §1.3 警示框） |
-| 10 | **`backtest.json` 不落盘策略配置**（`stop_half` / `stop_full` / `exit_on_nonpositive` / `buy_budget_denominator` / `config_hash` 全部缺失） | `已知缺陷`（可复现性） | 实测 `primary.target` 的 35 个键中上述字段全部 absent（只有 `target_size` / `sell_buffer`）。`walkforward_eval.py:685-715` 的 payload 未含 `config_hash`；`runner.py:469` 内部算了 `_config_hash` 但未外传到 `backtest.json`。故 D0 的执行参数只能靠调用点 + 默认值反推 |
+| 8 | **c6 判据用均值，产物无 median 口径**（现仅 `logs/parvalue_v2/summary.json` 有 `median_cumulative_excess_pp`） | `已知缺陷`（口径缺失）；**用户已裁决保留均值，不改中位数** | `walkforward_eval.py:1200` `drop_best_mean = float(np.mean(ordered[1:]))`，`c6_ok = drop_best_mean > 0`。判据本体不动；中位数只作并列报告（见 §2 表） |
+| 9 | **D0 的 `backtest.json` 中 `fold.train_start` 恒为 `2013-01-01` 是误导字段** | `已知缺陷`（产物误导） | 该字段来自 `fold.as_dict()` 默认折对象，不参与取数或回测决策；D0 真实训练窗见 `run_identity.json`（v2 的 `fold` 段写的是 v2 折定义，`train_start=2015-07-01`）。`d0_fullcalendar_20261106.md:157-160` 亦有说明（另见 §1.3 警示框） |
+| 10 | **`backtest.json` 不落盘策略配置**（`stop_half` / `stop_full` / `exit_on_nonpositive` / `buy_budget_denominator` / `config_hash` 全部缺失） | `已知缺陷`（可复现性） | 实测 `primary.target` 的 35 个键中上述字段全部 absent（只有 `target_size` / `sell_buffer`）。`walkforward_eval.py:821-855` 的 payload 未含 `config_hash`；`runner.py:469` 内部算了 `_config_hash` 但未外传到 `backtest.json`。故 D0 的执行参数只能靠调用点 + 默认值反推 |
 
 **边界声明**：本清单只记录**当前事实缺口**，不构成本轮任何新实验结论；
 不因清单存在而改变「正式验收未通过」的既有判定；也对任何未做实验**不预设方向或预期结果**。
@@ -639,6 +641,10 @@ T+1 开盘执行，可卖量 = `shares − locked`。
 | | `docs/research/entry_budget_fixed_nav_20261108.md` | 建仓预算分母单因素实验（预注册 + 未晋级结果） |
 | | `docs/research/seed_robustness_20261108.md` | 种子敏感性局部诊断（F1/F5 完整日历同口径） |
 | | `docs/research/grid_stability_20261108.md` | 参数稳定性 18 点 × 8 折全量统计 |
+| **v2 协议（§9）** | `logs/cap_probe/` | cap_probe 三档 × F1/F10 共 6 个 run（`run_identity.json` / `epoch_metrics.json` / `training.log`） |
+| | `logs/v2_cap_selection.json` | cap 定选结果（`decided=true`、`selected_cap_label="None"`） |
+| | `logs/walkforward_v2/` | v2 逐折训练（`source_fingerprint.json` + `F{k}/run_s{seed}/`）；当前仅 F1 训练中 |
+| | `logs/walkforward_v2_fullcalendar/`、`logs/walkforward_v2_fullcalendar_bt/`、`logs/walkforward_v2_continuous_fullcalendar/`、`logs/walkforward_v2_neighborhood/` | v2 推理/回测/连续账户/邻域产物（**尚未生成**） |
 | **决策理由** | `docs/agent/note/proposed/process/2026-11-09-d0-retrain-protocol.md` | 下一代训练协议（2015-07 / 10 折 / bs1024 / 两类网格 / R 组不加 mask）的备选与落败原因 |
 
 ---
@@ -654,8 +660,167 @@ D0 完整日历基线**未通过正式验收**：收益非负 6/8、超额为正
 **部分因果审计（`#10`）不等于整个正式门禁通过。** 干净验收需要 2026-10-01 之后的新数据。
 结构与实验覆盖的完整缺口清单见 §5.1（含 3 类：已知缺陷 / 未做实验 / 认知纠偏）。
 
-**重训方向已定、尚未实施**：bs1024 + 训练起点 2015-07-01 + 10 折（排期已定，test 覆盖
-2020-10~2025-09，各折训练窗 4.75~9.25 年不等）+ 两类网格（§2.2）与 cap 待对比。
+**重训协议（v2）已落成代码、训练进行中**：bs1024 + 训练起点 2015-07-01 + 10 折（test 覆盖
+2020-10~2025-09，各折训练窗 4.75~9.25 年不等）+ 两类网格（§2.2）；cap 已定选 `None`。
 新协议与现有 D0 属**不同协议**，指标不可混用；但同 test 窗下可做两套协议**整体表现**的
-配对比较（不隔离单因素）。需整套重训。决策理由见
-`docs/agent/note/proposed/process/2026-11-09-d0-retrain-protocol.md`。
+配对比较（不隔离单因素）。**v2 尚未产出任何 test 结果，当前不构成任何验收结论**（§9）。
+决策理由见 `docs/agent/note/proposed/process/2026-11-09-d0-retrain-protocol.md`。
+
+---
+
+## 9. v2 协议（下一代滚动验证）
+
+本节只描述 v2 协议的当前定义、进度与口径边界；v2 的判据数值在 10 折回测产出后另立结果报告
+（`docs/research/walkforward_v2_results_<date>.md`）。**预注册原文**见
+`docs/research/walkforward_prereg_v2_20261109.md`（冻结，逐条判据以此为准）。
+
+### 9.1 协议定义
+
+- **10 折、全部为验收折**：`test` 窗拼接覆盖 **2020-10-01 ~ 2025-09-30**，两两不重叠、首尾相接，
+  全部 `test_end` 早于烧样本红线（2026-01-01），无诊断折。
+- **训练窗**：`train_start` 恒为 **2015-07-01**，从该日起 **expanding** 到 `train_end`；
+  `val` 与 `test` 各半年，`train < val < test` 且不重叠。全 10 折训练窗 **4.75~9.25 年**
+  （F1 最短、F10 最长）。
+- **训练超参（预注册冻结值）**：bs1024 / workers 4 / lr 1.2e-3（linear scaling 自 3e-4 放大 4×），
+  早停 = val RankIC（patience 5，max_epochs 50），seed 42。
+  **实际运行的 `logs/walkforward_v2/F1/run_s42/config.json` 记录 `NUM_WORKERS=2`**
+  （`v2_pipeline.py` `run_train` 默认 `num_workers=2`），与预注册 §3 冻结的 `workers=4` 不一致；
+  batch=1024 / lr=1.2e-3 / epochs=50 / patience=5 / `TRAIN_START=2015-07-01` / `MAX_WINDOWS_PER_CODE=null`
+  与预注册一致。DataLoader worker 数不改变模型与损失语义，但该偏离须在 v2 结果报告中如实单列，
+  不得静默按 4 记录。
+- **验收阈值**：**8/10（80%）**，代码常量 `MIN_PASS_FOLDS_V2=8`
+  （`scripts/research/walkforward_folds_v2.py`）、`MIN_PASS_FOLDS_BY_FOLD_SET["v2"]=8`
+  （`scripts/research/walkforward_eval.py`）；负超额折上限仍为 **3**。
+  #7 只在局部带 `{595,598,600,602,605}`（band=5，主阈值 600）内判同号；
+  网格 2 的阈值集合为 `{590,595,598,600,602,605,610}`。
+- **独立产物根**：`logs/walkforward_v2/`（训练）、`logs/walkforward_v2_fullcalendar/`（推理）、
+  `logs/walkforward_v2_fullcalendar_bt/`（回测）、`logs/walkforward_v2_continuous_fullcalendar/`、
+  `logs/walkforward_v2_neighborhood/`；**禁止写 `logs/walkforward_d0*`**。
+  注意 `walkforward_eval.py` 的 `DEFAULT_OUT_ROOT_BY_FOLD_SET["v2"]` 只到 `logs/walkforward_v2`，
+  上述回测/邻域目录由 `v2_pipeline.py` 显式传 `--out-root` 指定。
+- **折集选择**：`walkforward_train.py` / `walkforward_eval.py` / `walkforward_fullcalendar.py` /
+  `walkforward_sample_counts.py` 均支持 `--fold-set {d0,v2}`，**默认 `d0`**（既有行为不变）。
+  D0 折表模块 `walkforward_folds.py` 的常量与折定义**未改**；v2 折定义在独立模块
+  `walkforward_folds_v2.py`（`TRAIN_START_V2="2015-07-01"`、`COVERAGE_START_V2="2020-10-01"`、
+  `COVERAGE_END_V2="2025-09-30"`、`MIN_PASS_FOLDS_V2=8`、`D0_TO_V2={F1..F8→F3..F10}`）。
+
+### 9.2 与 D0 的关系
+
+- **不同协议，指标不可混用、不可换算**：折数分母（8 vs 10）、训练窗（half_year vs
+  expanding-from-2015-07）、batch/lr（256/3e-4 vs 1024/1.2e-3）、cap 是否生效均不同。
+- **D0 的既有结论不变**：判据分母仍是 8 个验收折、阈值仍是 **7/8**；联合通过 **5/8**、
+  `#8 c8_spearman_mean=0.391641`、`#9 c9_plateau_range_max=0.242634` 等全部保持原值，
+  不因 v2 的引入而改判。两套分母（7/8 与 8/10）**不可换算**。
+- **同 test 窗配对比较**：v2 的 **F3–F10** 与 D0 的 **F1–F8** 的 val/test 窗**逐位相同**
+  （`D0_TO_V2`），这是选此排期的唯一理由，可做「同一 test 窗下两套协议整体表现」的配对比较。
+  **该比较不隔离训练长度**：新旧同时差 batch、lr、cap 与训练窗长度，不可归因为单因素效果。
+
+### 9.3 当前进度
+
+> 以下为 **2026-11-09 18:10** 的产物快照。训练持续推进，引用前请以各
+> `logs/walkforward_v2/F{k}/run_s42/run_identity.json` 的齐备情况为准。
+
+- **cap 已定选**：`logs/v2_cap_selection.json` `decided=true`、`selected_cap=null`、
+  `selected_cap_label="None"`、`selection_basis="F1_val_rank_ic"`、
+  `cross_window_generalization_verified=false`。选定依据：三档均为 `feasibility_evidence="measured"`、
+  `feasible=true`（F10 实测外推总耗时 cap250 3.11h / cap500 5.14h / None 13.03h，均 ≤ 24h），
+  在可行档中 **F1 val RankIC 最高者为 None（0.106013）**，其余 250=0.099923、500=0.094369。
+  并列规则：`None > 500 > 250`（本次未触发）。
+  同目录另存 `logs/v2_cap_selection.pending.json`（`decided=false`，早期未定选快照）；
+  **以 `v2_cap_selection.json` 为准**，`v2_pipeline.py status` 也只读它。
+- **10 折训练进行中**：`logs/walkforward_v2/source_fingerprint.json` 已落盘
+  （`fingerprint_version="v1"`、`git_head=32052bf…`、`git_dirty=true`、22 个源文件全部存在且无缺失，
+  `extra.stage="train"`、`extra.cap="None"`、`extra.folds=F1..F10`）。`logs/walkforward_v2/F1/run_s42/`
+  现有 `config.json`、`training.log`、`best_model.pth`，训练按 epoch 推进；
+  **尚无 `run_identity.json` / `epoch_metrics.json`**，即 F1 尚未训练完成，F2–F10 未开始，
+  `logs/walkforward_v2/train_progress.json` 未生成。下表 `cap_probe` 记录与本次正式训练是两次独立运行。
+- **cap_probe 三档 × F1/F10 共 6 个 run 已完成**（6 个目录均有 `run_identity.json` / `epoch_metrics.json`；
+  `logs/cap_probe_status.json` 只登记其中 **5** 条，缺 `F1_cap250`，但该目录产物齐全）：
+  `n_train` / `best_epoch` / `best_score`（val RankIC）如下。
+
+| 档位 | 折 | `n_train` | `best_epoch` | `best_score`（val RankIC） |
+|---|---|---:|---:|---:|
+| cap=250 | F1 | 858,750 | 3 | 0.099923 |
+| cap=250 | F10 | 1,250,292 | 1 | 0.121312 |
+| cap=500 | F1 | 1,684,952 | 3 | 0.094369 |
+| cap=500 | F10 | 2,435,056 | 4 | 0.104538 |
+| cap=None | F1 | 3,286,831 | 6 | 0.106013 |
+| cap=None | F10 | 8,104,687 | 1 | 0.097498 |
+
+- **v2 尚未产出任何 test 结果**：没有 `logs/walkforward_v2_fullcalendar/`、没有
+  `logs/walkforward_v2_fullcalendar_bt/backtest.json`、没有 `verdict.json`。
+  **当前状态不构成任何验收结论**，也不能表述为「v2 通过/未通过」。
+
+### 9.4 cap 选择的口径边界
+
+- **只用 F1 val（严格 pre-test）**：F1 val（2020-04-01~2020-09-30）严格早于最早 test
+  （2020-10-01），是唯一可用于全局选参的折；F2–F10 的 val 均与他折 test 同窗。
+- **F10 仅作算力/样本量诊断**：F10 val 就是 F9 test，其 RankIC **不参与**全局选参；
+  F10 只提供 `n_train` 与单 epoch 实测耗时用于外推可行性。
+- **可行性门槛为冻结常量**：`CAP_BUDGET_HOURS=24.0`（10 折外推总耗时上限）、
+  `CAP_EPOCH_BUDGET=10`（外推所用 epoch 预算，依据实测早停 `best_epoch` 集中在 1–12）、
+  `CAP_MAX_EPOCHS_UPPER_BOUND=50`（训练脚本 `max_epochs` 默认值，仅披露、不参与判不可行）；
+  三值在 `v2_pipeline.py` 内与实际选参前逐值校验，不得因候选分数调整。
+- **不构成跨窗最优 cap**：F1 是最短训练窗，cap 在更长训练窗下的最优值未经验证；
+  `cross_window_generalization_verified=false` 即此含义。该选择是**开发期决策**。
+- 选择完成后不得以 test 表现反推重选。
+
+### 9.5 #8 判据的分支口径
+
+- **v2 用留一法**（`_leave_one_out_spearman`，`c8_method="leave_one_out"`）：窗口 B 为
+  **其余 9 折**同参数均值（不含本折），避免自包含。
+- **v2 要求 10 折齐备**：`c8_required_folds=10`；任一折 Spearman 未定义即 `c8_status="undefined"`、
+  `c8_ok=false`；有效折数不足 10 不得判通过（`walkforward_eval.py:1231-1252`）。
+- **D0 保持原算法**（`c8_method="cross_fold_mean_inclusive"`）：跨折均值**含本折**，
+  冻结值 `c8_spearman_mean=0.391641`、`c8_ok=false` 不变；D0 的留一法结果只作
+  独立诊断字段 `c8_loo_diagnostic`（`not_used_for_judgement=true`）。
+- `c8_required_folds` / `c8_status` / `c8_detail.undefined_folds` 三个字段在代码的两条分支上都会写出
+  （`walkforward_eval.py:1272-1291`）。注意冻结产物 `logs/walkforward_d0_fullcalendar_bt/summary.json`
+  由更早版本代码生成，**`c8_method` / `c8_required_folds` / `c8_status` / `c8_detail` 均不存在**
+  （只有 `c8_spearman_by_fold` / `c8_spearman_mean=0.391640866873065` / `c8_ok=false`）；
+  重跑 `summarize` 才会补出，**不得据冻结文件缺字段推断 D0 走了 v2 分支**。
+
+### 9.6 ST 过滤的定位（不进入主档）
+
+- **主档（验收口径）不启用任何策略层新买入资格过滤**；`v2_pipeline.py` 的 `backtest` 默认不开
+  `--st-filter`，全部判据只在主档判定。
+- **ST 过滤是独立策略诊断臂**：`--with-st-filter` 的结果写
+  `logs/walkforward_v2_fullcalendar_bt_stfilter/`，与主档目录永不混放，不参与判据。
+- 实现 `backtest/cnn_adapter/st_filter.py`：`StFilterConfig` 默认
+  `lookback_days=10`（自然日闭区间窗口）、`block_st=True`、`block_pause=True`、
+  `block_suspended_same_day=True`、**`block_delist_risk=False`**。
+- **只过滤新买入候选**：经 `buy_eligible_lookup` 注入 `CnnTargetOrderStrategy`，
+  不强制卖出已有持仓、不改排名与退出判定；窗口内无任何记录时**放行**（缺行不推断）。
+- 与执行层 `st_policy`（`roster`/`strict`，作用于成交拒单）是两套不同机制，互不替代。
+- **`是否退市风险警示` 列实测为分红除权日语义**（28,828/28,892 = 99.78% 与 `dividend.除权除息日`
+  同码同日匹配），故该列默认关闭；开启等于在分红季误拦正常蓝筹。
+- **ST 过滤≠ST 门禁解除**：执行状态门禁 `formal_execution_gate_passed` 恒 False，
+  窗口规则是代理、缺行放行与执行层 `strict` 的 fail-closed 相反；拦住 2 只退市股不构成完备风控。
+
+### 9.7 开发期已知消费（如实披露）
+
+- **F10 val 已被读取**：cap 对比实验在协议修订前已训练并读取 F10 的 val RankIC
+  （cap250 0.121312、cap500 0.104538）。
+- **协议在 F1 分数已知后修订**：预注册两次修订（15:00 修订 §4.2–§4.5 与 §5.2；
+  16:20 新增 §5.2.1/§5.2.2）均发生在 F1 三档 val RankIC 已知
+  （0.099923/0.094369/0.106013）之后，且两次修订均在任何 v2 test 开跑之前。
+- 因此**不得声称全历史数据从未参与开发**；v2 的 #1–#9 属**假设性机制回测**，
+  正式验收需 **2026-09-30 之后的新数据**另行验证。
+
+### 9.8 未解除门禁（与 D0 相同，v2 不改变）
+
+- **执行状态门禁**：`formal_execution_gate_passed=False`、`st_verification="unverifiable"`。
+- **行业 PIT 前视**：申万 2021 版新增行业被回溯到 1999 年。
+- **税务**：`dividend_tax_status="pretax"`，税后口径未达成。
+  账面 NAV 收益不等于真实税后收益，以上三项解除前不得声称「正式执行通过」。
+
+### 9.9 v2 工具链
+
+| 脚本 | 作用 |
+|---|---|
+| `scripts/research/walkforward_folds_v2.py` | v2 折定义与一致性校验（10 折、`TRAIN_START_V2`、覆盖区间、`D0_TO_V2`）；只定义不训练 |
+| `scripts/research/v2_pipeline.py` | 全流程编排，子命令 `status` / `select-cap` / `train` / `infer` / `backtest` / `continuous` / `neighborhood` / `summary` / `all`；每阶段幂等，`select-cap` 禁止读 test 窗产物，`summary` 以邻域齐备为硬门禁 |
+| `scripts/research/run_fingerprint.py` | 源文件 + 环境指纹快照（`FINGERPRINT_VERSION="v1"`、`SOURCE_FILES` 共 **22** 个文件），各阶段开始落 `source_fingerprint.json` |
+| `backtest/cnn_adapter/st_filter.py` | 策略层「新买入资格」过滤（诊断臂专用）；`StFilterConfig` 见 §9.6 |
+| 其他 | `walkforward_train.py` / `walkforward_eval.py` / `walkforward_fullcalendar.py` / `walkforward_sample_counts.py` 均带 `--fold-set {d0,v2}`（默认 `d0`） |
+

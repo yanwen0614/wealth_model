@@ -1,0 +1,1687 @@
+"""v2 协议全流程编排（cap 选择 → 10 折训练 → 完整日历推理 → 10 折回测 → 连续账户 → 判据汇总）。
+
+本模块只做**编排与断点续跑**，不复制任何训练/推理/回测/判据逻辑：
+
+- 训练：``scripts.research.walkforward_train``（``--fold-set v2``）；
+- 完整日历推理：``scripts.research.walkforward_fullcalendar``（``--fold-set v2``）；
+- 单折回测与判据：``scripts.research.walkforward_eval``（``--fold-set v2``）；
+- 连续账户：``scripts.research.walkforward_continuous``。
+
+协议口径见 ``docs/research/walkforward_prereg_v2_20261109.md``（下称「预注册」）。
+产物一律落在 ``logs/walkforward_v2*``；本模块**禁止**写 ``logs/walkforward_d0*``。
+
+``select-cap`` 的信息边界（预注册 §4.2–§4.4）：**全局选参只用 F1 的 val RankIC**
+（F1 val 严格早于最早 test）；F10 只提供 ``n_train`` 与单 epoch 耗时，用于算力与样本量
+可行性诊断，其 val 就是 F9 test，**不参与全局选参**。实现上加三道闸：
+1. 读取前用 ``_guard_read_path`` 拒绝任何落在 ``logs/walkforward_v2_fullcalendar*``
+   之下的路径；
+2. 记录本次 select-cap 实际读取的路径清单，事后复查（``read_paths`` 字段）；
+3. 结束前自检预注册文本仍含「F1 val RankIC 最高」「F10」「不参与全局选参」，
+   防止文档与代码再次漂移。
+
+串行约束（本机 16GB 内存瓶颈）：``train`` 一次只跑一折，启动前可用内存低于阈值时等待。
+
+口径要点：
+- ``backtest`` 主口径**默认不开** ``--st-filter``；``--with-st-filter`` 的结果写
+  ``logs/walkforward_v2_fullcalendar_bt_stfilter``（显式 ``--out-root`` 时自动追加
+  ``_stfilter`` 后缀），两套口径永不混放。
+- ``summary`` 是**硬门禁**：预注册 §5.1/§5.2 的 #7/#8/#9 只在显式阈值网格
+  （590…610，band=5）上成立，因此 10 折邻域产物缺一即拒绝出判定，**不**回退到
+  18 点 target×buffer 网格（那会重新引入 D0 语义混杂缺陷）。
+- ``#10`` 因果性由固定 4 个 unittest 模块承载：``summary --causality-verified`` 会
+  **实际运行**它们并记录结果，任一失败即拒绝置位。
+- 连续账户复用 ``walkforward_continuous``（该脚本无 ``--fold-set``）：``fold_slices``
+  标签与 ``benchmark_declared_span`` 都是 D0 折表口径，产物里写 ``fold_set_caveat``
+  并在 stdout 告警；v2 基准只认 ``benchmark_strategy_span``。
+
+用法：
+  uv run --project . python -m scripts.research.v2_pipeline status
+  uv run --project . python -m scripts.research.v2_pipeline select-cap
+  uv run --project . python -m scripts.research.v2_pipeline train --cap 250 --dry-run
+  uv run --project . python -m scripts.research.v2_pipeline infer --dry-run
+  uv run --project . python -m scripts.research.v2_pipeline backtest --dry-run
+  uv run --project . python -m scripts.research.v2_pipeline continuous --dry-run
+  uv run --project . python -m scripts.research.v2_pipeline neighborhood --dry-run
+  uv run --project . python -m scripts.research.v2_pipeline summary
+  uv run --project . python -m scripts.research.v2_pipeline all --dry-run
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from scripts.research import run_fingerprint as rf
+from scripts.research.walkforward_folds_v2 import (
+    COVERAGE_END_V2,
+    COVERAGE_START_V2,
+    FOLD_NAMES_V2,
+    MIN_PASS_FOLDS_V2,
+)
+
+__all__ = [
+    "CAUSALITY_EVIDENCE_MODULES",
+    "CAP_BUDGET_HOURS",
+    "CAP_EPOCH_BUDGET",
+    "CAP_MAX_EPOCHS_UPPER_BOUND",
+    "CommandError",
+    "SOURCE_FINGERPRINT_FILES",
+    "TestIsolationError",
+    "available_memory_gb",
+    "backtest_root",
+    "collect_causality_evidence",
+    "run_all",
+    "run_backtest",
+    "run_continuous",
+    "run_infer",
+    "run_neighborhood",
+    "run_summary",
+    "run_train",
+    "run_unittest_module",
+    "select_cap",
+    "stage_status",
+    "wait_for_memory",
+]
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+DEFAULT_CAP_PROBE_ROOT = REPO_ROOT / "logs" / "cap_probe"
+DEFAULT_WINDOW_COUNTS_DIR = REPO_ROOT / "logs"
+DEFAULT_CAP_SELECTION = REPO_ROOT / "logs" / "v2_cap_selection.json"
+DEFAULT_TRAIN_ROOT = REPO_ROOT / "logs" / "walkforward_v2"
+DEFAULT_FULLCALENDAR_ROOT = REPO_ROOT / "logs" / "walkforward_v2_fullcalendar"
+DEFAULT_BT_ROOT = REPO_ROOT / "logs" / "walkforward_v2_fullcalendar_bt"
+DEFAULT_BT_STFILTER_ROOT = REPO_ROOT / "logs" / "walkforward_v2_fullcalendar_bt_stfilter"
+DEFAULT_CONTINUOUS_ROOT = REPO_ROOT / "logs" / "walkforward_v2_continuous_fullcalendar"
+DEFAULT_NEIGHBORHOOD_ROOT = REPO_ROOT / "logs" / "walkforward_v2_neighborhood"
+
+# cap 候选档（预注册 §4.1）；标签同时用于 cap_probe 目录名 ``<fold>_cap<label>``。
+CAP_CANDIDATES: tuple[tuple[int | None, str], ...] = ((250, "250"), (500, "500"), (None, "None"))
+# 预注册 §4.3 的两种用途必须分开：
+# - F1（最短训练窗）：唯一可用于**全局 cap 选择**的折，val 严格早于最早 test；
+# - F10（最长训练窗）：仅用于算力/样本量可行性诊断，val = F9 test，不参与选参。
+PRIMARY_FOLD_FOR_CAP = "F1"
+DIAGNOSTIC_FOLD_FOR_CAP = "F10"
+# cap_probe 需要读取的全部折（F1 选参 + F10 诊断）。
+PROBE_FOLDS: tuple[str, ...] = (PRIMARY_FOLD_FOR_CAP, DIAGNOSTIC_FOLD_FOR_CAP)
+# 预注册 §4.4/§4.6：外推总耗时上限（小时）。超过即判 over_budget。
+CAP_BUDGET_HOURS = 24.0
+# 预注册 §4.4/§4.6：外推所用 epoch 预算。依据实测早停 best_epoch 集中在 1–12。
+CAP_EPOCH_BUDGET = 10
+# 理论上界：训练脚本 max_epochs 默认 50，仅用于披露，不参与判不可行。
+CAP_MAX_EPOCHS_UPPER_BOUND = 50
+
+# 历史命名别名：保持既有调用点与测试可读性，值必须与上面三个冻结常量逐值一致。
+DEFAULT_BUDGET_HOURS = CAP_BUDGET_HOURS
+DEFAULT_EPOCH_BUDGET = CAP_EPOCH_BUDGET
+MAX_EPOCHS_UPPER_BOUND = CAP_MAX_EPOCHS_UPPER_BOUND
+# 无 training.log 可测时的单 epoch 耗时兜底（秒）；仅用于「成本暂定」展示，
+# 不能作为预注册 §4.4 要求的实测依据，因此带兜底值的档不参与选定。
+FALLBACK_EPOCH_SECONDS: dict[int | None, float] = {250: 132.0, 500: 150.0, None: 280.0}
+# 成本证据等级（预注册 §4.4 只接受 F10 实测耗时）。
+_COST_EVIDENCE_LABEL: dict[str, str] = {
+    "measured_only": "F10 实测耗时",
+    "mixed_with_fallback": "部分端点用兜底估计",
+    "unavailable": "无可用耗时",
+}
+# 排除原因（必须区分「证据不足」与「算力不可行」，二者不得混写）。
+EXCLUDED_INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+EXCLUDED_OVER_BUDGET = "over_budget"
+_EXCLUDED_REASON_LABEL: dict[str, str] = {
+    EXCLUDED_INSUFFICIENT_EVIDENCE:
+        "证据不足（F1 选参缺失，或 F10 的 n_train / 单 epoch 耗时未实测，非算力排除）",
+    EXCLUDED_OVER_BUDGET: "超出预算（外推 10 折总耗时 > 预算）",
+}
+# 预注册一致性自检锚点（预注册 §4.2–§4.5）：缺任一即说明文档与代码漂移。
+PREREG_REQUIRED_PHRASES: tuple[str, ...] = (
+    "F1 val RankIC 最高",
+    "F10",
+    "不参与全局选参",
+)
+# 预注册 §4.6 冻结的可行性门槛参数：文本必须逐值声明，代码常量必须与之一致。
+CAP_PREREG_ANCHORS: tuple[str, ...] = ("24 小时", "10")
+# §4.6 小节标题：确保门槛声明落在版本化小节，而不是散落在 §4.4 正文。
+CAP_PREREG_SECTION = "### 4.6 可行性门槛的版本化参数"
+
+# cap 并列时的优先级：None > 500 > 250（预注册 §4.4 第 4 条）。
+_CAP_RANK: dict[int | None, int] = {250: 1, 500: 2, None: 3}
+
+# 预注册 §7.1 因果性的固定证据清单（4 个 unittest 模块；#10 只能由它们承载）。
+CAUSALITY_EVIDENCE_MODULES: tuple[str, ...] = (
+    "tests.unit.data.test_identity",
+    "tests.unit.data.test_causality_truncation",
+    "tests.unit.scripts.test_walkforward_signals",
+    "tests.unit.data.test_transform_kernel",
+)
+# verdict.json 的源文件指纹清单：单 git_head 无法重建，必须逐文件锁定。
+# 与 ``run_fingerprint.SOURCE_FILES`` 同源，避免两份清单漂移。
+SOURCE_FINGERPRINT_FILES: tuple[str, ...] = rf.SOURCE_FILES
+PREREG_PATH = REPO_ROOT / "docs" / "research" / "walkforward_prereg_v2_20261109.md"
+# 连续账户产物的口径缺陷：walkforward_continuous 无 --fold-set（不改该脚本，只标注）。
+CONTINUOUS_FOLD_SET_CAVEAT = (
+    "walkforward_continuous 无 --fold-set，fold_slices 标签为 D0-F1..F8，"
+    "benchmark_declared_span 为 D0 窗口径，v2 基准不可直接引用")
+
+# select-cap 读取隔离：任何落在该前缀下的目录名都视为 test 窗产物。
+FORBIDDEN_READ_PREFIXES: tuple[str, ...] = ("walkforward_v2_fullcalendar",)
+
+_EPOCH_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d+\s+\[INFO\]\s+epoch\s+(\d+)/")
+_TEST_SUMMARY_LINE = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
+
+
+class CommandError(RuntimeError):
+    """子进程返回非零退出码。"""
+
+
+class TestIsolationError(RuntimeError):
+    """select-cap 试图读取 test 窗产物（预注册 §4.2 明令禁止）。"""
+
+
+# --------------------------------------------------------------------------- #
+# 基础工具
+# --------------------------------------------------------------------------- #
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _write_json(path: Path, payload: dict[str, Any]) -> Path:
+    _assert_not_d0(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def _assert_not_d0(path: str | Path) -> None:
+    """写保护：复用 ``run_fingerprint.assert_writable`` 的同一份冻结前缀清单。
+
+    保持抛 ``ValueError`` 的历史契约（调用点与既有测试约定），异常文本沿用
+    ``FrozenPathWriteError`` 的说明。
+    """
+    try:
+        rf.assert_writable(path)
+    except rf.FrozenPathWriteError as exc:
+        raise ValueError(str(exc)) from exc
+
+
+def _guard_read_path(path: str | Path) -> Path:
+    """select-cap 专用读路径闸：命中 test 窗产物前缀即 raise。"""
+    resolved = Path(path).resolve()
+    for part in resolved.parts:
+        if any(part.startswith(prefix) for prefix in FORBIDDEN_READ_PREFIXES):
+            raise TestIsolationError(
+                f"select-cap 禁止读取 test 窗产物（预注册 §4.2）：{resolved}")
+    return resolved
+
+
+def _read_json_guarded(path: Path, read_log: list[str]) -> dict[str, Any]:
+    resolved = _guard_read_path(path)
+    read_log.append(str(resolved))
+    return json.loads(resolved.read_text(encoding="utf-8"))
+
+
+def _git_head() -> str | None:
+    """当前 git HEAD；不可用时返回 None（只作辅助定位，指纹以逐文件 sha256 为准）。"""
+    try:
+        proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(REPO_ROOT),
+                              capture_output=True, text=True, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.strip() or None
+
+
+def _sha256_file(path: Path) -> str | None:
+    """文件 sha256；不存在返回 None（缺失必须显式暴露，不能静默省略）。"""
+    if not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _source_fingerprints() -> dict[str, dict[str, Any]]:
+    """``verdict.json`` 的源文件指纹：单 git_head 不足以重建，必须逐文件锁定。"""
+    fingerprints: dict[str, dict[str, Any]] = {}
+    for relative in SOURCE_FINGERPRINT_FILES:
+        path = REPO_ROOT / relative
+        fingerprints[relative] = {
+            "sha256": _sha256_file(path),
+            "exists": path.is_file(),
+            "bytes": path.stat().st_size if path.is_file() else None,
+        }
+    return fingerprints
+
+
+def _write_stage_fingerprint(out_dir: Path, stage: str, **context: Any) -> Path:
+    """阶段开始时落 ``source_fingerprint.json``（dry-run 不写盘）。
+
+    代码基线恒为仓库根（``REPO_ROOT``），与阶段产物目录无关；``context`` 记录
+    stage / cap / seed / fold 等本次跑批参数。
+    """
+    _assert_not_d0(out_dir)
+    extra = {"stage": stage, **context}
+    path = rf.write_fingerprint(out_dir, extra=extra, root=REPO_ROOT)
+    print(f"[fingerprint] {stage} 源码指纹已写入 {path}", flush=True)
+    return path
+
+
+def available_memory_gb() -> float:
+    """当前可用物理内存（GB）；无法判定时返回 inf（不阻塞）。"""
+    if sys.platform == "win32":
+        import ctypes
+
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = _MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+        return float(status.ullAvailPhys) / (1024 ** 3)
+    try:
+        pages = os.sysconf("SC_AVPHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        return float(pages * page_size) / (1024 ** 3)
+    except (AttributeError, ValueError, OSError):
+        return float("inf")
+
+
+def wait_for_memory(min_free_gb: float, *, poll_seconds: float = 60.0,
+                    timeout_seconds: float = 6 * 3600.0) -> float:
+    """可用内存低于阈值时轮询等待；超时 raise（不静默继续）。"""
+    waited = 0.0
+    while True:
+        free_gb = available_memory_gb()
+        if free_gb >= min_free_gb:
+            return free_gb
+        if waited >= timeout_seconds:
+            raise RuntimeError(
+                f"等待可用内存超时：当前 {free_gb:.2f}GB < 阈值 {min_free_gb:.2f}GB")
+        print(f"[memory] 可用 {free_gb:.2f}GB < {min_free_gb:.2f}GB，"
+              f"{poll_seconds:.0f}s 后重试", flush=True)
+        time.sleep(poll_seconds)
+        waited += poll_seconds
+
+
+def run_command(cmd: list[str | Path], *, dry_run: bool = False,
+                cwd: Path | None = None) -> int:
+    """执行子进程；dry-run 只打印命令。任何非零退出码都 raise。"""
+    rendered = [str(item) for item in cmd]
+    if dry_run:
+        print(f"[dry-run] {' '.join(rendered)}", flush=True)
+        return 0
+    print(f"[run] {' '.join(rendered)}", flush=True)
+    proc = subprocess.run(rendered, cwd=str(cwd or REPO_ROOT), check=False)
+    if proc.returncode != 0:
+        raise CommandError(f"命令失败 rc={proc.returncode}: {' '.join(rendered)}")
+    return proc.returncode
+
+
+def _resolve_folds(folds: list[str] | None) -> list[str]:
+    if not folds:
+        return list(FOLD_NAMES_V2)
+    unknown = [name for name in folds if name.upper() not in FOLD_NAMES_V2]
+    if unknown:
+        raise ValueError(f"未知折名 {unknown}，可选 {list(FOLD_NAMES_V2)}")
+    return [name.upper() for name in folds]
+
+
+def _cap_label(cap: int | None) -> str:
+    return "None" if cap is None else str(cap)
+
+
+def _cap_cli_value(cap: int | None) -> str:
+    return "0" if cap is None else str(int(cap))
+
+
+def _parse_cap(value: str | int | None) -> int | None:
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if text in ("none", "null", "0", "0.0"):
+        return None
+    cap = int(text)
+    if cap <= 0:
+        return None
+    return cap
+
+
+def _best_metrics(run_dir: Path) -> dict[str, Any] | None:
+    """读 ``epoch_metrics.json`` 的 best_epoch / best val RankIC（不存在返回 None）。"""
+    path = run_dir / "epoch_metrics.json"
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    best_epoch = payload.get("best_epoch")
+    best_rank_ic: float | None = None
+    for record in payload.get("history") or []:
+        if record.get("epoch") == best_epoch:
+            value = record.get("val_rank_ic")
+            best_rank_ic = float(value) if value is not None else None
+            break
+    if best_rank_ic is None and payload.get("metric") == "rank_ic":
+        score = payload.get("best_score")
+        best_rank_ic = float(score) if score is not None else None
+    return {
+        "best_epoch": best_epoch,
+        "best_val_rank_ic": best_rank_ic,
+        "epochs_run": payload.get("epochs_run"),
+        "metric": payload.get("metric"),
+    }
+
+
+def _measured_epoch_seconds(log_path: Path) -> float | None:
+    """从 training.log 的 epoch 行时间戳估计单 epoch 墙钟（相邻 epoch 间隔中位数）。"""
+    if not log_path.is_file():
+        return None
+    stamps: list[float] = []
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        match = _EPOCH_LINE.match(line)
+        if not match:
+            continue
+        try:
+            parsed = datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+        stamps.append(parsed.timestamp())
+    if len(stamps) < 2:
+        return None
+    diffs = [later - earlier for earlier, later in zip(stamps, stamps[1:])]
+    diffs = [value for value in diffs if value > 0]
+    if not diffs:
+        return None
+    diffs.sort()
+    return float(diffs[len(diffs) // 2])
+
+
+# --------------------------------------------------------------------------- #
+# select-cap
+# --------------------------------------------------------------------------- #
+def _load_window_counts(counts_dir: Path, cap: int | None, read_log: list[str]) -> dict[str, int] | None:
+    name = "none" if cap is None else str(cap)
+    path = counts_dir / f"v2_cap_probe_{name}.json"
+    if not path.is_file():
+        return None
+    payload = _read_json_guarded(path, read_log)
+    folds = payload.get("folds") or {}
+    counts: dict[str, int] = {}
+    for fold_name, row in folds.items():
+        value = row.get("windows_after_downsample")
+        if value is not None:
+            counts[str(fold_name)] = int(value)
+    return counts or None
+
+
+def _estimate_total_hours(window_counts: dict[str, int] | None,
+                          per_window_seconds: float | None,
+                          epoch_budget: int) -> float | None:
+    if not window_counts or per_window_seconds is None:
+        return None
+    total_windows = sum(window_counts.values())
+    return total_windows * float(per_window_seconds) * int(epoch_budget) / 3600.0
+
+
+def select_cap(*, cap_probe_root: Path = DEFAULT_CAP_PROBE_ROOT,
+               window_counts_dir: Path = DEFAULT_WINDOW_COUNTS_DIR,
+               seed: int = 42,
+               epoch_budget: int = DEFAULT_EPOCH_BUDGET,
+               budget_hours: float = DEFAULT_BUDGET_HOURS,
+               epoch_seconds_override: dict[int | None, float] | None = None,
+               selection_path: Path | None = DEFAULT_CAP_SELECTION,
+               prereg_path: Path | None = PREREG_PATH,
+               dry_run: bool = False) -> dict[str, Any]:
+    """按预注册 §4.4 选 cap：只用 F1 val RankIC，F10 仅做算力/样本量诊断。
+
+    返回并（非 dry-run 时）写入 ``logs/v2_cap_selection.json``。
+    """
+    # 预注册 §4.6：可行性门槛必须与文档冻结值逐值一致，不得因候选分数调整。
+    if CAP_BUDGET_HOURS != 24.0 or CAP_EPOCH_BUDGET != 10:
+        raise RuntimeError(
+            f"可行性门槛常量与预注册 §4.6 冻结值不符："
+            f"CAP_BUDGET_HOURS={CAP_BUDGET_HOURS}（应 24.0）、"
+            f"CAP_EPOCH_BUDGET={CAP_EPOCH_BUDGET}（应 10）")
+    # 正式预注册文本必须逐值声明门槛（与常量双向锁定）；自定义样例文件不承载冻结值。
+    _assert_prereg_has_cap_anchors(PREREG_PATH)
+    read_log: list[str] = []
+    caps_payload: dict[str, Any] = {}
+
+    for cap, label in CAP_CANDIDATES:
+        fold_records: dict[str, Any] = {}
+        window_counts = _load_window_counts(window_counts_dir, cap, read_log)
+        for fold_name in PROBE_FOLDS:
+            tag = f"{fold_name}_cap{label}"
+            run_dir = cap_probe_root / tag / fold_name / f"run_s{seed}"
+            metrics_path = run_dir / "epoch_metrics.json"
+            identity_path = run_dir / "run_identity.json"
+            record: dict[str, Any] = {"tag": tag, "run_dir": str(run_dir),
+                                      "complete": False}
+            if metrics_path.is_file() and identity_path.is_file():
+                metrics = _read_json_guarded(metrics_path, read_log)
+                identity = _read_json_guarded(identity_path, read_log)
+                best_epoch = metrics.get("best_epoch")
+                best_rank_ic: float | None = None
+                for row in metrics.get("history") or []:
+                    if row.get("epoch") == best_epoch:
+                        value = row.get("val_rank_ic")
+                        best_rank_ic = float(value) if value is not None else None
+                        break
+                if best_rank_ic is None and metrics.get("metric") == "rank_ic":
+                    score = metrics.get("best_score")
+                    best_rank_ic = float(score) if score is not None else None
+                record.update({
+                    "complete": best_rank_ic is not None,
+                    "best_epoch": best_epoch,
+                    "best_val_rank_ic": best_rank_ic,
+                    "n_train": identity.get("n_train"),
+                    "epochs_run": metrics.get("epochs_run"),
+                })
+            else:
+                missing = [str(path.name) for path in (metrics_path, identity_path)
+                           if not path.is_file()]
+                record["missing"] = missing
+
+            log_path = run_dir / "training.log"
+            epoch_seconds = _measured_epoch_seconds(log_path)
+            source = "measured"
+            if epoch_seconds is None:
+                epoch_seconds = (epoch_seconds_override or {}).get(cap)
+                source = "override" if epoch_seconds is not None else "unavailable"
+                if epoch_seconds is None:
+                    epoch_seconds = FALLBACK_EPOCH_SECONDS.get(cap)
+                    source = "fallback_estimate" if epoch_seconds is not None else "unavailable"
+            record["epoch_seconds"] = epoch_seconds
+            record["epoch_seconds_source"] = source
+            # 样本量分母：优先 run_identity 的实测 n_train；run 尚未落盘时用
+            # 样本量探针中该折的 windows_after_downsample 作预期样本量。
+            if record.get("n_train") is None and window_counts is not None:
+                record["n_train"] = window_counts.get(fold_name)
+                record["n_train_source"] = "window_counts_expected"
+            elif record.get("n_train") is not None:
+                record["n_train_source"] = "run_identity"
+            fold_records[fold_name] = record
+
+        primary = fold_records[PRIMARY_FOLD_FOR_CAP]
+        diagnostic = fold_records[DIAGNOSTIC_FOLD_FOR_CAP]
+        # 选参信息只有 F1 val RankIC；F1 缺失或未完成 → 该档不可选。
+        primary_complete = bool(primary["complete"])
+        primary_rank_ic: float | None = primary.get("best_val_rank_ic")
+        # 可行性诊断只用 F10 的 n_train 与单 epoch 实测耗时；预注册 §4.4 第 1 条
+        # 明确 n_train「以 run_identity.json 为准」，探针预期样本量不算实测。
+        diagnostic_source = diagnostic.get("epoch_seconds_source")
+        diagnostic_epoch_seconds = diagnostic.get("epoch_seconds")
+        diagnostic_n_train = diagnostic.get("n_train")
+        diagnostic_n_train_source = diagnostic.get("n_train_source")
+        if diagnostic_source == "measured":
+            cost_evidence = "measured_only"
+        elif diagnostic_source == "unavailable":
+            cost_evidence = "unavailable"
+        else:
+            cost_evidence = "mixed_with_fallback"
+        feasibility_measured = bool(
+            diagnostic_source == "measured"
+            and diagnostic_n_train_source == "run_identity")
+        per_window_seconds = None
+        if (feasibility_measured and diagnostic_epoch_seconds is not None
+                and diagnostic_n_train):
+            per_window_seconds = (float(diagnostic_epoch_seconds)
+                                  / float(diagnostic_n_train))
+        estimated_hours = _estimate_total_hours(
+            window_counts, per_window_seconds, epoch_budget)
+        estimated_hours_max = _estimate_total_hours(
+            window_counts, per_window_seconds, MAX_EPOCHS_UPPER_BOUND)
+        feasible = None if estimated_hours is None else bool(estimated_hours <= budget_hours)
+        # 预注册 §4.4 第 1 条要求「给出实测依据」：F10 的 n_train 与单 epoch 耗时
+        # 任一不是实测，该档判 feasibility_evidence="missing"，不参与选定。
+        feasibility_evidence = "measured" if feasibility_measured else "missing"
+        selection_eligible = bool(
+            primary_complete and primary_rank_ic is not None
+            and feasible is True and feasibility_evidence == "measured")
+
+        # 仅披露用（旧「两端点算术平均」口径已废弃为诊断字段，不参与选择）。
+        disclosed = [record["best_val_rank_ic"]
+                     for record in fold_records.values()
+                     if record.get("complete")
+                     and record.get("best_val_rank_ic") is not None]
+        diagnostic_mean_ic = (
+            float(sum(disclosed) / len(disclosed)) if disclosed else None)
+
+        caps_payload[label] = {
+            "cap": cap,
+            "cap_label": label,
+            "folds": fold_records,
+            "primary_fold": PRIMARY_FOLD_FOR_CAP,
+            "primary_fold_complete": primary_complete,
+            "selection_rank_ic": primary_rank_ic,
+            "diagnostic_fold": DIAGNOSTIC_FOLD_FOR_CAP,
+            "diagnostic_n_train": diagnostic_n_train,
+            "diagnostic_n_train_source": diagnostic_n_train_source,
+            "diagnostic_epoch_seconds": diagnostic_epoch_seconds,
+            "diagnostic_epoch_seconds_source": diagnostic_source,
+            "diagnostic_mean_val_rank_ic": diagnostic_mean_ic,
+            "not_used_for_selection": True,
+            "window_counts_available": window_counts is not None,
+            "per_window_epoch_seconds": per_window_seconds,
+            "estimated_total_hours": estimated_hours,
+            "estimated_total_hours_at_max_epochs": estimated_hours_max,
+            "feasible": feasible,
+            "cost_evidence": cost_evidence,
+            "feasibility_evidence": feasibility_evidence,
+            "selection_eligible": selection_eligible,
+        }
+
+    # 逐档给出排除原因：证据不足与算力不可行必须分开，禁止混写。
+    for item in caps_payload.values():
+        reasons: list[str] = []
+        if not item["primary_fold_complete"] or item["feasibility_evidence"] != "measured":
+            reasons.append(EXCLUDED_INSUFFICIENT_EVIDENCE)
+        if item["feasible"] is False:
+            reasons.append(EXCLUDED_OVER_BUDGET)
+        item["excluded_reasons"] = reasons
+        item["excluded_reason"] = reasons[0] if reasons else None
+
+    # 证据闸：任一候选档缺 F10 实测（run_identity 的 n_train + 实测 epoch 耗时）
+    # 就整体不得定选 —— 否则「谁先跑完」会变成选参依据（规则缺陷）。
+    missing_evidence = [
+        label for label, item in caps_payload.items()
+        if item["feasibility_evidence"] != "measured"]
+    over_budget = [
+        label for label, item in caps_payload.items()
+        if item["feasible"] is False]
+    f1_incomplete = [
+        label for label, item in caps_payload.items()
+        if not item["primary_fold_complete"]]
+
+    # 只有「全部候选档都拿到实测证据」时才允许进入选参。
+    eligible = [
+        (item["cap"], item["selection_rank_ic"])
+        for item in caps_payload.values()
+        if item["selection_eligible"]
+    ]
+
+    selected_cap: int | None = None
+    decided = False
+    blocking: dict[str, list[str]] = {
+        "missing_evidence": missing_evidence,
+        "over_budget": over_budget,
+    }
+    if missing_evidence:
+        decided = False
+        reason = (
+            "未定选：候选档 " + str(missing_evidence)
+            + " 缺 F10 实测证据（非算力不可行），不得据此选参。")
+    elif eligible:
+        best_primary = max(score for _, score in eligible)
+        tied = [cap for cap, score in eligible if abs(score - best_primary) <= 1e-12]
+        selected_cap = max(tied, key=lambda item: _CAP_RANK[item])
+        decided = True
+        tie_note = "（并列取更大 cap 规则已触发）" if len(tied) > 1 else ""
+        reason = (
+            f"可行档中 F1 val RankIC 最高：cap={_cap_label(selected_cap)} "
+            f"(F1 val RankIC {best_primary:.6f}){tie_note}。判据：预注册 §4.4 第 3/4 条；"
+            f"不构成跨窗最优 cap。")
+    else:
+        decided = False
+        missing_parts: list[str] = []
+        for cap, label in CAP_CANDIDATES:
+            item = caps_payload[label]
+            if not item["primary_fold_complete"]:
+                missing_parts.append(
+                    f"cap={label} {PRIMARY_FOLD_FOR_CAP} 选参未完成（证据不足）")
+            if item["feasible"] is False:
+                missing_parts.append(f"cap={label} 预算内不可行（over_budget）")
+            if item["feasible"] is None:
+                missing_parts.append(f"cap={label} 成本无法判定（证据不足）")
+        reason = ("尚未定选：不满足预注册 §4.4 的可选条件（"
+                  + "；".join(missing_parts or ["无可行档"]) + "）。")
+
+    # 物理隔离「先跑完者胜」：decided=True 时所有候选档必须都有实测证据。
+    _assert_decision_consistent(decided, caps_payload)
+    if not decided:
+        selected_cap = None
+
+    payload: dict[str, Any] = {
+        "generated_at": _now(),
+        "rule": ("预注册 §4.4：先用 F10 实测 n_train 与单 epoch 耗时外推 10 折总耗时，"
+                 "排除预算内不可行档，再取 F1 val RankIC 最高者，并列取更大 cap；"
+                 "任一候选档缺 F10 实测证据则整体不定选；不构成跨窗最优 cap"),
+        "primary_fold": PRIMARY_FOLD_FOR_CAP,
+        "diagnostic_fold": DIAGNOSTIC_FOLD_FOR_CAP,
+        "probe_folds": list(PROBE_FOLDS),
+        "selection_basis": "F1_val_rank_ic",
+        "cross_window_generalization_verified": False,
+        "epoch_budget": int(epoch_budget),
+        "epoch_budget_note": (
+            "实测早停 best_epoch 集中在 1–12（F1 两档 epochs_run=8），主预算取 10；"
+            "estimated_total_hours 用该预算外推（现实口径）；"
+            "estimated_total_hours_at_max_epochs 另按 50 epoch 给出理论上界（若早停不触发），"
+            "上界不用于判不可行"),
+        "epoch_budget_basis": "measured_best_epoch_distribution",
+        "max_epochs_upper_bound": MAX_EPOCHS_UPPER_BOUND,
+        "budget_hours": float(budget_hours),
+        "caps": caps_payload,
+        "excluded": {
+            EXCLUDED_INSUFFICIENT_EVIDENCE: [
+                label for label, item in caps_payload.items()
+                if EXCLUDED_INSUFFICIENT_EVIDENCE in item["excluded_reasons"]],
+            EXCLUDED_OVER_BUDGET: [
+                label for label, item in caps_payload.items()
+                if EXCLUDED_OVER_BUDGET in item["excluded_reasons"]],
+        },
+        "excluded_reason_note": (
+            "insufficient_evidence 是 F10 实测缺失或 F1 选参未完成，"
+            "不是算力不可行；over_budget 才是「外推 10 折总耗时 > budget_hours」"),
+        "blocking": blocking,
+        "f1_incomplete": f1_incomplete,
+        "next_action": (
+            "先完成 F10 三档训练再重跑 select-cap"
+            if missing_evidence else
+            ("先完成 F1 选参折训练再重跑 select-cap"
+             if f1_incomplete else None)),
+        "decided": decided,
+        "selected_cap": selected_cap,
+        "selected_cap_label": _cap_label(selected_cap) if decided else None,
+        "reason": reason,
+        "read_paths": sorted(read_log),
+        "test_window_artifacts_read": False,
+    }
+
+    print("=" * 88)
+    print(f"cap 选择（预注册 §4.4；F1 选参 / F10 仅可行性诊断；预算 {budget_hours:.0f}h / "
+          f"epoch 预算 {epoch_budget}（实测 best_epoch 分布）+ "
+          f"{MAX_EPOCHS_UPPER_BOUND} epoch 上界）")
+    print("选参依据：F1 val RankIC（严格 pre-test）")
+    print("F10 用途：仅算力/样本量诊断（其 val = F9 test，不参与选参）")
+    for cap, label in CAP_CANDIDATES:
+        item = caps_payload[label]
+        print(f"\n[cap={label}] F1_complete={item['primary_fold_complete']} "
+              f"F1_val_rank_ic={item['selection_rank_ic']} "
+              f"F10_n_train={item['diagnostic_n_train']}"
+              f"({item['diagnostic_n_train_source']}) "
+              f"feasible={item['feasible']} "
+              f"est_total_h({epoch_budget}ep)={item['estimated_total_hours']} "
+              f"est_total_h({MAX_EPOCHS_UPPER_BOUND}ep上界)="
+              f"{item['estimated_total_hours_at_max_epochs']} "
+              f"cost_evidence={item['cost_evidence']} "
+              f"feasibility_evidence={item['feasibility_evidence']} "
+              f"eligible={item['selection_eligible']}")
+        for fold_name in PROBE_FOLDS:
+            rec = item["folds"][fold_name]
+            status = "完成" if rec["complete"] else "未完成"
+            detail = (f"best_epoch={rec.get('best_epoch')} "
+                      f"val_rank_ic={rec.get('best_val_rank_ic')} "
+                      f"n_train={rec.get('n_train')} "
+                      f"epoch_sec={rec.get('epoch_seconds')}({rec.get('epoch_seconds_source')})")
+            if rec.get("missing"):
+                detail += f" 缺 {rec['missing']}"
+            print(f"  {fold_name}: {status} {detail}")
+        print(f"  诊断用两端点均值（不参与选参）={item['diagnostic_mean_val_rank_ic']}")
+        if item["excluded_reasons"]:
+            labeled = "；".join(_EXCLUDED_REASON_LABEL[r] for r in item["excluded_reasons"])
+            print(f"  排除原因：{labeled}")
+    print("\n" + "-" * 88)
+    print(f"decided={decided} selected_cap={payload['selected_cap_label']}")
+    print(f"依据：{reason}")
+    print(f"排除清单：证据不足 {missing_evidence}；超预算 {over_budget}")
+    print(f"本次读取 {len(read_log)} 个文件，均不在 test 窗产物目录下")
+
+    if prereg_path is not None:
+        _assert_prereg_consistent(Path(prereg_path))
+
+    target_path: Path | None = None
+    if not dry_run and selection_path is not None:
+        base = Path(selection_path)
+        # 未定选只写 pending，绝不让下游 train --cap 误取临时结论。
+        if decided:
+            target_path = base
+        else:
+            target_path = base.with_name(f"{base.stem}.pending{base.suffix or '.json'}")
+        _write_json(target_path, payload)
+        print(f"已写入 {target_path}（{'已定选' if decided else '未定选 pending'}）")
+
+    # 最后一行固定为结论句，便于日志巡检。
+    if missing_evidence:
+        print(f"未定选：候选档 {missing_evidence} 缺 F10 实测证据"
+              f"（非算力不可行），不得据此选参。")
+    elif not decided:
+        print(f"未定选：{reason}")
+    else:
+        print(f"已定选：cap={payload['selected_cap_label']}（{reason}）")
+    return payload
+
+
+def _assert_decision_consistent(decided: bool,
+                                caps_payload: dict[str, dict[str, Any]]) -> None:
+    """是否定选必须与证据状态自洽：定选时所有候选档都须有 F10 实测证据。"""
+    if not decided:
+        return
+    unevidenced = [label for label, item in caps_payload.items()
+                   if item.get("feasibility_evidence") != "measured"]
+    if unevidenced:
+        raise RuntimeError(
+            f"选参越界：decided=True 但候选档 {unevidenced} 缺 F10 实测证据"
+            f"（不得因先跑完而定选）")
+
+
+def _assert_prereg_consistent(prereg_path: Path) -> None:
+    """预注册必须仍声明 F1 选参、F10 不参与选参；否则判定文档与代码漂移。"""
+    if not prereg_path.is_file():
+        raise RuntimeError(f"预注册口径与脚本不一致：找不到预注册文件 {prereg_path}")
+    text = prereg_path.read_text(encoding="utf-8")
+    missing = [phrase for phrase in PREREG_REQUIRED_PHRASES if phrase not in text]
+    if missing:
+        raise RuntimeError(f"预注册口径与脚本不一致：{prereg_path} 缺少 {missing}")
+
+
+def _assert_prereg_has_cap_anchors(prereg_path: Path) -> None:
+    """预注册 §4.6 可行性门槛文本校验：缺小节或缺锚点即说明文档与代码漂移。"""
+    if not prereg_path.is_file():
+        raise RuntimeError(f"预注册口径与脚本不一致：找不到预注册文件 {prereg_path}")
+    text = prereg_path.read_text(encoding="utf-8")
+    if CAP_PREREG_SECTION not in text:
+        raise RuntimeError(
+            f"预注册口径与脚本不一致：{prereg_path} 缺少小节 {CAP_PREREG_SECTION!r}")
+    missing_anchors = [phrase for phrase in CAP_PREREG_ANCHORS if phrase not in text]
+    if missing_anchors:
+        raise RuntimeError(
+            f"预注册口径与脚本不一致：{prereg_path} 缺少 §4.6 可行性门槛锚点 "
+            f"{missing_anchors}")
+
+
+def _stage_fingerprint_status(root: Path) -> dict[str, Any]:
+    """阶段产物根下的 ``source_fingerprint.json`` 状态（缺失 / 一致 / 不一致）。"""
+    path = Path(root) / "source_fingerprint.json"
+    if not path.is_file():
+        return {"path": str(path), "exists": False, "label": "缺失",
+                "consistent": None, "mismatched": []}
+    try:
+        consistent, mismatched = rf.verify_fingerprint(path)
+    except (json.JSONDecodeError, OSError):
+        return {"path": str(path), "exists": True, "label": "不可解析",
+                "consistent": None, "mismatched": []}
+    if consistent:
+        return {"path": str(path), "exists": True, "label": "一致",
+                "consistent": True, "mismatched": []}
+    return {"path": str(path), "exists": True,
+            "label": f"不一致({len(mismatched)} files)",
+            "consistent": False, "mismatched": mismatched}
+
+
+# --------------------------------------------------------------------------- #
+# train / infer / backtest / continuous / neighborhood
+# --------------------------------------------------------------------------- #
+def run_train(*, cap: int | None, seed: int = 42, folds: list[str] | None = None,
+              num_workers: int = 2, out_root: Path = DEFAULT_TRAIN_ROOT,
+              batch_size: int = 1024, lr: float = 1.2e-3,
+              epochs: int | None = None, patience: int | None = None,
+              min_free_gb: float = 4.0, dry_run: bool = False) -> dict[str, Any]:
+    """逐折串行训练（一次一个 fold）；``run_identity.json`` 存在即跳过。"""
+    selected = _resolve_folds(folds)
+    out_root = Path(out_root)
+    _assert_not_d0(out_root)
+    progress_path = out_root / "train_progress.json"
+    progress: dict[str, Any] = {
+        "cap": cap, "cap_label": _cap_label(cap), "seed": seed,
+        "started_at": _now(), "folds": {},
+    }
+
+    for fold_name in selected:
+        run_dir = out_root / fold_name / f"run_s{seed}"
+        identity = run_dir / "run_identity.json"
+        if identity.is_file():
+            best = _best_metrics(run_dir) or {}
+            print(f"[{fold_name}] 已完成，跳过（best_epoch={best.get('best_epoch')} "
+                  f"val_rank_ic={best.get('best_val_rank_ic')}）", flush=True)
+            progress["folds"][fold_name] = {
+                "status": "skipped", "run_dir": str(run_dir),
+                "best_epoch": best.get("best_epoch"),
+                "best_val_rank_ic": best.get("best_val_rank_ic"),
+            }
+            progress["updated_at"] = _now()
+            if not dry_run:
+                _write_json(progress_path, progress)
+            continue
+
+        if not dry_run:
+            free_gb = wait_for_memory(min_free_gb)
+            print(f"[{fold_name}] 可用内存 {free_gb:.2f}GB，开始训练", flush=True)
+
+        cmd: list[str | Path] = [
+            sys.executable, "-m", "scripts.research.walkforward_train",
+            "--fold", fold_name, "--fold-set", "v2", "--seed", str(seed),
+            "--train_protocol", "expanding",
+            "--batch_size", str(batch_size), "--lr", str(lr),
+            "--num_workers", str(num_workers),
+            "--max_windows_per_code", _cap_cli_value(cap),
+            "--out-root", str(out_root), "--run-suffix", f"_s{seed}",
+        ]
+        if epochs is not None:
+            cmd += ["--epochs", str(epochs)]
+        if patience is not None:
+            cmd += ["--patience", str(patience)]
+
+        started = time.perf_counter()
+        run_command(cmd, dry_run=dry_run)
+        elapsed = time.perf_counter() - started
+        best = _best_metrics(run_dir) or {}
+        print(f"[{fold_name}] 结束，用时 {elapsed / 60:.2f} min，"
+              f"best_epoch={best.get('best_epoch')} "
+              f"val_rank_ic={best.get('best_val_rank_ic')}", flush=True)
+        progress["folds"][fold_name] = {
+            "status": "planned" if dry_run else "done",
+            "run_dir": str(run_dir),
+            "elapsed_sec": None if dry_run else round(elapsed, 2),
+            "best_epoch": best.get("best_epoch"),
+            "best_val_rank_ic": best.get("best_val_rank_ic"),
+        }
+        progress["updated_at"] = _now()
+        if not dry_run:
+            _write_json(progress_path, progress)
+
+    return progress
+
+
+def run_infer(*, seed: int = 42, folds: list[str] | None = None,
+              old_root: Path = DEFAULT_TRAIN_ROOT,
+              out_root: Path = DEFAULT_FULLCALENDAR_ROOT,
+              batch_size: int = 1024, num_workers: int = 0,
+              dry_run: bool = False) -> list[str]:
+    """逐折完整日历推理（``require_labels=False``）；preds+meta 齐备即跳过。"""
+    selected = _resolve_folds(folds)
+    out_root = Path(out_root)
+    _assert_not_d0(out_root)
+    completed: list[str] = []
+    for fold_name in selected:
+        fold_dir = out_root / fold_name
+        if (fold_dir / "preds.npz").is_file() and (fold_dir / "preds_meta.json").is_file():
+            print(f"[{fold_name}] 推理已完成，跳过", flush=True)
+            completed.append(fold_name)
+            continue
+        cmd: list[str | Path] = [
+            sys.executable, "-m", "scripts.research.walkforward_fullcalendar",
+            "--fold-set", "v2", "--old-root", str(old_root), "--out-root", str(out_root),
+            "--run-dir", f"run_s{seed}", "--folds", fold_name,
+            "--batch_size", str(batch_size), "--num_workers", str(num_workers),
+        ]
+        run_command(cmd, dry_run=dry_run)
+        completed.append(fold_name)
+    return completed
+
+
+def backtest_root(with_st_filter: bool, out_root: Path | None = None) -> Path:
+    """回测产物根：``--with-st-filter`` 必须写独立目录，不得与主口径混放。
+
+    显式 ``out_root`` 与 ST 过滤同时给出时自动追加 ``_stfilter`` 后缀，
+    保证两套口径永远落在不同目录。
+    """
+    if out_root is None:
+        return DEFAULT_BT_STFILTER_ROOT if with_st_filter else DEFAULT_BT_ROOT
+    base = Path(out_root)
+    if with_st_filter and not base.name.endswith("_stfilter"):
+        return base.with_name(f"{base.name}_stfilter")
+    return base
+
+
+def run_backtest(*, folds: list[str] | None = None,
+                 preds_root: Path = DEFAULT_FULLCALENDAR_ROOT,
+                 out_root: Path | None = None, with_st_filter: bool = False,
+                 dry_run: bool = False) -> list[str]:
+    """逐折回测；``backtest.json`` 存在即跳过。主口径默认不开 ST 过滤。"""
+    selected = _resolve_folds(folds)
+    preds_root = Path(preds_root)
+    target_root = backtest_root(with_st_filter, out_root)
+    _assert_not_d0(target_root)
+    done: list[str] = []
+    for fold_name in selected:
+        result_path = target_root / fold_name / "backtest.json"
+        if result_path.is_file():
+            print(f"[{fold_name}] 回测已完成，跳过（{result_path}）", flush=True)
+            done.append(fold_name)
+            continue
+        preds = preds_root / fold_name / "preds.npz"
+        if not preds.is_file() and not dry_run:
+            raise FileNotFoundError(f"[{fold_name}] 缺完整日历 preds：{preds}")
+        cmd: list[str | Path] = [
+            sys.executable, "-m", "scripts.research.walkforward_eval",
+            "--fold-set", "v2", "--fold", fold_name, "--backtest",
+            "--preds", str(preds), "--out-root", str(target_root),
+        ]
+        if with_st_filter:
+            cmd.append("--st-filter")
+        run_command(cmd, dry_run=dry_run)
+        done.append(fold_name)
+    return done
+
+
+def _verify_continuous(out_path: Path, expected_start: str, expected_end: str) -> dict[str, Any]:
+    """核对连续账户起止日、写入 ``fold_set_caveat``，并显式打印 D0 折表耦合告警。
+
+    ``walkforward_continuous`` 没有 ``--fold-set``（本任务不改该脚本），内部两处固定用
+    **D0 折表**：
+    1. ``fold_slices`` 的分段标签是 D0 语义（D0-F1…D0-F8 ≈ v2 的 F3…F10）；
+    2. ``benchmark_declared_span`` 取 D0 首末 test 窗（2021-10-01~2025-09-30），
+       而 v2 策略段从 2020-10-01 起，**该字段不可用于 v2 基准比较**；
+       只有 ``benchmark_strategy_span``（与策略同起止）有效。
+
+    在产物 JSON 里补写 ``fold_set_caveat``，并把同一段文字打到 stdout。
+    """
+    payload = json.loads(out_path.read_text(encoding="utf-8"))
+    start = payload.get("signal_start")
+    end = payload.get("signal_end")
+    if (start, end) != (expected_start, expected_end):
+        raise RuntimeError(
+            f"[continuous] 账户跨度 {start}~{end} 与 v2 声明覆盖 "
+            f"{expected_start}~{expected_end} 不符；判据数据不完整")
+
+    payload["fold_set_caveat"] = CONTINUOUS_FOLD_SET_CAVEAT
+    payload["fold_set_caveat_detail"] = {
+        "fold_slices_labels": [item.get("fold") for item in payload.get("fold_slices") or []],
+        "fold_slices_semantics": "D0 折表标签（D0-F1..F8 ≈ v2 F3..F10），非 v2 折名",
+        "benchmark_declared_span": payload.get("benchmark_declared_span"),
+        "benchmark_declared_span_semantics": "D0 首末 test 窗口径，不可用于 v2 基准比较",
+        "benchmark_usable_field": "benchmark_strategy_span",
+        "benchmark_strategy_span": payload.get("benchmark_strategy_span"),
+    }
+    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print(f"[continuous] 账户跨度 {start}~{end} 核验通过", flush=True)
+    print(f"[continuous][WARNING] {CONTINUOUS_FOLD_SET_CAVEAT}", flush=True)
+    declared = payload.get("benchmark_declared_span") or {}
+    strategy_span = payload.get("benchmark_strategy_span") or {}
+    if declared and (declared.get("start") != start or declared.get("end") != end):
+        print(f"[continuous][WARNING] benchmark_declared_span="
+              f"{declared.get('start')}~{declared.get('end')} 与 v2 策略段 "
+              f"{start}~{end} 不同；v2 基准只能用 "
+              f"benchmark_strategy_span={strategy_span.get('start')}"
+              f"~{strategy_span.get('end')}", flush=True)
+    return payload
+
+
+def run_continuous(*, folds: list[str] | None = None,
+                   preds_root: Path = DEFAULT_FULLCALENDAR_ROOT,
+                   out_root: Path = DEFAULT_CONTINUOUS_ROOT,
+                   dry_run: bool = False) -> Path:
+    """连续账户（折间不重置资金）；``continuous_account.json`` 存在即跳过。"""
+    selected = _resolve_folds(folds)
+    preds_root = Path(preds_root)
+    out_root = Path(out_root)
+    _assert_not_d0(out_root)
+    out_path = out_root / "continuous_account.json"
+    if out_path.is_file():
+        print(f"[continuous] 已完成，跳过（{out_path}）", flush=True)
+        return out_path
+    preds_paths = [preds_root / name / "preds.npz" for name in selected]
+    if not dry_run:
+        missing = [str(path) for path in preds_paths if not path.is_file()]
+        if missing:
+            raise FileNotFoundError(f"[continuous] 缺 preds：{missing}")
+    cmd: list[str | Path] = [
+        sys.executable, "-m", "scripts.research.walkforward_continuous",
+        "--preds", *[str(path) for path in preds_paths],
+        "--out-root", str(out_root),
+    ]
+    run_command(cmd, dry_run=dry_run)
+    if not dry_run:
+        _verify_continuous(out_path, COVERAGE_START_V2, COVERAGE_END_V2)
+    return out_path
+
+
+NEIGHBORHOOD_THRESHOLDS: tuple[int, ...] = (590, 595, 598, 600, 602, 605, 610)
+NEIGHBORHOOD_BAND = 5
+NEIGHBORHOOD_PRIMARY = 600
+
+
+def run_neighborhood(*, folds: list[str] | None = None,
+                     preds_root: Path = DEFAULT_FULLCALENDAR_ROOT,
+                     out_root: Path = DEFAULT_NEIGHBORHOOD_ROOT,
+                     dry_run: bool = False) -> list[str]:
+    """网格 2（阈值局部邻域）逐折回测；``backtest.json`` 存在即跳过。"""
+    selected = _resolve_folds(folds)
+    preds_root = Path(preds_root)
+    out_root = Path(out_root)
+    _assert_not_d0(out_root)
+    done: list[str] = []
+    for fold_name in selected:
+        result_path = out_root / fold_name / "backtest.json"
+        if result_path.is_file():
+            print(f"[{fold_name}] 邻域已完成，跳过", flush=True)
+            done.append(fold_name)
+            continue
+        preds = preds_root / fold_name / "preds.npz"
+        if not preds.is_file() and not dry_run:
+            raise FileNotFoundError(f"[{fold_name}] 缺完整日历 preds：{preds}")
+        cmd: list[str | Path] = [
+            sys.executable, "-m", "scripts.research.walkforward_eval",
+            "--fold-set", "v2", "--fold", fold_name, "--backtest",
+            "--preds", str(preds), "--out-root", str(out_root),
+            "--thresholds", *[str(value) for value in NEIGHBORHOOD_THRESHOLDS],
+            "--neighborhood-band", str(NEIGHBORHOOD_BAND),
+            "--primary-threshold", str(NEIGHBORHOOD_PRIMARY),
+        ]
+        run_command(cmd, dry_run=dry_run)
+        done.append(fold_name)
+    return done
+
+
+# --------------------------------------------------------------------------- #
+# summary
+# --------------------------------------------------------------------------- #
+def _criteria_view(summary: dict[str, Any], mode: str,
+                   causality_verified: bool) -> dict[str, Any]:
+    """把 ``walkforward_eval.summarize`` 的结果整理成 #1–#10 逐条状态。"""
+    criteria = (summary.get("criteria") or {}).get(mode) or {}
+    per_fold = summary.get("per_fold") or {}
+    names = list(per_fold)
+
+    def _collect(key: str) -> dict[str, bool]:
+        return {name: bool(per_fold[name][mode].get(key)) for name in names}
+
+    c1 = _collect("c1_return_nonneg")
+    c2 = _collect("c2_excess_positive")
+    c3 = _collect("c3_holdings_le_10")
+
+    items = [
+        {"id": 1, "name": "单折税后收益非负（逐折）", "kind": "per_fold",
+         "detail": c1, "ok": all(c1.values()) if c1 else False},
+        {"id": 2, "name": "单折超额为正（逐折）", "kind": "per_fold",
+         "detail": c2, "ok": all(c2.values()) if c2 else False},
+        {"id": 3, "name": "单折峰值持仓 ≤10（逐折）", "kind": "per_fold",
+         "detail": c3, "ok": all(c3.values()) if c3 else False},
+        {"id": 4, "name": f"联合通过折数 ≥ {MIN_PASS_FOLDS_V2}/{len(FOLD_NAMES_V2)}",
+         "kind": "gate", "detail": criteria.get("c4_pass_folds"),
+         "ok": bool(criteria.get("c4_ok"))},
+        {"id": 5, "name": "负超额折数 ≤3", "kind": "gate",
+         "detail": criteria.get("c5_negative_excess_folds"),
+         "ok": bool(criteria.get("c5_ok"))},
+        {"id": 6, "name": "剔除最高超额一折后均值 >0", "kind": "gate",
+         "detail": criteria.get("c6_mean_excess_drop_best"),
+         "ok": bool(criteria.get("c6_ok"))},
+        {"id": 7, "name": "邻域同号", "kind": "gate",
+         "detail": criteria.get("c7_neighborhood_all_same_sign"),
+         "ok": bool(criteria.get("c7_neighborhood_all_same_sign"))},
+        {"id": 8, "name": "排名 Spearman ≥0.5", "kind": "gate",
+         "detail": criteria.get("c8_spearman_mean"),
+         "ok": bool(criteria.get("c8_ok"))},
+        {"id": 9, "name": "平台极差 ≤15pp", "kind": "gate",
+         "detail": criteria.get("c9_plateau_range_max"),
+         "ok": bool(criteria.get("c9_plateau_range_ok"))},
+        {"id": 10, "name": "因果性（§7.1，由 tests 承载）", "kind": "manual",
+         "detail": "verified" if causality_verified else "unverified",
+         "ok": bool(causality_verified)},
+    ]
+    return {
+        "mode": mode,
+        "folds_present": names,
+        "missing_folds": summary.get("missing_folds"),
+        "criteria": items,
+        # 预注册 §5.3：10 条全部满足才算通过。#1–#3 是逐折布尔字段（逐折列示），
+        # ``per_fold_all_ok`` 是其字面 AND；``gates_passed`` 只统计 #4–#9 门禁；
+        # ``all_passed`` 按「10 条全过」计算，是最终判定口径。
+        "per_fold_all_ok": bool(
+            all(item["ok"] for item in items if item["kind"] == "per_fold")),
+        "gates_passed": bool(all(item["ok"] for item in items if item["kind"] == "gate")),
+        "all_passed": bool(items and all(item["ok"] for item in items)),
+    }
+
+
+def run_unittest_module(module: str) -> dict[str, Any]:
+    """运行单个 unittest 模块并返回摘要（#10 因果性证据必须来自实际运行）。"""
+    proc = subprocess.run(
+        [sys.executable, "-m", "unittest", module],
+        cwd=str(REPO_ROOT), capture_output=True, text=True, check=False,
+    )
+    output = f"{proc.stdout}\n{proc.stderr}"
+    match = _TEST_SUMMARY_LINE.search(output)
+    tests_run = int(match.group(1)) if match else None
+    tail = [line for line in output.strip().splitlines() if line.strip()][-6:]
+    return {
+        "module": module,
+        "returncode": proc.returncode,
+        "ok": proc.returncode == 0,
+        "tests_run": tests_run,
+        "tail": tail,
+    }
+
+
+def collect_causality_evidence() -> dict[str, Any]:
+    """按固定清单逐模块实际运行并汇总；全部通过才算证据成立。"""
+    modules = {module: run_unittest_module(module) for module in CAUSALITY_EVIDENCE_MODULES}
+    return {
+        "modules": modules,
+        "all_ok": all(item["ok"] for item in modules.values()),
+    }
+
+
+def run_summary(*, bt_root: Path = DEFAULT_BT_ROOT,
+                neighborhood_root: Path = DEFAULT_NEIGHBORHOOD_ROOT,
+                causality_verified: bool = False,
+                dry_run: bool = False) -> dict[str, Any] | None:
+    """调用 ``walkforward_eval.summarize`` 并打印 #1–#10。
+
+    预注册 §5.1/§5.2 的 #7/#8/#9 只在显式阈值网格（590…610, band=5）上成立，
+    因此 v2 的 ``summary`` 是**硬门禁**：``neighborhood_root`` 下 10 折必须齐全，
+    否则返回 ``None``（CLI 非零退出）并提示先跑 ``neighborhood``；**不**回退到
+    18 点 target×buffer 网格（那会重新引入 D0 语义混杂缺陷）。
+
+    ``--causality-verified`` 置位时必须同时提供 4 个固定因果性用例的实际运行结果：
+    脚本会逐个运行并记录；任一模块失败即拒绝置位。
+    """
+    bt_root = Path(bt_root)
+    neighborhood_root = Path(neighborhood_root)
+    if dry_run:
+        print(f"[dry-run] summarize(out_root={bt_root}, fold_set='v2')", flush=True)
+        print(f"[dry-run] 邻域硬门禁根={neighborhood_root}；"
+              f"因果性证据 {list(CAUSALITY_EVIDENCE_MODULES)}", flush=True)
+        return None
+
+    # 冻结产物只读：summary 会写 summary.json / verdict.json，落在冻结前缀下必须
+    # 在计算与写盘之前直接拒绝（与 walkforward_eval.summarize 的写保护同一清单）。
+    rf.assert_writable(bt_root / "summary.json")
+    rf.assert_writable(neighborhood_root / "summary.json")
+    rf.assert_writable(bt_root / "verdict.json")
+
+    from scripts.research import walkforward_eval as wf
+
+    missing_neighborhood = [
+        name for name in FOLD_NAMES_V2
+        if not (neighborhood_root / name / "backtest.json").is_file()]
+    if missing_neighborhood:
+        print(f"[summary] 邻域产物不齐（缺 {missing_neighborhood}）："
+              f"预注册 §5.1/§5.2 的 #7/#8/#9 只在显式阈值网格上有定义，"
+              f"请先跑 neighborhood 阶段（{neighborhood_root}）", file=sys.stderr)
+        return None
+
+    bt_present = [name for name in FOLD_NAMES_V2
+                  if (bt_root / name / "backtest.json").is_file()]
+    if not bt_present:
+        print(f"[summary] {bt_root} 下没有任何验收折 backtest.json，"
+              f"无法计算判据；请先跑 backtest 阶段", file=sys.stderr)
+        return None
+
+    main_summary = wf.summarize(out_root=str(bt_root), fold_set="v2")
+    print("\n[summary] 按预注册 §5.1/§5.2 的阈值局部带汇总邻域网格")
+    pre_summary = wf.summarize(
+        out_root=str(neighborhood_root), fold_set="v2",
+        neighborhood_band=NEIGHBORHOOD_BAND, primary_threshold=NEIGHBORHOOD_PRIMARY)
+
+    causality = collect_causality_evidence()
+    if causality_verified and not causality["all_ok"]:
+        failed = [name for name, item in causality["modules"].items() if not item["ok"]]
+        raise ValueError(
+            f"--causality-verified 被拒绝：因果性证据用例未通过 {failed}"
+            f"（{list(CAUSALITY_EVIDENCE_MODULES)}）")
+    causality_ok = bool(causality_verified and causality["all_ok"])
+
+    primary_view = _criteria_view(pre_summary, "target", causality_ok)
+    prereg_sha = _sha256_file(PREREG_PATH)
+    verdict = {
+        "protocol": "v2",
+        "generated_at": _now(),
+        "fold_set": "v2",
+        "prereg": {"path": str(PREREG_PATH), "sha256": prereg_sha},
+        "prereg_path": str(PREREG_PATH),
+        "prereg_sha256": prereg_sha,
+        "prereg_exists": PREREG_PATH.is_file(),
+        "source_fingerprint": rf.collect_source_fingerprints(REPO_ROOT),
+        "source_fingerprints": _source_fingerprints(),
+        "git_head": _git_head(),
+        "criteria_source": "neighborhood",
+        "neighborhood_band": NEIGHBORHOOD_BAND,
+        "primary_threshold": NEIGHBORHOOD_PRIMARY,
+        "neighborhood_thresholds": list(NEIGHBORHOOD_THRESHOLDS),
+        "main_summary": str(bt_root / "summary.json"),
+        "neighborhood_summary": str(neighborhood_root / "summary.json"),
+        "target": primary_view,
+        "rolling": _criteria_view(main_summary, "rolling", causality_ok),
+        "causality_verified": bool(causality_verified),
+        "causality_evidence": causality,
+        "passed": bool(primary_view["all_passed"]),
+        "gates_passed": bool(primary_view["gates_passed"]),
+        "per_fold_all_ok": bool(primary_view["per_fold_all_ok"]),
+        "notes": [
+            "#1–#3 为逐折布尔字段（逐折列示），其聚合口径由 #4（≥8/10）承载；"
+            "passed 按预注册 §5.3 字面「10 条全过」计算，gates_passed 只统计 #4–#9。",
+            "#10 因果性由固定 4 个 unittest 模块承载，脚本逐个实际运行；"
+            "未传 --causality-verified 或任一模块失败时恒为未通过。",
+            "#7/#8/#9 取自邻域阈值网格（590…610，band=5，主阈值 600）；"
+            "v2 禁止回退 18 点主回测网格。",
+            "执行状态门禁 formal_execution_gate_passed 恒 False；"
+            "账面 NAV 收益不等于真实税后收益。",
+        ],
+    }
+
+    print("\n" + "=" * 88)
+    print(f"v2 判据（分母 {len(FOLD_NAMES_V2)} 折，阈值 {MIN_PASS_FOLDS_V2}/{len(FOLD_NAMES_V2)}；"
+          f"来源=neighborhood 显式阈值网格）")
+    for item in primary_view["criteria"]:
+        mark = "PASS" if item["ok"] else "FAIL"
+        if item["kind"] == "per_fold" and isinstance(item["detail"], dict):
+            passed_folds = [name for name, flag in item["detail"].items() if flag]
+            detail = f"{len(passed_folds)}/{len(item['detail'])} 折"
+        else:
+            detail = item["detail"]
+        print(f"  #{item['id']:<2} [{mark}] {item['name']}：{detail}")
+    missing = primary_view["missing_folds"]
+    if missing:
+        print(f"  注意：缺 {len(missing)} 折 backtest.json {missing}，结论不完整")
+
+    print("\n[#10 因果性证据]")
+    for module, item in causality["modules"].items():
+        mark = "OK" if item["ok"] else "FAILED"
+        print(f"  [{mark}] {module}（Ran {item['tests_run']} tests, rc={item['returncode']}）")
+    if causality_verified and causality["all_ok"]:
+        print("  → 4 个模块全部通过，--causality-verified 置位有效")
+    elif causality_verified:
+        print("  → 存在失败模块，--causality-verified 已拒绝")
+    else:
+        print("  → 未传 --causality-verified；#10 记为未通过（不影响 #1–#9 展示）")
+
+    print(f"\n总判定 passed={verdict['passed']}（预注册 §5.3：10 条全过才为 True；"
+          f"#4–#9 门禁={'全过' if verdict['gates_passed'] else '未全过'}）")
+    print(f"指纹：prereg_sha256={prereg_sha}，源文件 {len(SOURCE_FINGERPRINT_FILES)} 个已记录")
+
+    _write_json(bt_root / "verdict.json", verdict)
+    print(f"已写入 {bt_root / 'verdict.json'}")
+    return verdict
+
+
+# --------------------------------------------------------------------------- #
+# status
+# --------------------------------------------------------------------------- #
+def stage_status(*, train_root: Path = DEFAULT_TRAIN_ROOT,
+                 infer_root: Path = DEFAULT_FULLCALENDAR_ROOT,
+                 bt_root: Path = DEFAULT_BT_ROOT,
+                 neighborhood_root: Path = DEFAULT_NEIGHBORHOOD_ROOT,
+                 continuous_root: Path = DEFAULT_CONTINUOUS_ROOT,
+                 selection_path: Path = DEFAULT_CAP_SELECTION,
+                 seed: int = 42) -> dict[str, Any]:
+    """只读扫描各阶段完成度；空目录下返回全 0 而不抛异常。"""
+    train_root = Path(train_root)
+    infer_root = Path(infer_root)
+    bt_root = Path(bt_root)
+    neighborhood_root = Path(neighborhood_root)
+    continuous_root = Path(continuous_root)
+    selection_path = Path(selection_path)
+
+    def _names(root: Path, *markers: str) -> list[str]:
+        return [name for name in FOLD_NAMES_V2
+                if all((root / name / marker).is_file() for marker in markers)]
+
+    train_done = [name for name in FOLD_NAMES_V2
+                  if (train_root / name / f"run_s{seed}" / "run_identity.json").is_file()]
+    infer_done = _names(infer_root, "preds.npz", "preds_meta.json")
+    bt_done = _names(bt_root, "backtest.json")
+    nb_done = _names(neighborhood_root, "backtest.json")
+    continuous_done = (continuous_root / "continuous_account.json").is_file()
+    summary_done = (bt_root / "summary.json").is_file()
+    verdict_done = (bt_root / "verdict.json").is_file()
+
+    selected_label = None
+    decided = False
+    pending_path = selection_path.with_name(
+        f"{selection_path.stem}.pending{selection_path.suffix or '.json'}")
+    if selection_path.is_file():
+        try:
+            selection = json.loads(selection_path.read_text(encoding="utf-8"))
+            decided = bool(selection.get("decided"))
+            selected_label = selection.get("selected_cap_label")
+        except (json.JSONDecodeError, OSError):
+            decided = False
+
+    status = {
+        "cap_selection": {"path": str(selection_path), "exists": selection_path.is_file(),
+                          "decided": decided, "selected_cap_label": selected_label,
+                          "pending_path": str(pending_path),
+                          "pending_exists": pending_path.is_file()},
+        "train": {"done": train_done, "count": len(train_done), "total": len(FOLD_NAMES_V2),
+                  "fingerprint": _stage_fingerprint_status(train_root)},
+        "infer": {"done": infer_done, "count": len(infer_done), "total": len(FOLD_NAMES_V2),
+                  "fingerprint": _stage_fingerprint_status(infer_root)},
+        "backtest": {"done": bt_done, "count": len(bt_done), "total": len(FOLD_NAMES_V2),
+                     "fingerprint": _stage_fingerprint_status(bt_root)},
+        "neighborhood": {"done": nb_done, "count": len(nb_done), "total": len(FOLD_NAMES_V2),
+                         "fingerprint": _stage_fingerprint_status(neighborhood_root)},
+        "continuous": {"done": continuous_done,
+                       "fingerprint": _stage_fingerprint_status(continuous_root)},
+        "summary": {"summary_json": summary_done, "verdict_json": verdict_done},
+    }
+
+    print("=" * 96)
+    print(f"{'阶段':<12} {'完成度':<10} {'源码指纹':<18} 说明")
+    print("-" * 96)
+    if decided:
+        cap_state = "已定选"
+    elif pending_path.is_file():
+        cap_state = "未定选(pending)"
+    elif selection_path.is_file():
+        cap_state = "未定选"
+    else:
+        cap_state = "未运行"
+    print(f"{'cap 选择':<12} {cap_state:<10} {'-':<18} selected={selected_label}")
+    for key, label in (("train", "训练"), ("infer", "完整日历推理"),
+                       ("backtest", "10 折回测"), ("neighborhood", "邻域扫描"),
+                       ("continuous", "连续账户")):
+        item = status[key]
+        fp = item["fingerprint"]["label"]
+        if key == "continuous":
+            print(f"{label:<12} {('完成' if item['done'] else '未完成'):<10} {fp:<18}")
+            continue
+        missing = [name for name in FOLD_NAMES_V2 if name not in item["done"]]
+        print(f"{label:<12} {item['count']}/{item['total']:<9} {fp:<18} "
+              f"缺 {missing if missing else '无'}")
+    print(f"{'判据汇总':<12} {('完成' if summary_done else '未生成'):<10} {'-':<18} "
+          f"verdict.json={'有' if verdict_done else '无'}")
+    if decided:
+        print(f"\n下一步：python -m scripts.research.v2_pipeline train --cap {selected_label}")
+    else:
+        print("\n下一步：先完成 cap_probe（F1 选参 + F10 诊断）三档训练，再跑 select-cap")
+    return status
+
+
+# --------------------------------------------------------------------------- #
+# all
+# --------------------------------------------------------------------------- #
+def _load_selection(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def run_all(*, seed: int = 42, num_workers: int = 2, dry_run: bool = False,
+            with_st_filter: bool = False,
+            selection_path: Path = DEFAULT_CAP_SELECTION,
+            cap_probe_root: Path = DEFAULT_CAP_PROBE_ROOT,
+            window_counts_dir: Path = DEFAULT_WINDOW_COUNTS_DIR,
+            train_root: Path = DEFAULT_TRAIN_ROOT,
+            infer_root: Path = DEFAULT_FULLCALENDAR_ROOT,
+            bt_root: Path = DEFAULT_BT_ROOT,
+            continuous_root: Path = DEFAULT_CONTINUOUS_ROOT,
+            neighborhood_root: Path = DEFAULT_NEIGHBORHOOD_ROOT,
+            causality_verified: bool = False) -> int:
+    """按选 cap → 训练 → 推理 → 回测 → 连续账户 → 邻域 → 汇总顺序执行。"""
+    selection = _load_selection(Path(selection_path))
+    if selection is None or not selection.get("decided"):
+        selection = select_cap(
+            cap_probe_root=cap_probe_root, window_counts_dir=window_counts_dir,
+            seed=seed, selection_path=selection_path, dry_run=dry_run)
+    if not selection.get("decided"):
+        print("\n[all] 尚未定选 cap：请先完成 cap_probe（F1 选参 + F10 诊断）三档训练并跑 "
+              "select-cap（或显式传 --cap 走单阶段命令）。", file=sys.stderr)
+        return 2
+    cap = selection.get("selected_cap")
+    print(f"\n[all] 使用 cap={selection.get('selected_cap_label')}")
+
+    if not dry_run:
+        _write_stage_fingerprint(train_root, "train", cap=_cap_label(cap),
+                                 seed=seed, folds=list(FOLD_NAMES_V2))
+        _write_stage_fingerprint(infer_root, "infer", seed=seed,
+                                 folds=list(FOLD_NAMES_V2), old_root=str(train_root))
+        _write_stage_fingerprint(backtest_root(with_st_filter, bt_root), "backtest",
+                                 folds=list(FOLD_NAMES_V2),
+                                 with_st_filter=with_st_filter,
+                                 preds_root=str(infer_root))
+        _write_stage_fingerprint(continuous_root, "continuous",
+                                 folds=list(FOLD_NAMES_V2), preds_root=str(infer_root))
+        _write_stage_fingerprint(neighborhood_root, "neighborhood",
+                                 folds=list(FOLD_NAMES_V2),
+                                 thresholds=list(NEIGHBORHOOD_THRESHOLDS),
+                                 band=NEIGHBORHOOD_BAND,
+                                 primary=NEIGHBORHOOD_PRIMARY)
+
+    run_train(cap=cap, seed=seed, num_workers=num_workers, out_root=train_root,
+              dry_run=dry_run)
+    run_infer(seed=seed, old_root=train_root, out_root=infer_root, dry_run=dry_run)
+    run_backtest(preds_root=infer_root,
+                 out_root=backtest_root(with_st_filter, bt_root),
+                 with_st_filter=with_st_filter, dry_run=dry_run)
+    run_continuous(preds_root=infer_root, out_root=continuous_root, dry_run=dry_run)
+    run_neighborhood(preds_root=infer_root, out_root=neighborhood_root, dry_run=dry_run)
+    run_summary(bt_root=backtest_root(with_st_filter, bt_root),
+                neighborhood_root=neighborhood_root,
+                causality_verified=causality_verified, dry_run=dry_run)
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+def _add_common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--seed", type=int, default=42, help="全局随机种子（默认 42）")
+    p.add_argument("--dry-run", action="store_true", help="只打印将执行的命令，不实际运行")
+
+
+def _add_folds(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--folds", nargs="+", default=None,
+                   help=f"折列表；默认全部 {list(FOLD_NAMES_V2)}")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description="v2 协议全流程编排（预注册 docs/research/walkforward_prereg_v2_20261109.md）")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    sel = sub.add_parser("select-cap", help="按预注册 §4.4 选 cap（只用 F1 val，F10 仅诊断）")
+    sel.add_argument("--cap-probe-root", default=str(DEFAULT_CAP_PROBE_ROOT))
+    sel.add_argument("--window-counts-dir", default=str(DEFAULT_WINDOW_COUNTS_DIR))
+    sel.add_argument("--epoch-budget", type=int, default=DEFAULT_EPOCH_BUDGET)
+    sel.add_argument("--budget-hours", type=float, default=DEFAULT_BUDGET_HOURS)
+    sel.add_argument("--out", default=str(DEFAULT_CAP_SELECTION))
+    sel.add_argument("--prereg", default=str(PREREG_PATH),
+                     help="预注册文件路径；结束时校验其口径与脚本一致")
+    _add_common(sel)
+
+    tr = sub.add_parser("train", help="逐折串行训练（run_identity.json 存在即跳过）")
+    tr.add_argument("--cap", default=None,
+                    help="cap（250/500/none）；缺省从 logs/v2_cap_selection.json 取选定值")
+    tr.add_argument("--num-workers", type=int, default=2)
+    tr.add_argument("--out-root", default=str(DEFAULT_TRAIN_ROOT))
+    tr.add_argument("--selection", default=str(DEFAULT_CAP_SELECTION))
+    tr.add_argument("--batch-size", type=int, default=1024)
+    tr.add_argument("--lr", type=float, default=1.2e-3)
+    tr.add_argument("--epochs", type=int, default=None)
+    tr.add_argument("--patience", type=int, default=None)
+    tr.add_argument("--min-free-gb", type=float, default=4.0)
+    _add_folds(tr)
+    _add_common(tr)
+
+    inf = sub.add_parser("infer", help="完整日历推理（preds+meta 齐备即跳过）")
+    inf.add_argument("--old-root", default=str(DEFAULT_TRAIN_ROOT))
+    inf.add_argument("--out-root", default=str(DEFAULT_FULLCALENDAR_ROOT))
+    inf.add_argument("--batch-size", type=int, default=1024)
+    inf.add_argument("--num-workers", type=int, default=0)
+    _add_folds(inf)
+    _add_common(inf)
+
+    bt = sub.add_parser("backtest", help="逐折回测（backtest.json 存在即跳过）")
+    bt.add_argument("--preds-root", default=str(DEFAULT_FULLCALENDAR_ROOT))
+    bt.add_argument("--out-root", default=None,
+                    help="显式产物根；缺省按 --with-st-filter 取主口径/ST 口径独立目录")
+    bt.add_argument("--with-st-filter", action="store_true",
+                    help="开启策略层 ST 过滤，结果写 walkforward_v2_fullcalendar_bt_stfilter")
+    _add_folds(bt)
+    _add_common(bt)
+
+    cont = sub.add_parser("continuous", help="连续账户（折间不重置资金）")
+    cont.add_argument("--preds-root", default=str(DEFAULT_FULLCALENDAR_ROOT))
+    cont.add_argument("--out-root", default=str(DEFAULT_CONTINUOUS_ROOT))
+    _add_folds(cont)
+    _add_common(cont)
+
+    nb = sub.add_parser("neighborhood", help="网格 2：阈值局部邻域")
+    nb.add_argument("--preds-root", default=str(DEFAULT_FULLCALENDAR_ROOT))
+    nb.add_argument("--out-root", default=str(DEFAULT_NEIGHBORHOOD_ROOT))
+    _add_folds(nb)
+    _add_common(nb)
+
+    sm = sub.add_parser("summary", help="判据汇总与 #1–#10 打印")
+    sm.add_argument("--bt-root", default=str(DEFAULT_BT_ROOT))
+    sm.add_argument("--neighborhood-root", default=str(DEFAULT_NEIGHBORHOOD_ROOT))
+    sm.add_argument("--causality-verified", action="store_true",
+                    help="#10 置位；脚本会实际运行固定 4 个因果性用例，任一失败即拒绝")
+    _add_common(sm)
+
+    st = sub.add_parser("status", help="只读打印各阶段完成度")
+    st.add_argument("--train-root", default=str(DEFAULT_TRAIN_ROOT))
+    st.add_argument("--infer-root", default=str(DEFAULT_FULLCALENDAR_ROOT))
+    st.add_argument("--bt-root", default=str(DEFAULT_BT_ROOT))
+    st.add_argument("--neighborhood-root", default=str(DEFAULT_NEIGHBORHOOD_ROOT))
+    st.add_argument("--continuous-root", default=str(DEFAULT_CONTINUOUS_ROOT))
+    st.add_argument("--selection", default=str(DEFAULT_CAP_SELECTION))
+    st.add_argument("--seed", type=int, default=42)
+
+    al = sub.add_parser("all", help="全流程顺序执行；cap 未定选则立即退出")
+    al.add_argument("--num-workers", type=int, default=2)
+    al.add_argument("--with-st-filter", action="store_true")
+    al.add_argument("--selection", default=str(DEFAULT_CAP_SELECTION))
+    al.add_argument("--cap-probe-root", default=str(DEFAULT_CAP_PROBE_ROOT))
+    al.add_argument("--window-counts-dir", default=str(DEFAULT_WINDOW_COUNTS_DIR))
+    al.add_argument("--train-root", default=str(DEFAULT_TRAIN_ROOT))
+    al.add_argument("--infer-root", default=str(DEFAULT_FULLCALENDAR_ROOT))
+    al.add_argument("--bt-root", default=str(DEFAULT_BT_ROOT))
+    al.add_argument("--continuous-root", default=str(DEFAULT_CONTINUOUS_ROOT))
+    al.add_argument("--neighborhood-root", default=str(DEFAULT_NEIGHBORHOOD_ROOT))
+    al.add_argument("--causality-verified", action="store_true")
+    _add_common(al)
+
+    return p
+
+
+def _resolve_cap_arg(args: argparse.Namespace) -> int | None:
+    if args.cap is not None:
+        return _parse_cap(args.cap)
+    selection = _load_selection(Path(args.selection))
+    if selection is None or not selection.get("decided"):
+        raise SystemExit(
+            "未提供 --cap，且 logs/v2_cap_selection.json 尚未定选；"
+            "请先完成 cap_probe 并跑 select-cap")
+    return selection.get("selected_cap")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+
+    if args.command == "select-cap":
+        select_cap(cap_probe_root=Path(args.cap_probe_root),
+                   window_counts_dir=Path(args.window_counts_dir),
+                   seed=args.seed, epoch_budget=args.epoch_budget,
+                   budget_hours=args.budget_hours,
+                   selection_path=Path(args.out), prereg_path=Path(args.prereg),
+                   dry_run=args.dry_run)
+        return 0
+
+    if args.command == "train":
+        cap = _resolve_cap_arg(args)
+        if not args.dry_run:
+            _write_stage_fingerprint(Path(args.out_root), "train",
+                                     cap=_cap_label(cap), seed=args.seed,
+                                     folds=args.folds or list(FOLD_NAMES_V2))
+        run_train(cap=cap, seed=args.seed, folds=args.folds,
+                  num_workers=args.num_workers, out_root=Path(args.out_root),
+                  batch_size=args.batch_size, lr=args.lr, epochs=args.epochs,
+                  patience=args.patience, min_free_gb=args.min_free_gb,
+                  dry_run=args.dry_run)
+        return 0
+
+    if args.command == "infer":
+        if not args.dry_run:
+            _write_stage_fingerprint(Path(args.out_root), "infer", seed=args.seed,
+                                     folds=args.folds or list(FOLD_NAMES_V2),
+                                     old_root=str(Path(args.old_root)))
+        run_infer(seed=args.seed, folds=args.folds, old_root=Path(args.old_root),
+                  out_root=Path(args.out_root), batch_size=args.batch_size,
+                  num_workers=args.num_workers, dry_run=args.dry_run)
+        return 0
+
+    if args.command == "backtest":
+        out_root = Path(args.out_root) if args.out_root else None
+        if not args.dry_run:
+            _write_stage_fingerprint(backtest_root(args.with_st_filter, out_root),
+                                     "backtest",
+                                     folds=args.folds or list(FOLD_NAMES_V2),
+                                     with_st_filter=args.with_st_filter,
+                                     preds_root=str(Path(args.preds_root)))
+        run_backtest(folds=args.folds, preds_root=Path(args.preds_root),
+                     out_root=out_root,
+                     with_st_filter=args.with_st_filter, dry_run=args.dry_run)
+        return 0
+
+    if args.command == "continuous":
+        if not args.dry_run:
+            _write_stage_fingerprint(Path(args.out_root), "continuous",
+                                     folds=args.folds or list(FOLD_NAMES_V2),
+                                     preds_root=str(Path(args.preds_root)))
+        run_continuous(folds=args.folds, preds_root=Path(args.preds_root),
+                       out_root=Path(args.out_root), dry_run=args.dry_run)
+        return 0
+
+    if args.command == "neighborhood":
+        if not args.dry_run:
+            _write_stage_fingerprint(Path(args.out_root), "neighborhood",
+                                     folds=args.folds or list(FOLD_NAMES_V2),
+                                     thresholds=list(NEIGHBORHOOD_THRESHOLDS),
+                                     band=NEIGHBORHOOD_BAND,
+                                     primary=NEIGHBORHOOD_PRIMARY)
+        run_neighborhood(folds=args.folds, preds_root=Path(args.preds_root),
+                         out_root=Path(args.out_root), dry_run=args.dry_run)
+        return 0
+
+    if args.command == "summary":
+        verdict = run_summary(bt_root=Path(args.bt_root),
+                              neighborhood_root=Path(args.neighborhood_root),
+                              causality_verified=args.causality_verified,
+                              dry_run=args.dry_run)
+        # 无产物/邻域不齐时 run_summary 返回 None：非零退出，区分「没算」与「算了未过」。
+        return 0 if (verdict is not None or args.dry_run) else 2
+
+    if args.command == "status":
+        stage_status(train_root=Path(args.train_root), infer_root=Path(args.infer_root),
+                     bt_root=Path(args.bt_root),
+                     neighborhood_root=Path(args.neighborhood_root),
+                     continuous_root=Path(args.continuous_root),
+                     selection_path=Path(args.selection), seed=args.seed)
+        return 0
+
+    if args.command == "all":
+        return run_all(seed=args.seed, num_workers=args.num_workers,
+                       dry_run=args.dry_run, with_st_filter=args.with_st_filter,
+                       selection_path=Path(args.selection),
+                       cap_probe_root=Path(args.cap_probe_root),
+                       window_counts_dir=Path(args.window_counts_dir),
+                       train_root=Path(args.train_root), infer_root=Path(args.infer_root),
+                       bt_root=Path(args.bt_root), continuous_root=Path(args.continuous_root),
+                       neighborhood_root=Path(args.neighborhood_root),
+                       causality_verified=args.causality_verified)
+
+    raise SystemExit(f"未知子命令 {args.command!r}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

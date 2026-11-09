@@ -26,15 +26,34 @@
 
 | 脚本 | 作用 | 主要产物 |
 |---|---|---|
-| `walkforward_folds.py` | 折定义与一致性校验（`train_end < val_start <= val_end < test_start <= test_end`）；纯定义，不训练不读数据 | `logs/walkforward/folds.json` |
-| `walkforward_train.py` | 按折训练单模型；早停指标为 val RankIC（非 `Trainer` 的 val loss）；`--all` 串行跑全折 | `logs/walkforward/F{k}/run_s{seed}/`（`best_model.pth` / `config.json` / `epoch_metrics.json` / `run_identity.json`） |
-| `walkforward_eval.py` | 导出 test 窗 preds 并跑 §4 参数网格；`--summary` 计算 §5 十条判据 | `F{k}/preds.npz` / `preds_meta.json` / `backtest.json`，`summary.json` |
+| `walkforward_folds.py` | **D0 折集**定义与一致性校验（`train_end < val_start <= val_end < test_start <= test_end`）；纯定义，不训练不读数据 | `logs/walkforward/folds.json` |
+| `walkforward_folds_v2.py` | **v2 折集**定义与一致性校验：10 折、`TRAIN_START_V2=2015-07-01` expanding、test 覆盖 `2020-10-01~2025-09-30`、`MIN_PASS_FOLDS_V2=8`、`D0_TO_V2={F1..F8→F3..F10}`；只复用 `Fold` dataclass，不改 D0 常量 | 终端表（无落盘） |
+| `walkforward_sample_counts.py` | 训练样本量实测（不训练、不读特征）；`--fold-set` 选折表，`--protocol` 仅对 d0 生效 | `--out` 指定 JSON（缺省打印终端表） |
+| `walkforward_train.py` | 按折训练单模型；早停指标为 val RankIC（非 `Trainer` 的 val loss）；`--all` 串行跑全折；支持 `--fold-set` | `logs/walkforward{,_v2}/F{k}/run_s{seed}/`（`best_model.pth` / `config.json` / `epoch_metrics.json` / `run_identity.json`） |
+| `walkforward_eval.py` | 导出 test 窗 preds 并跑 §4 参数网格；`--summary` 计算 §5 十条判据；`--fold-set` 分档阈值与 #7/#8 口径 | `F{k}/preds.npz` / `preds_meta.json` / `backtest.json`，`summary.json` |
 | `walkforward_actions.py` | 原始价执行上下文：ST 名册（`history_status`）、除权参考价（`forward_factor` 观测跳变）、公司行动（`dividend` 表）；因子跳变只作异常检测——表内比例冲突的事件**隔离**（`isolated_events`），不生成权益。现金分红为**税前**（未实现股息红利差别化个税），比例量化误差 0.005/股 ⇒ 100 股最多 0.5 股。`history_status` 是**异常事件子集 + per-code touch 水位**，缺行不可解释为正常；名册覆盖与门禁口径见 `docs/research/state_gate_20261105.md` | 由 `walkforward_eval` 写入 `backtest.json` 的 `execution` 段 |
 | `walkforward_period.py` | 逐折全期拼接：`matched`（策略与基准都只用实际预测窗）与 `continuous`（基准连续持有、策略用逐折账面 NAV 连乘、空档按 0 收益）双口径 + 折间空档 + 首尾边界 + 对账残差。**逐折连乘不是连续账户**：输出显式标注 `strategy_basis`，不称可部署全期收益 | `logs/walkforward/period_summary.json` |
 | `walkforward_continuous.py` | **连续账户**：一次引擎调用跑完 F1–F8，折边界只切换 preds 日期来源，账户状态（现金/持仓/冻结/成本）全程连续，折间不重新注资、不把余仓当现金；逐折切片取同一份快照序列，`strategy_span` / `benchmark_strategy_span` 同日对齐，结算缓冲期单列 `settlement_window_return` | `logs/walkforward/continuous_account.json` |
 | `staged_policy_sweep.py` | 分批策略族 §8.2 全网格：16 个内部分批策略（A 档 12 + B 档 3 + C 档退化 1）+ 3 个外部对照 = 19 次运行，逐日持仓峰值复核 | `F{k}/staged_backtest.json`、`staged_summary.json` |
 | `early_stop_metric_diagnosis.py` | 只读既有产物，测 val 期指标与 test 年化的 Spearman（n=8 精确置换 + Bonferroni）；给出 best-epoch 与 epoch 级两种口径、替代指标（`t1/t10/t100/head_rev/十分位单调性`）与留一稳健性 | 终端表（无落盘） |
 | `f1_execution_attribution.py` | F1 单折执行路径归因：固定同一份 `preds.npz`，按 价格基准 × 费用口径 × 期末清算 跑 A/B/C（任务指定）与 D/E/H（补充正交格）；记录首笔成交分叉日账务、逐日收益差分解（持仓选择/同名收益差/残差）、拒单、封板成交审计、公司行动暴露与终值分项 | `tmp/f1attr/attribution.json` |
+| `v2_pipeline.py` | v2 协议全流程编排（预注册 `docs/research/walkforward_prereg_v2_20261109.md`）：`select-cap`（按 §4.4 只读 val 与算力成本选 cap，禁止读 test 窗）→ `train`（逐折串行）→ `infer`（完整日历）→ `backtest`（主口径 / `--with-st-filter` 独立目录）→ `continuous` → `neighborhood`（§6.1 阈值邻域）→ `summary`（#1–#10）；每阶段幂等，`status` 只读进度，`all` 在 cap 未定选时直接退出 | `logs/v2_cap_selection.json`、`logs/walkforward_v2*` |
+| `run_fingerprint.py` | 源码 + 环境指纹快照（`FINGERPRINT_VERSION="v1"`、`SOURCE_FILES` 共 22 个文件）：逐文件 sha256 + `git_head` / `git_dirty` + Python/依赖/GPU；`write_fingerprint` 落 `source_fingerprint.json`，`verify_fingerprint` 重算比对（缺文件记 `missing`，不抛错） | `<out_dir>/source_fingerprint.json` |
+
+**折集选择 `--fold-set {d0,v2}`**：`walkforward_train.py` / `walkforward_eval.py` /
+`walkforward_fullcalendar.py` / `walkforward_sample_counts.py` 均支持，**默认 `d0`**（既有 D0 行为不变）。
+
+- `d0`：`walkforward_folds.py` 的 10 折（`TRAIN_START=2013-01-01`，验收只用 F1–F8，F9/F10 为诊断折）；
+  产物根 `logs/walkforward*`；判据阈值 7/8、#7 用一阶邻居、#8 用「跨折均值含本折」。
+- `v2`：`walkforward_folds_v2.py` 的 10 折（`TRAIN_START_V2=2015-07-01` expanding，**10 折全为验收折**）；
+  **只支持 `expanding` 协议**（传 `half_year` 会显式报错）；产物根 `logs/walkforward_v2*`；
+  判据阈值 8/10、#7 用显式阈值局部带、#8 用留一法且要求 10 折齐备。
+- 两套协议的指标**不可混用、不可换算**；除同 test 窗配对比较外不得混列一张对比表。
+
+> **`walkforward_continuous.py` 无 `--fold-set`**：其 `fold_slices` 标签与 `benchmark_declared_span`
+> 恒为 **D0 折表口径**（D0-F1…D0-F8 ≈ v2 的 F3…F10；声明窗 2021-10-01~2025-09-30）。
+> 跑 v2 连续账户时 `v2_pipeline.py` 会在产物里写 `fold_set_caveat` 并在 stdout 告警；
+> **v2 的基准只能引用 `benchmark_strategy_span`（与策略同起止），不可用 `benchmark_declared_span`**。
 
 ## 当前 D0 标准入口（验收口径）
 

@@ -37,14 +37,17 @@
 | `final_delivery_20261030.md` | 策略探索最终交付说明：三年研究全部结论、有效性矩阵、数据边界、联合目标验收状态 |
 | `review_20261030/00-必读/五个问题白话回答.md` | 五问白话版：①试了哪些路 ②当前有什么 ③能不能复现 ④卡在哪 ⑤下一步（原三天汇报已并入） |
 
-### 当前活跃的四条线
+### 当前活跃的五条线
 
 | 文件 | 内容 |
 |---|---|
 | `walkforward_prereg_20261101.md` | **滚动验证预注册协议**（验收唯一判据来源）：折划分 F1–F10、§5 十条判据、§8 分批策略族、§6 输出物清单（`benchmark.declared`/`benchmark.actual`、`excess_align`、`period_summary.json`）；跑之前冻结、跑之后不得改 |
+| `walkforward_prereg_v2_20261109.md` | **下一代滚动验证预注册（v2）**：10 折全验收（test 2020-10~2025-09）、train_start=2015-07-01、bs1024/lr1.2e-3、cap 选择规则（只用 F1 val，F10 仅可行性诊断）、§5 十条判据（#4=8/10、#7 仅局部带、#8 留一法）、两类网格、独立 `logs/walkforward_v2*` 产物；与 D0 属不同协议，指标不可混用。cap 已定选 `None`，10 折训练进行中 |
 | `causality_audit_20261101.md` | 因果性与特征泄漏审计（验收条件第 2 条）：dataset 管线三条不变量 + 17 项探针实测（无泄漏）；§5 记录已发现并修复的**财务 PIT 前视偏差**（quant `a47e233`，影响 42.8% 股票、旧 8 折作废） |
 | `neighborhood_validation_20261031.md` | 2025 参数邻域验证实测：`target` 高原全正但单点排名不稳、`rolling` 全负；复现脚本在 `scripts/research/`（数据为旧 F60，仅历史参照） |
 | `data_boundary_20261101.md` | 训练数据可用边界实测（PIT 版）：数据止于 2026-09-30、可算标签日 2026-09-14、F10 test 窗 114/125 交易日、13 个财务列非空率 85–99% |
+
+**v2 协议工具链**：全流程编排脚本 `scripts/research/v2_pipeline.py`（子命令 `status` / `select-cap` / `train` / `infer` / `backtest` / `continuous` / `neighborhood` / `summary` / `all`；`select-cap` 只读 F1 val、禁止读 test 窗产物，`summary` 以 10 折邻域齐备为硬门禁）。配套 `scripts/research/walkforward_folds_v2.py`（v2 折定义）、`scripts/research/run_fingerprint.py`（源文件 + 环境指纹快照）、`backtest/cnn_adapter/st_filter.py`（策略层 ST 过滤诊断臂，不进入主档）；四个 walkforward 脚本均支持 `--fold-set {d0,v2}`（默认 `d0`）。工具说明见 `scripts/research/README.md`。
 
 ### D0 完整日历账户诊断（2026-11-06/07）
 
@@ -139,6 +142,19 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 | 当前 note | 内容 |
 |---|---|
 | `proposed/process/2026-11-09-d0-retrain-protocol.md` | 下一代训练协议：起点 2015-07-01 / 10 折 / bs1024 / 两类网格 / R 组不加 mask 的理由 |
+| `implemented/feature/2026-11-09-st-buy-eligibility-filter.md` | ST/退市风险新买入资格：为什么用 10 自然日距离窗口而非永久判定；为何只接策略层 `buy_eligible_lookup`；`是否退市风险警示` 列在本库实为分红除权日 |
+
+### 交接文档（`docs/agent/handoff-*.md`）
+
+四份内容不等价，引用时须写明是哪一份，不得用一份的更新冒称另一份。
+
+| 文件 | 定位 |
+|---|---|
+| `handoff-cnn-experiment-20261031.md` | **开工必读**：三个仓 / 数据资产 / 历史坑 / 红线 / 测试基线 |
+| `handoff-cnn-d0-strategy-20261108.md` | **D0 策略现状与下一步**：验收对照、协议偏离、18 点网格结构、cap 推导、执行机制事实、10 项缺口清单 |
+| `handoff-cnn-engineering-consolidation-20261030.md`、`handoff-3070-training.md` | 工程整理与 3070 训练环境（历史） |
+
+当前状态的**单一入口**仍是 `research/FINAL_STATUS_20261108.md`；交接文档只承载「下一个人需要知道什么」。
 
 ### 历史任务记录
 

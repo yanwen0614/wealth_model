@@ -10,7 +10,9 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from scripts.research.walkforward_sample_counts import count_windows
+from scripts.research.walkforward_fullcalendar import resolve_folds as fc_resolve_folds
+from scripts.research.walkforward_fullcalendar import resolve_roots
+from scripts.research.walkforward_sample_counts import _build_parser, count_windows, resolve_folds
 
 
 def _make_frame(start: str = "2020-01-01", days: int = 12) -> pd.DataFrame:
@@ -85,5 +87,60 @@ class TestCountWindows(unittest.TestCase):
         self.assertEqual(short["windows_before_downsample"], 6)
 
 
+class TestFoldSetSelection(unittest.TestCase):
+    """折集选择：v2 折表解析与 fullcalendar 默认目录（不读 parquet、不跑推理）。"""
+
+    def test_parser_exposes_fold_set(self):
+        parser = _build_parser()
+        args = parser.parse_args(["--parquet", "x.parquet"])
+        self.assertEqual(args.fold_set, "d0")
+        args = parser.parse_args(["--parquet", "x.parquet", "--fold-set", "v2"])
+        self.assertEqual(args.fold_set, "v2")
+
+    def test_v2_folds_resolve_to_ten_folds_from_2015_07_01(self):
+        folds = resolve_folds("v2", protocol="half_year")
+        self.assertEqual([fold.name for fold in folds], [f"F{i}" for i in range(1, 11)])
+        for fold in folds:
+            self.assertEqual(fold.train_start, "2015-07-01", fold.name)
+
+    def test_d0_folds_resolve_still_uses_protocol(self):
+        folds = resolve_folds("d0", protocol="expanding")
+        self.assertEqual([fold.name for fold in folds], [f"F{i}" for i in range(1, 11)])
+        for fold in folds:
+            self.assertEqual(fold.train_start, "2013-01-01", fold.name)
+
+    def test_fullcalendar_v2_defaults_do_not_touch_d0(self):
+        self.assertEqual(resolve_roots("d0", None, None),
+                         ("logs/walkforward_d0_fullcalendar", "logs/walkforward_d0"))
+        out_root, old_root = resolve_roots("v2", None, None)
+        self.assertEqual((out_root, old_root),
+                         ("logs/walkforward_v2_fullcalendar", "logs/walkforward_v2"))
+        self.assertNotIn("d0", out_root)
+        self.assertNotIn("d0", old_root)
+        # 显式传入的值优先，不被折集默认覆盖。
+        self.assertEqual(resolve_roots("d0", "a", "b"), ("a", "b"))
+
+    def test_fullcalendar_v2_default_folds_are_ten(self):
+        folds = fc_resolve_folds("v2", None)
+        self.assertEqual(folds, [f"F{i}" for i in range(1, 11)])
+        self.assertEqual(fc_resolve_folds("d0", None), [f"F{i}" for i in range(1, 9)])
+
+    def test_fullcalendar_parser_fold_set_default(self):
+        from scripts.research.walkforward_fullcalendar import _build_parser
+
+        parser = _build_parser()
+        args = parser.parse_args([])
+        self.assertEqual(args.fold_set, "d0")
+        self.assertIsNone(args.out_root)
+        self.assertIsNone(args.old_root)
+        self.assertEqual(args.fold_set, "d0")
+        # 默认（None）经 resolve_roots 后为折集对应目录，v2 不含 d0。
+        out_root, old_root = resolve_roots("v2", args.out_root, args.old_root)
+        self.assertNotIn("d0", out_root)
+        self.assertNotIn("d0", old_root)
+        self.assertTrue(out_root.endswith("walkforward_v2_fullcalendar"))
+
+
 if __name__ == "__main__":
     unittest.main()
+

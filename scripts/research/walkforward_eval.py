@@ -47,6 +47,23 @@ h == PREDICTED_HORIZON 才算通过，否则抛 ``PredictionHorizonError``。
       --fold F5 --run logs/walkforward/F5/run_s42/best_model.pth
   uv run --project . python -m scripts.research.walkforward_eval --fold F5 --backtest
   uv run --project . python -m scripts.research.walkforward_eval --summary
+
+折集（``--fold-set``）：
+  d0（默认）  历史 D0 折表与阈值（F1–F8 验收、7/8、负超额 ≤3），行为不变；
+  v2          ``walkforward_folds_v2`` 折表（F1–F10 全为验收、8/10），配
+              ``--thresholds`` 时邻域按显式阈值 ±``--neighborhood-band`` 判定。
+
+ST 过滤（``--st-filter``，默认关闭）
+-----------------------------------
+``--st-filter`` 打开的是**策略层新买入资格**过滤（``buy_eligible_lookup``，
+``backtest/cnn_adapter/st_filter.py``）：用 ``history_status`` 事件表判断信号日
+附近是否有 ST/退市风险/暂停上市/当日停牌记录，命中则当日不允许该 code 新买入，
+不强制卖出已有持仓、不改排名与退出判定。它只作用于 ``target`` 模式网格。
+
+它与 ``--st-policy``（执行层 ST 名册）是**两个不同的东西**：
+- ``--st-policy``：core 裁决的拒单口径（``roster`` 闭世界假设 / ``strict``
+  fail-closed），作用于**成交流程**，不改候选名单；两条分支都不解除正式执行门禁。
+- ``--st-filter``：策略层候选资格，不改执行层；默认关闭，关闭时 D0 结果逐位不变。
 """
 
 from __future__ import annotations
@@ -54,6 +71,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
@@ -68,6 +86,11 @@ import scripts.eval_bins_mapping as eval_mod
 from backtest.cnn_adapter.ca.raw_execution_states import RawExecutionStateLookup
 from backtest.cnn_adapter.predictions import PREDICTED_HORIZON
 from backtest.cnn_adapter.runner import run_cnn_backtest
+from backtest.cnn_adapter.st_filter import (
+    StFilterConfig,
+    build_st_buy_eligible_from_preds,
+    st_filter_summary,
+)
 from backtest.engine import benchmark_index_nav, nav_metrics
 from config.defaults import DEFAULT_PARQUET
 from scripts.research.neighborhood_validation import (
@@ -77,6 +100,7 @@ from scripts.research.neighborhood_validation import (
     load_index,
     slice_window,
 )
+from scripts.research.run_fingerprint import FrozenPathWriteError, assert_writable
 from scripts.research.walkforward_actions import (
     audit_raw_limit_fills,
     build_execution_calendar,
@@ -86,7 +110,13 @@ from scripts.research.walkforward_folds import (
     ACCEPTANCE_FOLD_NAMES,
     ACCEPTANCE_FOLDS,
     DIAGNOSTIC_FOLDS,
+    Fold,
     get_fold,
+)
+from scripts.research.walkforward_folds_v2 import (
+    ACCEPTANCE_FOLD_NAMES_V2,
+    ACCEPTANCE_FOLDS_V2,
+    get_fold_v2,
 )
 from scripts.run_backtest import (
     _HORIZON_CANDIDATES,
@@ -99,6 +129,9 @@ __all__ = ["backtest_fold", "evaluate_fold", "summarize", "verify_labels_horizon
 # 原始价执行上下文的数据源（与审计/quant 导出同源）
 DEFAULT_RAW_MARKET_DIR = "Z:/dev/kline/day"
 DEFAULT_STATUS_DB = "Z:/dev/quant_data_dev.db"
+# 策略层 ST/退市风险过滤（--st-filter）的默认事件库与自然日窗口。
+DEFAULT_ST_FILTER_DB = "Z:/prd/quant_data_prd.db"
+DEFAULT_ST_FILTER_LOOKBACK_DAYS = 10
 # 期末清仓缓冲交易日数（runner 的 build_terminal_plan 硬编码 3，必须一致）
 TERMINAL_BUFFER_DAYS = 3
 
@@ -112,9 +145,21 @@ PRIMARY_TOPN = 10
 # 预注册 §5.3 阈值。
 NEIGHBORHOOD_MAX_EXCESS_RANGE = 0.15
 MIN_RANK_SPEARMAN = 0.5
-# 预注册 §5.2 阈值。
+# 预注册 §5.2 阈值（D0 口径；按 fold_set 取值见下方映射）。
 MIN_PASS_FOLDS = 7
 MAX_NEGATIVE_EXCESS_FOLDS = 3
+# 判据阈值按折集分档：D0 为 8 折口径（7/8=87.5%）；v2 为 10 折口径（8/10=80%）。
+# 负超额折数 v2 保持 3（10 折 = 30%，比 D0 的 3/8=37.5% 更严，不放宽）。
+MIN_PASS_FOLDS_BY_FOLD_SET: dict[str, int] = {"d0": MIN_PASS_FOLDS, "v2": 8}
+MAX_NEGATIVE_EXCESS_FOLDS_BY_FOLD_SET: dict[str, int] = {
+    "d0": MAX_NEGATIVE_EXCESS_FOLDS, "v2": 3}
+# 折集名（与 walkforward_train 的 --fold-set 同值）。
+FOLD_SETS: tuple[str, ...] = ("d0", "v2")
+# 折集默认产物根：d0 保持既有目录，v2 用独立目录，避免两套协议产物混放。
+DEFAULT_OUT_ROOT_BY_FOLD_SET: dict[str, str] = {
+    "d0": "logs/walkforward",
+    "v2": "logs/walkforward_v2",
+}
 
 # 年化基数：策略侧 core ``MetricMethodology`` 默认 242 天；基准必须同源，
 # 否则 excess 跨基数相减会制造 0.3~2.0 pp 的伪超额（见 annualized_from_nav）。
@@ -254,12 +299,41 @@ def verify_labels_horizon(preds_path: str, run: str, fold, *, parquet: str,
         f"期望 H={PREDICTED_HORIZON}")
 
 
+def _resolve_fold(fold_name: str, fold_set: str = "d0") -> Fold:
+    """按折集取折定义：``d0`` 走历史折表，``v2`` 走 v2 折表。"""
+    if fold_set not in FOLD_SETS:
+        raise ValueError(f"未知折集 {fold_set!r}，可选 {list(FOLD_SETS)}")
+    return get_fold_v2(fold_name) if fold_set == "v2" else get_fold(fold_name)
+
+
+def _acceptance_folds(fold_set: str = "d0") -> tuple[Fold, ...]:
+    return ACCEPTANCE_FOLDS_V2 if fold_set == "v2" else ACCEPTANCE_FOLDS
+
+
+def _acceptance_fold_names(fold_set: str = "d0") -> tuple[str, ...]:
+    return ACCEPTANCE_FOLD_NAMES_V2 if fold_set == "v2" else ACCEPTANCE_FOLD_NAMES
+
+
+def _diagnostic_fold_names(fold_set: str = "d0") -> tuple[str, ...]:
+    """诊断折名：v2 全部 10 折均为验收折，故诊断折为空。"""
+    if fold_set == "v2":
+        return ()
+    return tuple(fold.name for fold in DIAGNOSTIC_FOLDS)
+
+
+def _resolve_out_root(out_root: str | None, fold_set: str = "d0") -> str:
+    """产物根：显式值优先，否则按折集取默认（d0=logs/walkforward，v2=logs/walkforward_v2）。"""
+    return out_root or DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set]
+
+
 def evaluate_fold(fold_name: str, run: str, *, parquet: str = DEFAULT_PARQUET,
-                  out_root: str = "logs/walkforward", num_workers: int = 4,
+                  out_root: str | None = None, num_workers: int = 4,
                   device: str | None = None, max_windows_per_code: int | None = None,
-                  batch_size: int = 512, verify_horizon: bool = True) -> Path:
+                  batch_size: int = 512, verify_horizon: bool = True,
+                  fold_set: str = "d0") -> Path:
     """在 fold 的 test 窗导出 preds.npz（4 键），并做 horizon 自证。"""
-    fold = get_fold(fold_name)
+    fold = _resolve_fold(fold_name, fold_set)
+    out_root = _resolve_out_root(out_root, fold_set)
     run_path = Path(run)
     if not run_path.is_file():
         raise FileNotFoundError(f"checkpoint 不存在: {run_path}")
@@ -270,7 +344,8 @@ def evaluate_fold(fold_name: str, run: str, *, parquet: str = DEFAULT_PARQUET,
     args = _eval_args(fold, run=str(run_path), parquet=parquet, preds_cache=str(preds_path),
                       num_workers=num_workers, device=device,
                       max_windows_per_code=max_windows_per_code, batch_size=batch_size)
-    print(f"[{fold.name}] 评估 test 窗 {fold.test_start}~{fold.test_end} → {preds_path}")
+    print(f"[{fold.name}] fold_set={fold_set} 评估 test 窗 "
+          f"{fold.test_start}~{fold.test_end} → {preds_path}")
     eval_mod.evaluate(args)
 
     if not preds_path.is_file():
@@ -555,12 +630,18 @@ def _run_fold_backtest(cache: Mapping[str, Any], *, parquet: str, mode: str,
 
 
 def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
-                  out_root: str = "logs/walkforward", preds_path: str | None = None,
+                  out_root: str | None = None, preds_path: str | None = None,
                   index_dir: str | None = None, price_basis: str = "raw",
                   raw_market_dir: str = DEFAULT_RAW_MARKET_DIR,
                   status_db: str = DEFAULT_STATUS_DB,
                   st_policy: str = "roster",
-                  fee_mode: str = "historical") -> Path:
+                  fee_mode: str = "historical",
+                  fold_set: str = "d0",
+                  thresholds: list[int] | None = None,
+                  primary_threshold: int = 600,
+                  st_filter: bool = False,
+                  st_filter_db: str = DEFAULT_ST_FILTER_DB,
+                  st_filter_lookback_days: int = DEFAULT_ST_FILTER_LOOKBACK_DAYS) -> Path:
     """在 fold 的 test 子窗口跑预注册 §4 全网格，落盘 backtest.json。
 
     ``price_basis``：
@@ -573,12 +654,24 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
 
     ``fee_mode``：``historical``（默认）按每笔成交的执行日解析印花税/过户费；
     ``static`` 固定最新费率，仅供复现旧对照。价格基准与费用口径正交。
+
+    ``thresholds``：显式指定要回测的退出阈值列表（``rank > threshold`` 触发卖出）。
+    卖出条件只有 ``rank > target_size + sell_buffer``，两参数只以和起作用，因此固定
+    ``target_size=100``、令 ``sell_buffer = threshold - 100`` 即可唯一表示一个阈值，
+    避免同一阈值重复跑。为 ``None`` 时保持既有 18 点网格。
+
+    ``st_filter``（默认 False，与 ``st_policy`` 无关）：开启后按 ``st_filter_db``
+    的 ``history_status`` 事件表构建**策略层新买入资格**（``buy_eligible_lookup``，
+    见 ``backtest/cnn_adapter/st_filter.py``），只过滤新买入候选，不强制卖出、不改
+    排名与退出判定，也不触碰执行层 ST 拒单（``st_policy``）。仅 ``target`` 模式网格
+    生效（``rolling`` 策略无该注入点）；关闭时 D0 结果逐位不变。
     """
     if price_basis not in ("raw", "adjusted"):
         raise ValueError(f"price_basis must be 'raw' or 'adjusted', got {price_basis!r}")
     if fee_mode not in FEE_MODES:
         raise ValueError(f"fee_mode must be one of {FEE_MODES}, got {fee_mode!r}")
-    fold = get_fold(fold_name)
+    fold = _resolve_fold(fold_name, fold_set)
+    out_root = _resolve_out_root(out_root, fold_set)
     fold_dir = Path(out_root) / fold.name
     fold_dir.mkdir(parents=True, exist_ok=True)
     npz = Path(preds_path) if preds_path else fold_dir / "preds.npz"
@@ -604,6 +697,23 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         benchmark_index_nav(index_dates, index_close, days))["annual"])
     periods = int(len(days)) - 1
 
+    # 策略层 ST/退市风险新买入资格（默认关闭；与执行层 st_policy 无关）。
+    st_lookup: dict[date, frozenset[str]] | None = None
+    st_payload: dict[str, Any] = {"enabled": False}
+    if st_filter:
+        st_config = StFilterConfig(
+            db_path=st_filter_db, lookback_days=int(st_filter_lookback_days))
+        st_lookup = build_st_buy_eligible_from_preds(cache, st_config)
+        st_payload = st_filter_summary(
+            st_lookup, {str(code) for code in np.asarray(cache["codes"])}, st_config)
+        print(f"  [ST 过滤] 启用（策略层新买入资格，非执行层 st_policy）："
+              f"db={st_filter_db} 窗口={st_filter_lookback_days} 自然日 "
+              f"覆盖 {st_payload['n_days']} 天，拦截 "
+              f"{st_payload['n_blocked_code_days']} code-day "
+              f"({st_payload['block_rate']:.2%})")
+        print("  [ST 过滤] 注意：rolling 网格无 buy_eligible_lookup 注入点，"
+              "其数字与 target 网格不可直接比较")
+
     context: FoldExecutionContext | None = None
     if price_basis == "raw":
         context = build_fold_execution_context(
@@ -611,12 +721,12 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
             raw_market_dir=raw_market_dir, status_db=status_db, st_policy=st_policy,
             corporate_actions=True,
         )
-    print(f"\n[{fold.name}] 声明窗 {fold.test_start}~{fold.test_end} "
+    print(f"\n[{fold.name}] fold_set={fold_set} 声明窗 {fold.test_start}~{fold.test_end} "
           f"({bench_declared['n_days']} 天) 基准 annual={bench_declared['annual']:+.4f} | "
           f"实际窗 {actual_lo}~{actual_hi} ({len(days)} 天) "
           f"annual={bench_actual['annual']:+.4f}（{STRATEGY_DAYS_PER_YEAR} 天口径，"
           f"期数=区间交易日数−1；252 天口径为 {bench_annual_252:+.4f}）"
-          f" | 价格基准={price_basis}")
+          f" | 价格基准={price_basis} | ST过滤={st_filter}")
     if context is not None:
         actions = context.diagnostics["actions"]
         print(f"  原始价上下文：日历 {context.diagnostics['calendar_days']} 天 "
@@ -634,28 +744,50 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         return _record(metrics, benchmark_declared=bench_declared,
                        benchmark_actual=bench_actual, periods=periods, **params)
 
+    # target 网格：显式阈值时固定 target_size=100、以 sell_buffer=阈值-100 表示，
+    # 保证「一个阈值一次回测」；否则保持既有 (TARGET_SIZE_GRID × SELL_BUFFER_GRID)。
+    if thresholds:
+        # 阈值必须 > target_size，否则 sell_buffer 为负、卖出条件退化。
+        target_combos: list[tuple[int, int]] = []
+        seen: set[int] = set()
+        for threshold in thresholds:
+            t = int(threshold)
+            if t in seen:
+                continue
+            seen.add(t)
+            if t <= PRIMARY_TARGET[0]:
+                raise ValueError(
+                    f"threshold={t} 必须大于固定 target_size={PRIMARY_TARGET[0]}")
+            target_combos.append((PRIMARY_TARGET[0], t - PRIMARY_TARGET[0]))
+    else:
+        target_combos = [(size, buffer) for size in TARGET_SIZE_GRID
+                         for buffer in SELL_BUFFER_GRID]
+
     target_rows: list[dict] = []
-    for target_size in TARGET_SIZE_GRID:
-        for sell_buffer in SELL_BUFFER_GRID:
-            outcome = _run_fold_backtest(
-                cache, parquet=parquet, mode="target", context=context,
-                raw_market_dir=raw_market_dir, fee_mode=fee_mode,
-                target_size=target_size, sell_buffer=sell_buffer)
-            row = _row(dict(outcome.account_evaluation), target_size=target_size,
-                       sell_buffer=sell_buffer, semantics=outcome.account_semantics,
-                       end_state=outcome.end_state)
-            row["peak_holdings"] = _peak_holdings(outcome)
-            if context is not None:
-                row["fill_audit"] = audit_raw_limit_fills(outcome.result.trades,
-                                                          states=context.states)
-            target_rows.append(row)
-            audit = row.get("fill_audit", {})
-            print(f"  target_size={target_size:>3} sell_buffer={sell_buffer:>3} "
-                  f"annual={row['annualized_return']:+.4f} sharpe={row['sharpe']:+.3f} "
-                  f"mdd={row['max_drawdown']:.4f} 超额(声明)={row['excess']:+.4f} "
-                  f"超额(实际)={row['excess_actual']:+.4f} peak={row['peak_holdings']} "
-                  f"余仓={row.get('residual_carried', False)}"
-                  + (f" 封板放行={audit.get('illegal_fills', 0)}" if audit else ""))
+    for target_size, sell_buffer in target_combos:
+        outcome = _run_fold_backtest(
+            cache, parquet=parquet, mode="target", context=context,
+            raw_market_dir=raw_market_dir, fee_mode=fee_mode,
+            target_size=target_size, sell_buffer=sell_buffer,
+            buy_eligible_lookup=st_lookup)
+        row = _row(dict(outcome.account_evaluation), target_size=target_size,
+                   sell_buffer=sell_buffer, semantics=outcome.account_semantics,
+                   end_state=outcome.end_state)
+        # 卖出条件只取决于 target_size + sell_buffer，显式落阈值便于下游索引。
+        row["threshold"] = int(target_size + sell_buffer)
+        row["peak_holdings"] = _peak_holdings(outcome)
+        if context is not None:
+            row["fill_audit"] = audit_raw_limit_fills(outcome.result.trades,
+                                                      states=context.states)
+        target_rows.append(row)
+        audit = row.get("fill_audit", {})
+        print(f"  target_size={target_size:>3} sell_buffer={sell_buffer:>3} "
+              f"threshold={row['threshold']:>3} "
+              f"annual={row['annualized_return']:+.4f} sharpe={row['sharpe']:+.3f} "
+              f"mdd={row['max_drawdown']:.4f} 超额(声明)={row['excess']:+.4f} "
+              f"超额(实际)={row['excess_actual']:+.4f} peak={row['peak_holdings']} "
+              f"余仓={row.get('residual_carried', False)}"
+              + (f" 封板放行={audit.get('illegal_fills', 0)}" if audit else ""))
 
     rolling_rows: list[dict] = []
     for top_n in TOPN_GRID:
@@ -679,11 +811,17 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
               + (f" 封板放行={row['fill_audit'].get('illegal_fills', 0)}"
                  if "fill_audit" in row else "") + flag)
 
-    primary_target = next(row for row in target_rows
-                          if (row["target_size"], row["sell_buffer"]) == PRIMARY_TARGET)
+    if thresholds:
+        # 主参数阈值：显式给出且落在集合内时取它，否则取最接近者（不改变网格本身）。
+        primary_target = min(target_rows,
+                             key=lambda row: abs(row["threshold"] - int(primary_threshold)))
+    else:
+        primary_target = next(row for row in target_rows
+                              if (row["target_size"], row["sell_buffer"]) == PRIMARY_TARGET)
     primary_rolling = next(row for row in rolling_rows if row["top_n"] == PRIMARY_TOPN)
     payload = {
         "fold": fold.as_dict(),
+        "fold_set": fold_set,
         "preds": str(npz),
         "price_basis": price_basis,
         "fee_mode": fee_mode,
@@ -712,7 +850,14 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         },
         "primary": {"target": dict(primary_target), "rolling": dict(primary_rolling)},
         "grid": {"target": target_rows, "rolling": rolling_rows},
+        # 策略层 ST/退市风险新买入资格（--st-filter）。未开启时为 {"enabled": false}。
+        # 与 execution.st_policy / states_gate（执行层 ST 名册）是两个不同的东西。
+        "st_filter": st_payload,
     }
+    if thresholds:
+        # 显式阈值仅覆盖 target 网格；rolling 仍是全量 top_n 网格。
+        payload["thresholds"] = [int(t) for t in dict.fromkeys(thresholds)]
+        payload["primary_threshold"] = int(primary_threshold)
     out_path = fold_dir / "backtest.json"
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[{fold.name}] 回测结果已保存: {out_path}")
@@ -723,6 +868,104 @@ def _spearman(values: list[float], other: list[float]) -> float:
     from data.labels import rank_ic
 
     return rank_ic(np.asarray(values, dtype=np.float64), np.asarray(other, dtype=np.float64))
+
+
+def _cross_fold_mean_inclusive_spearman(
+    fold_values: list[list[float]], *, min_params: int = 3,
+) -> tuple[dict[int, float], dict[str, Any]]:
+    """D0 冻结算法（判据 #8）：逐折「本折排序 vs 跨折均值排序」的 Spearman。
+
+    - 窗口 B = **全部折（含本折自身）**同参数的有限值算术平均，即
+      ``np.nanmean(fold_ranks, axis=0)``。
+    - 本折有效参数 < ``min_params`` 时该折返回 NaN。
+
+    与冻结 D0 ``summary.json`` 的 ``c8_spearman_mean`` 必须逐位一致，因此这里
+    直接使用 ``np.nanmean``（不在数值路径上改写累加方式），只屏蔽全 NaN 列的
+    ``RuntimeWarning``。
+    """
+    n_folds = len(fold_values)
+    if n_folds == 0:
+        return {}, {"n_folds": 0, "skipped_params": [], "n_params_used_by_fold": []}
+    arr = np.asarray(fold_values, dtype=np.float64)
+    if arr.ndim != 2:
+        raise ValueError("fold_values 必须是二维（折 × 参数）")
+    with warnings.catch_warnings():
+        # 全 NaN 参数列没有跨折参照，nanmean 会告警；该列随后自然不进入任何折。
+        warnings.simplefilter("ignore", RuntimeWarning)
+        mean_excess = np.nanmean(arr, axis=0)
+    results: dict[int, float] = {}
+    used: list[int] = []
+    for k in range(n_folds):
+        finite = np.isfinite(arr[k])
+        idx = np.flatnonzero(finite)
+        used.append(int(idx.size))
+        if idx.size >= min_params:
+            results[k] = _spearman(
+                [float(arr[k, i]) for i in idx],
+                [float(mean_excess[i]) for i in idx])
+        else:
+            results[k] = float("nan")
+    skip = [int(i) for i in np.flatnonzero(~np.isfinite(mean_excess))]
+    return results, {
+        "n_folds": n_folds,
+        "skipped_params": skip,
+        "n_params_used_by_fold": used,
+    }
+
+
+def _leave_one_out_spearman(
+    fold_values: list[list[float]], *, min_params: int = 3, min_distinct: int = 2,
+) -> tuple[list[float], dict[str, Any]]:
+    """v2 留一法：逐折计算「本折排序 vs 其余折留一均值排序」的 Spearman。
+
+    - 窗口 A = 折 k 自身的逐参数值（本折 test 的逐参数年化超额）。
+    - 窗口 B = **其余折**同参数有限值的算术平均（**不含折 k 自身**），避免自包含。
+    - 全折有限值 < 2 的参数列无法形成跨折参照，整列跳过并记录在 meta。
+    - 单折、本折有效参数 < ``min_params``、或窗口 A/B 取值少于 ``min_distinct``
+      个不同值（Spearman 在常数序列上未定义）时该折返回 NaN，并把原因写入
+      ``meta["undefined_reasons"]``。
+
+    手工累加有限值而不直接用 ``np.nanmean``，以避免全 NaN 列触发 RuntimeWarning。
+    """
+    n_folds = len(fold_values)
+    if n_folds == 0:
+        return [], {"n_folds": 0, "skipped_params": [], "n_params_used_by_fold": [],
+                    "undefined_reasons": {}}
+    arr = np.asarray(fold_values, dtype=np.float64)
+    if arr.ndim != 2:
+        raise ValueError("fold_values 必须是二维（折 × 参数）")
+    skip = np.isfinite(arr).sum(axis=0) < 2
+    results = [float("nan")] * n_folds
+    used: list[int] = []
+    undefined: dict[int, str] = {}
+    if n_folds < 2:
+        used.append(0)
+        undefined[0] = "single_fold"
+    else:
+        for k in range(n_folds):
+            others = np.delete(arr, k, axis=0)
+            finite_others = np.isfinite(others)
+            counts = finite_others.sum(axis=0)
+            sums = np.where(finite_others, others, 0.0).sum(axis=0)
+            loo_mean = np.where(counts > 0, sums / np.maximum(counts, 1), np.nan)
+            valid = np.isfinite(arr[k]) & np.isfinite(loo_mean) & ~skip
+            idx = np.flatnonzero(valid)
+            used.append(int(idx.size))
+            if idx.size < min_params:
+                undefined[k] = "too_few_valid_params"
+                continue
+            window_a = [float(arr[k, i]) for i in idx]
+            window_b = [float(loo_mean[i]) for i in idx]
+            if len(set(window_a)) < min_distinct or len(set(window_b)) < min_distinct:
+                undefined[k] = "constant_window"
+                continue
+            results[k] = _spearman(window_a, window_b)
+    return results, {
+        "n_folds": n_folds,
+        "skipped_params": [int(i) for i in np.flatnonzero(skip)],
+        "n_params_used_by_fold": used,
+        "undefined_reasons": undefined,
+    }
 
 
 def _execution_gate(payloads: Mapping[str, dict]) -> dict:
@@ -794,9 +1037,43 @@ def _fold_criteria(payload: dict) -> dict:
     return result
 
 
-def _neighborhood_pass(payload: dict, mode: str) -> dict:
-    """§5.3 第 7 条：主参数一阶邻域内每折超额符号与主参数一致。"""
+def _neighborhood_pass(payload: dict, mode: str, *, fold_set: str = "d0",
+                       neighborhood_band: int = 5,
+                       primary_threshold: int | None = None) -> dict:
+    """§5.3 第 7 条：主参数邻域内每折超额符号与主参数一致。
+
+    D0（默认）保持原语义：target 取 ``TARGET_SIZE_GRID``/``SELL_BUFFER_GRID`` 上
+    主参数的一阶邻居，rolling 取 ``|top_n − PRIMARY_TOPN| ≤ 1``。
+
+    v2 且 ``backtest.json`` 带显式 ``thresholds`` 时改用阈值语义：邻域 = 显式阈值
+    集合中与主阈值之差在 ±``neighborhood_band`` 内的点（``target_size=100`` 固定），
+    避免把远端大间隔阈值混进同号判定。主阈值默认取 payload 的
+    ``primary_threshold``，缺失时回退 600。
+    """
     grid = payload["grid"][mode]
+    explicit_thresholds = payload.get("thresholds") if mode == "target" else None
+    # 仅 v2 + 显式阈值模式启用阈值邻域语义；D0 即使带 thresholds 也保持原一阶邻居口径。
+    if fold_set == "v2" and explicit_thresholds:
+        # 邻域 = 阈值集合内与主阈值差 ≤ band 的点，不混入远端大间隔阈值。
+        thresholds = [int(t) for t in explicit_thresholds]
+        if primary_threshold is None:
+            primary_threshold = int(payload.get("primary_threshold", 600))
+        primary_row = min(grid,
+                          key=lambda row: abs(int(row.get("threshold", 0)) - int(primary_threshold)))
+        primary = int(primary_row["threshold"])
+        neighbors = [row for row in grid
+                     if abs(int(row.get("threshold", 0)) - primary) <= int(neighborhood_band)]
+        primary_excess = primary_row["excess"]
+        signs = [row["excess"] > 0.0 for row in neighbors]
+        consistent = all(sign == (primary_excess > 0.0) for sign in signs)
+        values = [row["excess"] for row in neighbors]
+        plateau_range = float(max(values) - min(values)) if values else float("nan")
+        return {"primary_excess": primary_excess, "n_neighbors": len(neighbors),
+                "all_same_sign": bool(consistent),
+                "excess_range": plateau_range,
+                "rank_values": [int(row.get("threshold", 0)) for row in neighbors],
+                "neighborhood_band": int(neighborhood_band),
+                "thresholds": thresholds}
     if mode == "target":
         target_size, sell_buffer = PRIMARY_TARGET
         sizes = [target_size]
@@ -830,41 +1107,82 @@ def _neighborhood_pass(payload: dict, mode: str) -> dict:
             "rank_values": [row.get("target_size", row.get("top_n")) for row in neighbors]}
 
 
-def summarize(out_root: str = "logs/walkforward") -> dict:
+def summarize(out_root: str | None = None, fold_set: str = "d0", *,
+              neighborhood_band: int = 5, primary_threshold: int | None = None,
+              allow_frozen_write: bool = False) -> dict:
     """扫验收折 backtest.json，计算预注册 §5 的 10 条判据并打印矩阵。
 
-    只消费 ``ACCEPTANCE_FOLDS``（F1–F8，test 窗全部早于 2026-01-01）；
-    F9/F10 的 test 窗跨入 2026-01~08 烧样本，预注册 §2.1 明令不得进入判据计算，
-    因此即使它们存在 ``backtest.json`` 也只打印为诊断、不参与任何判据。
+    ``fold_set``：
+    - ``d0``（默认）：只消费 ``ACCEPTANCE_FOLDS``（F1–F8，test 窗全部早于
+      2026-01-01）；F9/F10 的 test 窗跨入 2026-01~08 烧样本，预注册 §2.1 明令不得
+      进入判据计算，即使存在 ``backtest.json`` 也只打印为诊断、不参与任何判据。
+    - ``v2``：消费 ``ACCEPTANCE_FOLDS_V2``（F1–F10，全部早于烧样本）；阈值取
+      ``MIN_PASS_FOLDS_BY_FOLD_SET`` / ``MAX_NEGATIVE_EXCESS_FOLDS_BY_FOLD_SET``。
+
+    跟折集一起落 summary，避免 D0 与 v2 结果混淆。
+
+    写盘保护：``summary.json`` 落在冻结产物前缀（``run_fingerprint.
+    FROZEN_PATH_PREFIXES``，如 ``logs/walkforward_d0_fullcalendar_bt``）下时
+    raise ``FrozenPathWriteError``；冻结产物只读，重算请用临时 out-root。
+    ``allow_frozen_write=True`` 才放行（对应 CLI ``--allow-frozen-write``）。
     """
+    if fold_set not in FOLD_SETS:
+        raise ValueError(f"未知折集 {fold_set!r}，可选 {list(FOLD_SETS)}")
+    out_root = _resolve_out_root(out_root, fold_set)
+    acceptance_folds = _acceptance_folds(fold_set)
+    acceptance_names = _acceptance_fold_names(fold_set)
+    diagnostic_names = _diagnostic_fold_names(fold_set)
+    min_pass_folds = MIN_PASS_FOLDS_BY_FOLD_SET[fold_set]
+    max_negative_folds = MAX_NEGATIVE_EXCESS_FOLDS_BY_FOLD_SET[fold_set]
+    band = int(neighborhood_band)
+    # 显式阈值网格时主阈值默认取 backtest.json 记录值，否则取 CLI/默认 600。
+    if primary_threshold is None:
+        primary_thr = None
+    else:
+        primary_thr = int(primary_threshold)
+
     root = Path(out_root)
     payloads: dict[str, dict] = {}
-    for fold in ACCEPTANCE_FOLDS:
+    for fold in acceptance_folds:
         path = root / fold.name / "backtest.json"
         if path.is_file():
             payloads[fold.name] = json.loads(path.read_text(encoding="utf-8"))
-    missing = [name for name in ACCEPTANCE_FOLD_NAMES if name not in payloads]
+    missing = [name for name in acceptance_names if name not in payloads]
     if not payloads:
-        raise FileNotFoundError(f"{root} 下没有任何验收折 backtest.json（F1–F8）")
+        raise FileNotFoundError(
+            f"{root} 下没有任何验收折 backtest.json（fold_set={fold_set}，"
+            f"验收折 {list(acceptance_names)}）")
 
-    diagnostic_present = [fold.name for fold in DIAGNOSTIC_FOLDS
-                          if (root / fold.name / "backtest.json").is_file()]
+    diagnostic_present = [name for name in diagnostic_names
+                          if (root / name / "backtest.json").is_file()]
     fold_results = {name: _fold_criteria(payload) for name, payload in payloads.items()}
     execution_gate = _execution_gate(payloads)
-    summary: dict[str, Any] = {"out_root": str(root), "missing_folds": missing,
+    st_filter_folds = {name: payload.get("st_filter") or {"enabled": False}
+                       for name, payload in payloads.items()}
+    summary: dict[str, Any] = {"out_root": str(root), "fold_set": fold_set,
+                               "min_pass_folds": min_pass_folds,
+                               "max_negative_excess_folds": max_negative_folds,
+                               "missing_folds": missing,
                                "folds_present": list(payloads),
                                "diagnostic_folds_excluded": diagnostic_present,
                                "execution_gate": execution_gate,
+                               "st_filter": st_filter_folds,
                                "per_fold": fold_results,
                                "criteria": {}}
 
     print("\n" + "=" * 96)
-    print("逐折主参数（target 100/500 与 rolling topn=10，并列报告）")
+    print(f"[fold_set={fold_set}] 逐折主参数（target 与 rolling topn=10，并列报告）")
+    st_enabled = [name for name, item in st_filter_folds.items() if item.get("enabled")]
+    if st_enabled:
+        print(f"[ST 过滤] 已启用（策略层新买入资格；target 网格生效，rolling 不变）："
+              f"{st_enabled}")
+    else:
+        print("[ST 过滤] 未启用（--st-filter 关闭）")
     header = (f"{'折':<4} {'target年化':>10} {'基准(声明)':>11} {'超额(声明)':>11} "
               f"{'超额(对齐)':>11} {'超额(实际)':>11} {'peak':>5}")
     print(header)
     print("-" * len(header))
-    for name in ACCEPTANCE_FOLD_NAMES:
+    for name in acceptance_names:
         if name not in fold_results:
             print(f"{name:<4} {'(缺 backtest.json)':>0}")
             continue
@@ -887,18 +1205,28 @@ def summarize(out_root: str = "logs/walkforward") -> dict:
         n_negative = int(sum(1 for value in excesses if value <= 0.0))
         ordered = sorted(excesses, reverse=True)
         drop_best_mean = float(np.mean(ordered[1:])) if len(ordered) > 1 else float("nan")
-        neighborhood = {name: _neighborhood_pass(payloads[name], mode) for name in payloads}
+        neighborhood = {name: _neighborhood_pass(
+            payloads[name], mode, fold_set=fold_set, neighborhood_band=band,
+            primary_threshold=primary_thr) for name in payloads}
         neighborhood_ok = all(item["all_same_sign"] for item in neighborhood.values())
         plateau_ok = all(item["excess_range"] <= NEIGHBORHOOD_MAX_EXCESS_RANGE
                          for item in neighborhood.values())
 
-        # §5.3 第 8 条：参数取值「各折 test 排名 vs 全样本排名」的 Spearman。
-        # 保守实现：全样本排名用「跨折同一个参数键的 test 超额均值」代替——预注册的
-        # 「全样本拼接」需要在拼接后的 test 数据上重跑全网格（本脚本不做额外回测，
-        # 避免以另一套口径的收益混入判据），均值排名与拼接排名在折间参数效应同向时
-        # 一致，偏离时只会让 Spearman 更低（更保守，不会虚高通过）。
+        # §5.2 第 8 条：参数取值两窗口排名的 Spearman。算法按折集分档：
+        # - d0：**冻结算法不变** —— 窗口 B = 全部折（含本折）同参数算术平均
+        #   （``np.nanmean(fold_ranks, axis=0)``），逐折算 Spearman 后取算术
+        #   平均，与冻结 summary.json 的 0.391641 逐位一致。判据语义、分母
+        #   （8 折）与 ``c8_ok`` 均保持原样。
+        # - v2：**留一法** —— 窗口 B = 其余折同参数算术平均（不含本折），
+        #   逐折算 Spearman 后对 10 折取算术平均，要求 ≥ 0.5 且有效折数必须
+        #   等于 10（某折 Spearman 未定义即判不通过，不把未定义折当噪声）。
+        # #8 < 0.5 只表示该判据未满足，不得据此把档位差异定性为噪声。
         if mode == "target":
-            key = lambda row: (row["target_size"], row["sell_buffer"])  # noqa: E731
+            if payloads[list(payloads)[0]].get("thresholds"):
+                # 显式阈值网格：参数键就是阈值本身（target_size 固定 100）。
+                key = lambda row: int(row.get("threshold", row["target_size"] + row["sell_buffer"]))  # noqa: E731
+            else:
+                key = lambda row: (row["target_size"], row["sell_buffer"])  # noqa: E731
         else:
             key = lambda row: row["top_n"]  # noqa: E731
         param_keys = [key(row) for row in payloads[list(payloads)[0]]["grid"][mode]]
@@ -906,44 +1234,92 @@ def summarize(out_root: str = "logs/walkforward") -> dict:
         for fold_payload in payloads.values():
             by_key = {key(row): row["excess"] for row in fold_payload["grid"][mode]}
             fold_ranks.append([by_key.get(item, float("nan")) for item in param_keys])
-        mean_excess = np.nanmean(np.asarray(fold_ranks, dtype=np.float64), axis=0)
-        spearman_by_fold = {}
-        for name, values in zip(payloads, fold_ranks):
-            finite = np.isfinite(values)
-            spearman_by_fold[name] = (
-                _spearman([values[i] for i in range(len(values)) if finite[i]],
-                          [float(mean_excess[i]) for i in range(len(values)) if finite[i]])
-                if int(finite.sum()) >= 3 else float("nan")
-            )
-        finite_sp = [value for value in spearman_by_fold.values() if np.isfinite(value)]
-        spearman_mean = float(np.mean(finite_sp)) if finite_sp else float("nan")
+        fold_names = list(payloads)
+        if fold_set == "v2":
+            c8_method = "leave_one_out"
+            spearman_values, c8_meta = _leave_one_out_spearman(fold_ranks)
+            spearman_by_fold = dict(zip(fold_names, spearman_values))
+            finite_sp = [value for value in spearman_by_fold.values() if np.isfinite(value)]
+            undefined_folds = [name for name, value in spearman_by_fold.items()
+                               if not np.isfinite(value)]
+            spearman_mean = float(np.mean(finite_sp)) if finite_sp else float("nan")
+            c8_n_folds_used = len(finite_sp)
+            c8_required_folds = len(ACCEPTANCE_FOLD_NAMES_V2)
+            c8_detail = {**c8_meta, "undefined_folds": undefined_folds,
+                         "required_folds": c8_required_folds}
+            if undefined_folds:
+                c8_status = "undefined"
+            elif c8_n_folds_used != c8_required_folds:
+                # 折不齐（缺产物或未定义折）不得以剩余折的均值宣告通过。
+                c8_status = "fail"
+            elif np.isfinite(spearman_mean) and spearman_mean >= MIN_RANK_SPEARMAN:
+                c8_status = "pass"
+            else:
+                c8_status = "fail"
+            c8_ok = bool(c8_status == "pass" and c8_n_folds_used == c8_required_folds)
+        else:
+            c8_method = "cross_fold_mean_inclusive"
+            inclusive_values, c8_meta = _cross_fold_mean_inclusive_spearman(fold_ranks)
+            spearman_by_fold = {name: inclusive_values[k]
+                                for k, name in enumerate(fold_names)}
+            finite_sp = [value for value in spearman_by_fold.values() if np.isfinite(value)]
+            spearman_mean = float(np.mean(finite_sp)) if finite_sp else float("nan")
+            c8_n_folds_used = len(finite_sp)
+            c8_required_folds = None
+            undefined_folds = [name for name, value in spearman_by_fold.items()
+                               if not np.isfinite(value)]
+            c8_detail = {**c8_meta, "undefined_folds": undefined_folds,
+                         "required_folds": c8_required_folds}
+            # D0 保持原行为：不强制有效折数齐，只看有限均值是否达阈。
+            c8_status = ("pass" if bool(np.isfinite(spearman_mean)
+                                        and spearman_mean >= MIN_RANK_SPEARMAN)
+                         else "fail")
+            c8_ok = bool(np.isfinite(spearman_mean) and spearman_mean >= MIN_RANK_SPEARMAN)
 
         summary["criteria"][mode] = {
             "n_folds_present": len(payloads),
             "complete": not missing,
             "c1_c2_c3_per_fold": {name: fold_results[name][mode]["pass"] for name in fold_results},
             "c4_pass_folds": n_pass,
-            "c4_ok": bool(n_pass >= MIN_PASS_FOLDS),
+            "c4_ok": bool(n_pass >= min_pass_folds),
             "c5_negative_excess_folds": n_negative,
-            "c5_ok": bool(n_negative <= MAX_NEGATIVE_EXCESS_FOLDS),
+            "c5_ok": bool(n_negative <= max_negative_folds),
             "c6_mean_excess_drop_best": drop_best_mean,
             "c6_ok": bool(np.isfinite(drop_best_mean) and drop_best_mean > 0.0),
             "c7_neighborhood_all_same_sign": neighborhood_ok,
             "c7_detail": neighborhood,
+            "c8_method": c8_method,
+            "c8_required_folds": c8_required_folds,
+            "c8_n_folds_used": c8_n_folds_used,
             "c8_spearman_by_fold": spearman_by_fold,
             "c8_spearman_mean": spearman_mean,
-            "c8_ok": bool(np.isfinite(spearman_mean) and spearman_mean >= MIN_RANK_SPEARMAN),
+            "c8_ok": c8_ok,
+            "c8_status": c8_status,
+            "c8_detail": c8_detail,
             "c9_plateau_range_ok": plateau_ok,
             "c9_plateau_range_max": max(
                 (item["excess_range"] for item in neighborhood.values()), default=float("nan")),
             "c10_causality": "见 tests（本脚本不判定）",
         }
+        if fold_set == "d0":
+            # D0 的留一法只作为诊断另立字段，不进入 c8_ok / c8_spearman_mean。
+            loo_values, loo_meta = _leave_one_out_spearman(fold_ranks)
+            summary["criteria"][mode]["c8_loo_diagnostic"] = {
+                "c8_method": "leave_one_out",
+                "not_used_for_judgement": True,
+                "spearman_by_fold": dict(zip(fold_names, loo_values)),
+                "spearman_mean": (
+                    float(np.mean([v for v in loo_values if np.isfinite(v)]))
+                    if any(np.isfinite(v) for v in loo_values) else float("nan")),
+                "detail": loo_meta,
+            }
 
     out_path = root / "summary.json"
+    assert_writable(out_path, allow_frozen=allow_frozen_write)
     out_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print("\n" + "=" * 96)
-    print("预注册 §5 判据（只计算与报告，不做最终宣布）")
+    print(f"预注册 §5 判据（fold_set={fold_set}；只计算与报告，不做最终宣布）")
     gate = summary["execution_gate"]
     first_gate = next(iter(gate["per_fold"].values()), {})
     print(f"[执行状态门禁] state_coverage={first_gate.get('state_coverage')} "
@@ -952,7 +1328,7 @@ def summarize(out_root: str = "logs/walkforward") -> dict:
           f"→ 正式执行门禁通过={gate['formal_execution_gate_passed']}")
     print(f"  {gate['note']}")
     if missing:
-        print(f"注意：验收折仅 {len(payloads)}/{len(ACCEPTANCE_FOLD_NAMES)} 就位"
+        print(f"注意：验收折仅 {len(payloads)}/{len(acceptance_names)} 就位"
               f"（缺 {missing}），下列判据基于部分折，不得作为结论")
     for mode in ("target", "rolling"):
         c = summary["criteria"][mode]
@@ -960,14 +1336,27 @@ def summarize(out_root: str = "logs/walkforward") -> dict:
         print("  #1-3 逐折（ret≥0 / excess>0 / peak≤10）: "
               + "  ".join(f"{name}={'PASS' if c['c1_c2_c3_per_fold'][name] else 'FAIL'}"
                           for name in payloads))
-        print(f"  #4 折数通过率: {c['c4_pass_folds']}/{len(payloads)} (≥{MIN_PASS_FOLDS}) "
+        print(f"  #4 折数通过率: {c['c4_pass_folds']}/{len(payloads)} (≥{min_pass_folds}) "
               f"→ {c['c4_ok']}")
-        print(f"  #5 负超额折数: {c['c5_negative_excess_folds']} (≤{MAX_NEGATIVE_EXCESS_FOLDS}) "
+        print(f"  #5 负超额折数: {c['c5_negative_excess_folds']} (≤{max_negative_folds}) "
               f"→ {c['c5_ok']}")
         print(f"  #6 剔除最佳折后平均超额: {c['c6_mean_excess_drop_best']:+.4f} → {c['c6_ok']}")
         print(f"  #7 邻域全正: {c['c7_neighborhood_all_same_sign']}")
-        print(f"  #8 排名 Spearman 均值: {c['c8_spearman_mean']:+.3f} "
-              f"(≥{MIN_RANK_SPEARMAN}) → {c['c8_ok']}")
+        if fold_set == "v2":
+            print(f"  #8 排名 Spearman 均值（留一法）: {c['c8_spearman_mean']:+.6f} "
+                  f"(≥{MIN_RANK_SPEARMAN}, 有效折 {c['c8_n_folds_used']}/"
+                  f"{c['c8_required_folds']}, status={c['c8_status']}) "
+                  f"→ {c['c8_ok']}")
+            if c["c8_detail"]["undefined_folds"]:
+                print(f"     未定义折（Spearman 无定义，判据不通过）："
+                      f"{c['c8_detail']['undefined_folds']}")
+        else:
+            print(f"  #8 排名 Spearman 均值（跨折均值含本折）: {c['c8_spearman_mean']:+.6f} "
+                  f"(≥{MIN_RANK_SPEARMAN}, 有效折 {c['c8_n_folds_used']}/{len(payloads)}) "
+                  f"→ {c['c8_ok']}")
+            loo = c.get("c8_loo_diagnostic") or {}
+            if loo:
+                print(f"     [诊断，不参与判据] 留一法均值: {loo['spearman_mean']:+.6f}")
         print(f"  #9 平台极差最大: {c['c9_plateau_range_max']:.4f} "
               f"(≤{NEIGHBORHOOD_MAX_EXCESS_RANGE}) → {c['c9_plateau_range_ok']}")
     if missing:
@@ -983,7 +1372,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--backtest", action="store_true", help="跑预注册 §4 参数网格")
     p.add_argument("--summary", action="store_true", help="汇总全部折并计算 §5 判据")
     p.add_argument("--parquet", default=DEFAULT_PARQUET, help="训练 parquet（真实 OHLC）")
-    p.add_argument("--out-root", default="logs/walkforward", help="产物根目录")
+    p.add_argument("--out-root", default=None,
+                   help="产物根目录；默认按折集取（d0=logs/walkforward，"
+                        "v2=logs/walkforward_v2）")
     p.add_argument("--index-dir", default=None, help="指数日线目录")
     p.add_argument("--preds", default=None, help="已有 preds.npz（跳评估直接回测）")
     p.add_argument("--num_workers", type=int, default=4)
@@ -1004,13 +1395,44 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fee-mode", choices=FEE_MODES, default="historical",
                    help="historical=按执行日解析印花税/过户费（默认）；"
                         "static=固定最新费率（仅复现旧对照）")
+    p.add_argument("--fold-set", choices=FOLD_SETS, default="d0",
+                   help="折集：d0=历史 D0 折表（默认）；v2=新一代 10 折（F1–F10）")
+    p.add_argument("--thresholds", type=int, nargs="+", default=None,
+                   help="显式退出阈值列表（rank > threshold 触发卖出）；固定 "
+                        "target_size=100、sell_buffer=阈值-100。不给时用既有 18 点网格")
+    p.add_argument("--primary-threshold", type=int, default=None,
+                   help="主参数退出阈值（默认取 backtest.json 记录值，缺失回退 600；"
+                        "与 target 100 + sell_buffer 500 等价）")
+    p.add_argument("--neighborhood-band", type=int, default=5,
+                   help="v2 + --thresholds 下邻域半宽（阈值差绝对值上限，默认 5）")
+    p.add_argument("--st-filter", action="store_true",
+                   help="启用策略层新买入资格过滤（history_status 事件表）；"
+                        "只过滤新买入候选，不改执行层 st-policy；默认关闭")
+    p.add_argument("--st-filter-db", default=DEFAULT_ST_FILTER_DB,
+                   help=f"ST 过滤事件库（默认 {DEFAULT_ST_FILTER_DB}）")
+    p.add_argument("--st-filter-lookback-days", type=int,
+                   default=DEFAULT_ST_FILTER_LOOKBACK_DAYS,
+                   help="最近受限记录距信号日的自然日窗口（默认 10）")
+    p.add_argument("--allow-frozen-write", action="store_true",
+                   help="显式允许写冻结产物目录（logs/walkforward_d0*、logs/KEEP）；"
+                        "默认拒绝，冻结产物只读")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.summary:
-        summarize(args.out_root)
+        if args.allow_frozen_write:
+            print("[WARNING] 已显式允许写冻结目录，产物可能不再可复现；"
+                  "冻结证据的字节级不变性不再有保证。", file=sys.stderr)
+        try:
+            summarize(args.out_root, fold_set=args.fold_set,
+                      neighborhood_band=args.neighborhood_band,
+                      primary_threshold=args.primary_threshold,
+                      allow_frozen_write=args.allow_frozen_write)
+        except FrozenPathWriteError as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 2
         return 0
     if not args.fold:
         raise SystemExit("需要 --fold（或 --summary）")
@@ -1022,7 +1444,8 @@ def main(argv: list[str] | None = None) -> int:
                           num_workers=args.num_workers, device=args.device,
                           max_windows_per_code=args.max_windows_per_code,
                           batch_size=args.batch_size,
-                          verify_horizon=not args.no_verify_horizon)
+                          verify_horizon=not args.no_verify_horizon,
+                          fold_set=args.fold_set)
         except PredictionHorizonError as exc:
             print(f"[error] horizon 自证失败: {exc}", file=sys.stderr)
             return 2
@@ -1031,7 +1454,11 @@ def main(argv: list[str] | None = None) -> int:
                       preds_path=args.preds, index_dir=args.index_dir,
                       price_basis=args.price_basis, raw_market_dir=args.raw_market_dir,
                       status_db=args.status_db, st_policy=args.st_policy,
-                      fee_mode=args.fee_mode)
+                      fee_mode=args.fee_mode, fold_set=args.fold_set,
+                      thresholds=args.thresholds,
+                      primary_threshold=args.primary_threshold,
+                      st_filter=args.st_filter, st_filter_db=args.st_filter_db,
+                      st_filter_lookback_days=args.st_filter_lookback_days)
     return 0
 
 

@@ -1,6 +1,7 @@
 """连续账户纯函数单测：并集缓存拼接、折边界切片不产生「余仓折现」。
 
-不跑引擎：``build_union_cache`` 只拼 npz，``slice_fold_boundaries`` 只切已有快照。
+另覆盖 ``--fold-set`` 折集分派：折表、``benchmark_declared_span`` 首末端点、
+``payload`` 披露字段与默认产物根。折集用例用 mock 替掉引擎/行情读取，不跑训练或回测。
 """
 
 from __future__ import annotations
@@ -10,14 +11,24 @@ import unittest
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
+import pandas as pd
 from backtest_core.contracts.account import AccountSnapshot, PositionSnapshot
 
 from scripts.research.walkforward_continuous import (
+    DEFAULT_OUT,
+    DEFAULT_OUT_BY_FOLD_SET,
     build_union_cache,
+    continuous_account,
+    fold_names_of,
+    resolve_fold_set,
     slice_fold_boundaries,
 )
+from scripts.research.walkforward_folds import ACCEPTANCE_FOLDS
+from scripts.research.walkforward_folds_v2 import ACCEPTANCE_FOLDS_V2, FOLD_NAMES_V2
 
 
 @dataclass(frozen=True)
@@ -122,6 +133,124 @@ class SliceBoundariesTest(unittest.TestCase):
         self.assertEqual([block["fold"] for block in blocks], ["F2"])
         self.assertEqual(blocks[0]["start_date"], "2024-01-04")
         self.assertEqual(blocks[0]["carried_in_positions"], {})
+
+
+class FoldSetDispatchTest(unittest.TestCase):
+    """``--fold-set`` 决定折表与声明基准窗；引擎/行情全部 mock，不跑回测。"""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="wf_cont_foldset_")
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_resolve_fold_set(self) -> None:
+        self.assertEqual(resolve_fold_set("d0"), ACCEPTANCE_FOLDS)
+        self.assertEqual(len(resolve_fold_set("d0")), 8)
+        self.assertEqual(resolve_fold_set("v2"), ACCEPTANCE_FOLDS_V2)
+        self.assertEqual(len(resolve_fold_set("v2")), 10)
+        self.assertEqual(fold_names_of("v2"), FOLD_NAMES_V2)
+        with self.assertRaisesRegex(ValueError, "未知折集"):
+            resolve_fold_set("v3")
+
+    def test_default_out_root_by_fold_set(self) -> None:
+        self.assertEqual(DEFAULT_OUT_BY_FOLD_SET["d0"], "logs/walkforward")
+        self.assertEqual(DEFAULT_OUT, "logs/walkforward/continuous_account.json")
+        self.assertEqual(
+            DEFAULT_OUT_BY_FOLD_SET["v2"], "logs/walkforward_v2_continuous_fullcalendar")
+        self.assertNotEqual(DEFAULT_OUT_BY_FOLD_SET["d0"], DEFAULT_OUT_BY_FOLD_SET["v2"])
+
+    def test_parser_exposes_fold_set(self) -> None:
+        from scripts.research.walkforward_continuous import _build_parser
+
+        parser = _build_parser()
+        args = parser.parse_args([])
+        self.assertEqual(args.fold_set, "d0")
+        self.assertIsNone(args.out_root)
+        help_text = parser.format_help()
+        self.assertIn("--fold-set", help_text)
+        self.assertIn("v2", help_text)
+
+    def _run(self, fold_set: str) -> dict:
+        import scripts.research.walkforward_continuous as wc
+
+        folds = resolve_fold_set(fold_set)
+        index_days = [day.date() for day in pd.bdate_range("2019-01-02", "2026-06-30")]
+        index_dates = np.asarray(index_days, dtype="datetime64[D]")
+        index_close = np.linspace(3000.0, 4000.0, len(index_days))
+
+        signal_days: list[date] = []
+        for fold in folds:
+            window = pd.bdate_range(fold.test_start, fold.test_end)
+            signal_days.append(window[0].date())
+        paths = []
+        for fold, day in zip(folds, signal_days, strict=True):
+            path = self.root / f"{fold.name}.npz"
+            _write_npz(path, [day], 0.1)
+            paths.append(path)
+
+        calendar = [day.date() for day in pd.bdate_range(signal_days[0], signal_days[-1])]
+        snapshots = tuple(
+            _snapshot(day, cash=1_000_000.0 + index, shares=0, price=0.0)
+            for index, day in enumerate(calendar)
+        )
+        outcome = SimpleNamespace(
+            result=SimpleNamespace(account_snapshots=snapshots, trades=()),
+            evaluation_date=None, end_state={}, account_semantics={},
+        )
+
+        class _States:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def diagnose(self, *, calendar):
+                return {"states_gate": {
+                    "state_coverage": "assumed_closed_world",
+                    "st_verification": "unverifiable",
+                    "formal_acceptance": "hypothesis_only",
+                }}
+
+        bundle = SimpleNamespace(roster={}, ex_references={}, provider=None, diagnostics={})
+        out_root = self.root / fold_set
+        with mock.patch.multiple(
+            wc,
+            load_index=mock.Mock(return_value=(index_dates, index_close)),
+            build_execution_calendar=mock.Mock(return_value=calendar),
+            load_action_bundle=mock.Mock(return_value=bundle),
+            RawExecutionStateLookup=_States,
+            run_cnn_backtest=mock.Mock(return_value=outcome),
+            _provider_market=mock.Mock(return_value=None),
+            build_account_semantics=mock.Mock(return_value={}),
+        ):
+            return continuous_account(
+                preds_paths=paths, out_root=out_root, fold_set=fold_set)
+
+    def test_v2_declared_span_is_10_fold_coverage(self) -> None:
+        payload = self._run("v2")
+        self.assertEqual(payload["fold_set"], "v2")
+        self.assertEqual(payload["fold_names"], list(FOLD_NAMES_V2))
+        self.assertEqual(len(payload["fold_names"]), 10)
+        declared = payload["benchmark_declared_span"]
+        self.assertEqual((declared["start"], declared["end"]),
+                         ("2020-10-01", "2025-09-30"))
+
+    def test_d0_declared_span_unchanged(self) -> None:
+        payload = self._run("d0")
+        self.assertEqual(payload["fold_set"], "d0")
+        self.assertEqual(payload["fold_names"], ["F1", "F2", "F3", "F4",
+                                                 "F5", "F6", "F7", "F8"])
+        declared = payload["benchmark_declared_span"]
+        self.assertEqual((declared["start"], declared["end"]),
+                         ("2021-10-01", "2025-09-30"))
+
+    def test_fold_slices_follow_fold_set(self) -> None:
+        d0 = self._run("d0")
+        v2 = self._run("v2")
+        self.assertEqual([block["fold"] for block in d0["fold_slices"]],
+                         ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"])
+        self.assertEqual([block["fold"] for block in v2["fold_slices"]],
+                         list(FOLD_NAMES_V2))
 
 
 if __name__ == "__main__":

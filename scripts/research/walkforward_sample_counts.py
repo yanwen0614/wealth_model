@@ -187,6 +187,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="滚动验证训练样本量实测（不训练、不读特征）")
     p.add_argument("--parquet", required=True)
     p.add_argument("--protocol", choices=("expanding", "half_year"), default="half_year")
+    p.add_argument("--fold-set", choices=("d0", "v2"), default="d0",
+                   help="折集：d0=历史 D0 折表（默认，配合 --protocol）；"
+                        "v2=新一代 10 折（2015-07-01 起，忽略 --protocol）")
     p.add_argument("--compare", action="store_true", help="同时打印 expanding 对照")
     p.add_argument("--seq_len", type=int, default=60)
     p.add_argument("--horizon", type=int, default=10)
@@ -195,18 +198,31 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv: list[str] | None = None) -> int:
+def resolve_folds(fold_set: str, protocol: str = "expanding") -> tuple:
+    """按折集取折表：``d0`` 走协议派生，``v2`` 走 v2 折表（协议不参与）。"""
     from scripts.research.walkforward_folds import folds_for_protocol
+    from scripts.research.walkforward_folds_v2 import folds_v2
 
+    return folds_v2() if fold_set == "v2" else folds_for_protocol(protocol)
+
+
+def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     cap = None if not args.max_windows_per_code else int(args.max_windows_per_code)
-    folds = folds_for_protocol(args.protocol)
-    comparisons = ({"expanding": folds_for_protocol("expanding")}
-                   if args.compare else None)
+    folds = resolve_folds(args.fold_set, args.protocol)
+    comparisons = None
+    if args.compare:
+        from scripts.research.walkforward_folds import folds_for_protocol
+
+        comparisons = ({"expanding": folds_for_protocol("expanding")}
+                       if args.fold_set == "d0"
+                       else {"d0_expanding": folds_for_protocol("expanding")})
     report = sample_report(args.parquet, folds, seq_len=args.seq_len, horizon=args.horizon,
                            max_windows_per_code=cap, comparisons=comparisons)
-    report["train_protocol"] = args.protocol
-    print(format_table(report, args.protocol))
+    report["fold_set"] = args.fold_set
+    report["train_protocol"] = "expanding" if args.fold_set == "v2" else args.protocol
+    label = args.fold_set if args.fold_set == "v2" else args.protocol
+    print(format_table(report, label))
     if comparisons:
         for other_name, payload in report["comparison"].items():
             print()

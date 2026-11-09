@@ -47,11 +47,47 @@ from scripts.research.walkforward_eval import (
     benchmark_window,
 )
 from scripts.research.walkforward_folds import ACCEPTANCE_FOLDS
+from scripts.research.walkforward_folds_v2 import ACCEPTANCE_FOLDS_V2, FOLD_NAMES_V2
 
-__all__ = ["build_union_cache", "continuous_account", "slice_fold_boundaries"]
+__all__ = [
+    "DEFAULT_OUT",
+    "DEFAULT_OUT_BY_FOLD_SET",
+    "FOLD_SETS",
+    "build_union_cache",
+    "continuous_account",
+    "fold_names_of",
+    "resolve_fold_set",
+    "slice_fold_boundaries",
+]
 
 DEFAULT_OUT = "logs/walkforward/continuous_account.json"
+# 折集默认产物根：d0 沿用既有目录（与 DEFAULT_OUT 的父目录一致），v2 用独立目录。
+FOLD_SETS: tuple[str, ...] = ("d0", "v2")
+DEFAULT_OUT_BY_FOLD_SET: dict[str, str] = {
+    "d0": "logs/walkforward",
+    "v2": "logs/walkforward_v2_continuous_fullcalendar",
+}
+_FOLDS_BY_SET: dict[str, tuple] = {"d0": ACCEPTANCE_FOLDS, "v2": ACCEPTANCE_FOLDS_V2}
+_FOLD_NAMES_BY_SET: dict[str, tuple[str, ...]] = {
+    "d0": tuple(fold.name for fold in ACCEPTANCE_FOLDS),
+    "v2": FOLD_NAMES_V2,
+}
 _CACHE_KEYS = ("exp_ret", "true_ret", "dates", "codes")
+
+
+def resolve_fold_set(fold_set: str) -> tuple:
+    """按折集名取折表；未知折集显式报错并列出可选值。"""
+    try:
+        return _FOLDS_BY_SET[fold_set]
+    except KeyError:
+        raise ValueError(
+            f"未知折集 {fold_set!r}，可选 {list(FOLD_SETS)}") from None
+
+
+def fold_names_of(fold_set: str) -> tuple[str, ...]:
+    """按折集名取折名序列（供缺省 preds 路径推导与披露字段）。"""
+    resolve_fold_set(fold_set)
+    return _FOLD_NAMES_BY_SET[fold_set]
 
 
 def build_union_cache(paths: Sequence[Path]) -> dict[str, np.ndarray]:
@@ -157,7 +193,7 @@ def slice_fold_boundaries(
 def continuous_account(
     *,
     preds_paths: Sequence[str | Path],
-    out_root: str | Path = "logs/walkforward",
+    out_root: str | Path | None = None,
     parquet: str | None = None,
     index_dir: str | None = None,
     raw_market_dir: str = DEFAULT_RAW_MARKET_DIR,
@@ -168,14 +204,22 @@ def continuous_account(
     target_size: int = 100,
     sell_buffer: int = 500,
     top_n: int = 10,
+    fold_set: str = "d0",
 ) -> dict[str, Any]:
-    """一次引擎调用跑完整段：折间不重置资金、不把余仓折现。"""
+    """一次引擎调用跑完整段：折间不重置资金、不把余仓折现。
+
+    ``fold_set`` 决定折表（``d0`` = 历史 8 折验收表；``v2`` = 新一代 10 折）：
+    ``fold_slices`` 的折标签与 ``benchmark_declared_span`` 的首末 test 窗都取自
+    该折表。``out_root`` 缺省按折集取（见 ``DEFAULT_OUT_BY_FOLD_SET``）。
+    """
     from config.defaults import DEFAULT_PARQUET
     from scripts.research.neighborhood_validation import fee_kwargs
+    from scripts.research.run_fingerprint import assert_writable
 
     if mode not in ("target", "rolling"):
         raise ValueError(f"mode must be 'target' or 'rolling', got {mode!r}")
-    root = Path(out_root)
+    folds = resolve_fold_set(fold_set)
+    root = Path(out_root) if out_root is not None else Path(DEFAULT_OUT_BY_FOLD_SET[fold_set])
     paths = [Path(item) for item in preds_paths]
     cache = build_union_cache(paths)
     signal_days = np.unique(np.asarray(cache["dates"]).astype("datetime64[D]"))
@@ -215,7 +259,6 @@ def continuous_account(
         period_id="walkforward-continuous",
     )
     snapshots = outcome.result.account_snapshots
-    folds = ACCEPTANCE_FOLDS
     evaluation_date = outcome.evaluation_date or signal_end
     evaluation_snapshots = tuple(item for item in snapshots if item.date <= evaluation_date)
     buffer_snapshots = tuple(item for item in snapshots if item.date > evaluation_date)
@@ -235,6 +278,8 @@ def continuous_account(
     )
     payload = {
         "mode": mode,
+        "fold_set": fold_set,
+        "fold_names": [fold.name for fold in folds],
         "basis": "single_account_no_reinvestment_no_residual_cash_conversion",
         "initial_capital": float(initial_capital),
         "signal_start": signal_start.isoformat(),
@@ -275,6 +320,7 @@ def continuous_account(
         "tax_basis": "pretax_dividends_raw_plus_historical_fees_NOT_complete_after_tax",
     }
     out_path = root / "continuous_account.json"
+    assert_writable(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return payload
@@ -299,8 +345,12 @@ def _provider_market(raw_market_dir, bundle, states, calendar, signal_start, sig
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="连续账户回测（折间不重置资金、余仓不折现）")
     p.add_argument("--preds", nargs="+", default=None,
-                   help="各折 preds.npz（缺省取 out-root/F1..F8/preds.npz）")
-    p.add_argument("--out-root", default="logs/walkforward")
+                   help="各折 preds.npz（缺省取 out-root/<折名>/preds.npz，折名按 --fold-set）")
+    p.add_argument("--fold-set", choices=FOLD_SETS, default="d0",
+                   help="折集：d0=历史 8 折验收表（默认，行为不变）；"
+                        "v2=新一代 10 折（2020-10-01~2025-09-30）")
+    p.add_argument("--out-root", default=None,
+                   help=f"产物根目录；默认按折集取 {DEFAULT_OUT_BY_FOLD_SET}")
     p.add_argument("--parquet", default=None, help="训练 parquet（原始价链路只用日历/标签）")
     p.add_argument("--index-dir", default=None)
     p.add_argument("--raw-market-dir", default=DEFAULT_RAW_MARKET_DIR)
@@ -316,9 +366,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    root = Path(args.out_root)
+    root = Path(args.out_root) if args.out_root else Path(DEFAULT_OUT_BY_FOLD_SET[args.fold_set])
+    folds = resolve_fold_set(args.fold_set)
     paths = [Path(item) for item in args.preds] if args.preds else [
-        root / fold.name / "preds.npz" for fold in ACCEPTANCE_FOLDS
+        root / fold.name / "preds.npz" for fold in folds
     ]
     missing = [str(path) for path in paths if not path.is_file()]
     if missing:
@@ -329,8 +380,11 @@ def main(argv: list[str] | None = None) -> int:
         raw_market_dir=args.raw_market_dir, status_db=args.status_db,
         st_policy=args.st_policy, initial_capital=args.initial_capital,
         mode=args.mode, target_size=args.target_size, sell_buffer=args.sell_buffer,
-        top_n=args.top_n,
+        top_n=args.top_n, fold_set=args.fold_set,
     )
+    print(f"[continuous] fold_set={payload['fold_set']} "
+          f"折数={len(payload['fold_names'])} ({payload['fold_names'][0]}.."
+          f"{payload['fold_names'][-1]})")
     print(f"[continuous] {payload['signal_start']}~{payload['signal_end']} "
           f"累计 {payload['total_return']:+.2%} 年化 {payload['annual']:+.2%} "
           f"余仓 {payload['account_semantics'].get('residual_count', 0)} 只")
@@ -338,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
           f"st_verification={payload['st_verification']} "
           f"formal_acceptance={payload['formal_acceptance']} "
           f"→ 假设性机制回测，不构成正式执行验收")
-    print(f"已保存: {Path(args.out_root) / 'continuous_account.json'}")
+    print(f"已保存: {root / 'continuous_account.json'}")
     return 0
 
 

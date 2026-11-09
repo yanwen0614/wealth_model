@@ -4,8 +4,9 @@
 - 后者要求未来标签可用，因此止于 `test_end − (H+1)` 个交易日；
 - 本脚本只要求历史窗口，覆盖整个声明窗，供账户回测使用。
 
-产物写入独立目录（默认 ``logs/walkforward_d0_fullcalendar``），
-不覆盖 ``walkforward_d0``（旧标签耦合基线）与 ``walkforward_d0_peakfix``（冻结回测）。
+产物写入独立目录：d0（默认）写 ``logs/walkforward_d0_fullcalendar``，v2 写
+``logs/walkforward_v2_fullcalendar``；两者都不覆盖 ``walkforward_d0``（旧标签耦合基线）、
+``walkforward_d0_peakfix``（冻结回测）或 ``walkforward_v2``（v2 checkpoint）。
 
 **验收门槛**（任一不满足即中止，不标成功）：
 1. `(code,date)` 键唯一；
@@ -31,9 +32,29 @@ import pandas as pd
 
 from config.defaults import DEFAULT_BINS, DEFAULT_PARQUET
 from scripts.research.walkforward_eval import load_preds
-from scripts.research.walkforward_folds import get_fold
+from scripts.research.walkforward_folds import Fold, get_fold
+from scripts.research.walkforward_folds_v2 import get_fold_v2
 
 FOLDS_ALL = [f"F{i}" for i in range(1, 9)]
+# 折集默认产物根：d0 保持既有目录，v2 用独立目录，避免误读 D0 checkpoint 或覆写 D0 预测。
+DEFAULT_OUT_ROOT_BY_FOLD_SET = {
+    "d0": "logs/walkforward_d0_fullcalendar",
+    "v2": "logs/walkforward_v2_fullcalendar",
+}
+DEFAULT_OLD_ROOT_BY_FOLD_SET = {
+    "d0": "logs/walkforward_d0",
+    "v2": "logs/walkforward_v2",
+}
+
+
+def _resolve_fold(fold_name: str, fold_set: str) -> Fold:
+    """按折集取折定义。"""
+    return get_fold_v2(fold_name) if fold_set == "v2" else get_fold(fold_name)
+
+
+def default_folds(fold_set: str) -> list[str]:
+    """折集默认折列表：d0 为 F1–F8（验收折），v2 为 F1–F10。"""
+    return FOLDS_ALL if fold_set == "d0" else [f"F{i}" for i in range(1, 11)]
 
 # 数值护栏（本轮固定后端配置下的验收规则）
 # - WARN_SCORE_DIFF：超过则告警并记录明细，不中止（已知 batch 形状导致的数值敏感性）
@@ -401,10 +422,11 @@ def _validate_fold(fold_name: str, *, preds_path: Path, old_root: Path, run_dir:
 
 def run_fold(fold_name: str, *, parquet: str, out_root: Path, old_root: Path,
              device: str | None, batch_size: int, num_workers: int,
-             max_codes: int, index_dir: str, run_dir: str = "run_s42") -> dict:
+             max_codes: int, index_dir: str, run_dir: str = "run_s42",
+             fold_set: str = "d0") -> dict:
     import scripts.eval_bins_mapping as eval_mod
 
-    fold = get_fold(fold_name)
+    fold = _resolve_fold(fold_name, fold_set)
     run_path = old_root / fold_name / run_dir / "best_model.pth"
     if not run_path.is_file():
         raise FileNotFoundError(f"checkpoint 不存在: {run_path}")
@@ -463,9 +485,9 @@ def run_fold(fold_name: str, *, parquet: str, out_root: Path, old_root: Path,
 def revalidate_fold(fold_name: str, *, out_root: Path, old_root: Path,
                     index_dir: str, parquet: str, device: str | None,
                     batch_size: int, max_codes: int,
-                    run_dir: str = "run_s42") -> dict:
+                    run_dir: str = "run_s42", fold_set: str = "d0") -> dict:
     """对已有 ``preds.npz`` 重新验收并补写 meta，不重跑推理。"""
-    fold = get_fold(fold_name)
+    fold = _resolve_fold(fold_name, fold_set)
     preds_path = out_root / fold_name / "preds.npz"
     if not preds_path.is_file():
         raise FileNotFoundError(f"preds 不存在，需先推理: {preds_path}")
@@ -500,14 +522,22 @@ def revalidate_fold(fold_name: str, *, out_root: Path, old_root: Path,
     return payload
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="完整日历重推理（require_labels=False）")
     ap.add_argument("--parquet", default=DEFAULT_PARQUET)
-    ap.add_argument("--out-root", default="logs/walkforward_d0_fullcalendar")
-    ap.add_argument("--old-root", default="logs/walkforward_d0")
+    ap.add_argument("--fold-set", choices=("d0", "v2"), default="d0",
+                    help="折集：d0=历史 D0 折表（默认，产物写 logs/walkforward_d0*）；"
+                         "v2=新一代 10 折（产物写 logs/walkforward_v2*）")
+    ap.add_argument("--out-root", default=None,
+                    help="产物根目录；默认按折集取 "
+                         f"{DEFAULT_OUT_ROOT_BY_FOLD_SET}")
+    ap.add_argument("--old-root", default=None,
+                    help="训练 checkpoint 根目录；默认按折集取 "
+                         f"{DEFAULT_OLD_ROOT_BY_FOLD_SET}")
     ap.add_argument("--run-dir", default="run_s42",
                     help="old-root 下的训练 run 目录名（默认 run_s42；非 42 种子用 run_s<seed>）")
-    ap.add_argument("--folds", nargs="*", default=FOLDS_ALL)
+    ap.add_argument("--folds", nargs="*", default=None,
+                    help="折列表；默认按折集取（d0=F1–F8，v2=F1–F10）")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--batch_size", type=int, default=256)
     ap.add_argument("--num_workers", type=int, default=0)
@@ -516,16 +546,34 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--index-dir", default=None)
     ap.add_argument("--revalidate-only", action="store_true",
                     help="对已有 preds.npz 重新验收并补 meta，不重跑推理")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def resolve_roots(fold_set: str, out_root: str | None,
+                  old_root: str | None) -> tuple[str, str]:
+    """按折集解析产物根与 checkpoint 根：显式值优先，否则用折集默认。"""
+    return (out_root or DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set],
+            old_root or DEFAULT_OLD_ROOT_BY_FOLD_SET[fold_set])
+
+
+def resolve_folds(fold_set: str, folds: list[str] | None) -> list[str]:
+    """按折集解析折列表：显式值优先，否则用折集默认（d0=F1–F8，v2=F1–F10）。"""
+    return list(folds) if folds else default_folds(fold_set)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    out_root_str, old_root_str = resolve_roots(args.fold_set, args.out_root, args.old_root)
+    folds = resolve_folds(args.fold_set, args.folds)
 
     import sys
     index_dir = args.index_dir or (
         "Z:/prd/kline_index/day" if sys.platform == "win32"
         else "data/test/kline_index/day")
 
-    out_root = Path(args.out_root)
+    out_root = Path(out_root_str)
     out_root.mkdir(parents=True, exist_ok=True)
-    old_root = Path(args.old_root)
+    old_root = Path(old_root_str)
 
     parquet_sha = _sha256(args.parquet)
     results: list[dict] = []
@@ -538,19 +586,21 @@ def main(argv: list[str] | None = None) -> int:
         except (json.JSONDecodeError, OSError, KeyError):
             results = []
 
-    for name in args.folds:
+    for name in folds:
         if args.revalidate_only:
             payload = revalidate_fold(
                 name, out_root=out_root, old_root=old_root,
                 index_dir=index_dir, parquet=args.parquet,
                 device=args.device, batch_size=args.batch_size,
-                max_codes=args.max_codes, run_dir=args.run_dir)
+                max_codes=args.max_codes, run_dir=args.run_dir,
+                fold_set=args.fold_set)
         else:
             payload = run_fold(
                 name, parquet=args.parquet, out_root=out_root, old_root=old_root,
                 device=args.device, batch_size=args.batch_size,
                 num_workers=args.num_workers, max_codes=args.max_codes,
-                index_dir=index_dir, run_dir=args.run_dir)
+                index_dir=index_dir, run_dir=args.run_dir,
+                fold_set=args.fold_set)
         results = [p for p in results if p.get("fold") != name] + [payload]
         results.sort(key=lambda p: p["fold"])
         # 每折完成即刷新 manifest，进程中断也不会丢已完成结果
