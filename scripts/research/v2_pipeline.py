@@ -813,23 +813,43 @@ def _assert_prereg_has_cap_anchors(prereg_path: Path) -> None:
             f"{missing_anchors}")
 
 
+def _drift_label(clean: bool, drift: list[str]) -> str:
+    """分组漂移标签：零漂移记为 ``一致``，否则 ``漂移(N)``。"""
+    return "一致" if clean else f"漂移({len(drift)})"
+
+
 def _stage_fingerprint_status(root: Path) -> dict[str, Any]:
-    """阶段产物根下的 ``source_fingerprint.json`` 状态（缺失 / 一致 / 不一致）。"""
+    """阶段产物根下的 ``source_fingerprint.json`` 状态（缺失 / 一致 / 不一致）。
+
+    训练链与评估链分开判定：训练期间只改评估编排代码时，``train_label`` 仍为
+    ``一致``，不会把训练产物误报为失效；``label`` 保留整体口径供旧调用点使用。
+    """
     path = Path(root) / "source_fingerprint.json"
     if not path.is_file():
         return {"path": str(path), "exists": False, "label": "缺失",
+                "train_label": "-", "eval_label": "-",
                 "consistent": None, "mismatched": []}
     try:
-        consistent, mismatched = rf.verify_fingerprint(path)
+        diff = rf.diff_fingerprint(path)
     except (json.JSONDecodeError, OSError):
         return {"path": str(path), "exists": True, "label": "不可解析",
+                "train_label": "不可解析", "eval_label": "不可解析",
                 "consistent": None, "mismatched": []}
+    mismatched = sorted(diff["train_drift"] + diff["eval_drift"])
+    consistent = not mismatched
+    payload = {
+        "path": str(path), "exists": True,
+        "consistent": consistent, "mismatched": mismatched,
+        "train_drift": diff["train_drift"], "eval_drift": diff["eval_drift"],
+        "missing": diff["missing"],
+        "train_label": _drift_label(diff["train_clean"], diff["train_drift"]),
+        "eval_label": _drift_label(diff["eval_clean"], diff["eval_drift"]),
+    }
     if consistent:
-        return {"path": str(path), "exists": True, "label": "一致",
-                "consistent": True, "mismatched": []}
-    return {"path": str(path), "exists": True,
-            "label": f"不一致({len(mismatched)} files)",
-            "consistent": False, "mismatched": mismatched}
+        payload["label"] = "一致"
+    else:
+        payload["label"] = f"不一致({len(mismatched)} files)"
+    return payload
 
 
 # --------------------------------------------------------------------------- #
@@ -1371,9 +1391,9 @@ def stage_status(*, train_root: Path = DEFAULT_TRAIN_ROOT,
         "summary": {"summary_json": summary_done, "verdict_json": verdict_done},
     }
 
-    print("=" * 96)
-    print(f"{'阶段':<12} {'完成度':<10} {'源码指纹':<18} 说明")
-    print("-" * 96)
+    print("=" * 104)
+    print(f"{'阶段':<12} {'完成度':<10} {'训练链':<12} {'评估链':<12} 说明")
+    print("-" * 104)
     if decided:
         cap_state = "已定选"
     elif pending_path.is_file():
@@ -1382,20 +1402,22 @@ def stage_status(*, train_root: Path = DEFAULT_TRAIN_ROOT,
         cap_state = "未定选"
     else:
         cap_state = "未运行"
-    print(f"{'cap 选择':<12} {cap_state:<10} {'-':<18} selected={selected_label}")
+    print(f"{'cap 选择':<12} {cap_state:<10} {'-':<12} {'-':<12} selected={selected_label}")
     for key, label in (("train", "训练"), ("infer", "完整日历推理"),
                        ("backtest", "10 折回测"), ("neighborhood", "邻域扫描"),
                        ("continuous", "连续账户")):
         item = status[key]
-        fp = item["fingerprint"]["label"]
+        fp = item["fingerprint"]
         if key == "continuous":
-            print(f"{label:<12} {('完成' if item['done'] else '未完成'):<10} {fp:<18}")
+            print(f"{label:<12} {('完成' if item['done'] else '未完成'):<10} "
+                  f"{fp['train_label']:<12} {fp['eval_label']:<12}")
             continue
         missing = [name for name in FOLD_NAMES_V2 if name not in item["done"]]
-        print(f"{label:<12} {item['count']}/{item['total']:<9} {fp:<18} "
+        print(f"{label:<12} {item['count']}/{item['total']:<9} "
+              f"{fp['train_label']:<12} {fp['eval_label']:<12} "
               f"缺 {missing if missing else '无'}")
-    print(f"{'判据汇总':<12} {('完成' if summary_done else '未生成'):<10} {'-':<18} "
-          f"verdict.json={'有' if verdict_done else '无'}")
+    print(f"{'判据汇总':<12} {('完成' if summary_done else '未生成'):<10} "
+          f"{'-':<12} {'-':<12} verdict.json={'有' if verdict_done else '无'}")
     if decided:
         print(f"\n下一步：python -m scripts.research.v2_pipeline train --cap {selected_label}")
     else:

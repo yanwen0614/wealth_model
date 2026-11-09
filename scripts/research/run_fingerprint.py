@@ -39,14 +39,17 @@ from pathlib import Path
 from typing import Any
 
 __all__ = [
+    "EVAL_DEPENDENCY_FILES",
     "FINGERPRINT_VERSION",
     "FROZEN_PATH_PREFIXES",
     "REPO_ROOT",
     "SOURCE_FILES",
+    "TRAIN_DEPENDENCY_FILES",
     "FrozenPathWriteError",
     "assert_writable",
     "collect_env_fingerprint",
     "collect_source_fingerprints",
+    "diff_fingerprint",
     "is_frozen_path",
     "verify_fingerprint",
     "write_fingerprint",
@@ -121,14 +124,18 @@ def assert_writable(path: str | Path, *, allow_frozen: bool = False) -> Path:
 
 # 固定文件清单：覆盖折表、训练、推理、回测、数据管线、模型、损失、训练器与全局配置。
 # 单 git_head 无法重建，必须逐文件锁定；缺文件记 "missing" 而非抛错。
-SOURCE_FILES: tuple[str, ...] = (
+#
+# 清单按依赖角色分两组，便于把「训练产物失效」与「评估产物失效」分开判定：
+# - ``TRAIN_DEPENDENCY_FILES``：``walkforward_train.py`` 的直接/间接 import 闭包，
+#   这些文件变化会让 checkpoint 不再可由本清单重建；
+# - ``EVAL_DEPENDENCY_FILES``：不参与训练、但影响推理/回测/汇总结果的编排与适配层。
+# 两组无交集，``SOURCE_FILES`` 为二者的去重拼接（顺序：训练链在前）。
+TRAIN_DEPENDENCY_FILES: tuple[str, ...] = (
     "scripts/research/walkforward_train.py",
-    "scripts/research/walkforward_eval.py",
     "scripts/research/walkforward_folds.py",
     "scripts/research/walkforward_folds_v2.py",
-    "scripts/research/walkforward_fullcalendar.py",
     "scripts/research/walkforward_sample_counts.py",
-    "scripts/research/v2_pipeline.py",
+    "train.py",
     "data/reader.py",
     "data/dataset.py",
     "data/cached_dataset.py",
@@ -137,14 +144,28 @@ SOURCE_FILES: tuple[str, ...] = (
     "data/scaler.py",
     "data/schema.py",
     "data/labels.py",
+    "data/cs_mkt.py",
     "models/cnn_transformer/model.py",
     "models/cnn_transformer/config.py",
     "criterion/emd_loss.py",
     "training/trainer.py",
     "training/early_stopping.py",
     "training/factory.py",
+    "training/batch.py",
+    "training/checkpoint.py",
     "config/defaults.py",
 )
+EVAL_DEPENDENCY_FILES: tuple[str, ...] = (
+    "scripts/research/walkforward_eval.py",
+    "scripts/research/walkforward_fullcalendar.py",
+    "scripts/research/walkforward_continuous.py",
+    "scripts/research/v2_pipeline.py",
+    "scripts/research/run_fingerprint.py",
+    "backtest/cnn_adapter/st_filter.py",
+)
+# 去重拼接（两组成员不重叠，保持训练链在前、评估链在后的稳定顺序）。
+SOURCE_FILES: tuple[str, ...] = tuple(
+    dict.fromkeys(TRAIN_DEPENDENCY_FILES + EVAL_DEPENDENCY_FILES))
 
 _MISSING = "missing"
 
@@ -291,3 +312,43 @@ def verify_fingerprint(path: str | Path, *,
         if current != expected:
             mismatched.append(relative)
     return (not mismatched, sorted(mismatched))
+
+
+def diff_fingerprint(path: str | Path, *,
+                     root: str | Path | None = None) -> dict[str, Any]:
+    """比对指纹与当前文件，按训练链/评估链分组返回漂移。
+
+    只比对快照里已记录的文件（与 ``verify_fingerprint`` 同口径），因此清单升级
+    不会把旧快照整体判为漂移。未登记在 ``SOURCE_FILES`` 中的历史文件按评估链计。
+
+    返回 ``{"train_drift": [...], "eval_drift": [...], "missing": [...],
+    "train_clean": bool, "eval_clean": bool}``：``train_drift`` / ``eval_drift``
+    是分组后的不一致相对路径（``missing`` 是其中当前磁盘已不存在的文件）。
+    ``root`` 缺省回退快照 ``root`` 字段，再回退仓库根。
+    """
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    recorded = payload.get("files") or {}
+    base = Path(root) if root is not None else (
+        Path(payload["root"]) if payload.get("root") else REPO_ROOT)
+    train_set = set(TRAIN_DEPENDENCY_FILES)
+    train_drift: list[str] = []
+    eval_drift: list[str] = []
+    missing: list[str] = []
+    for relative, expected in recorded.items():
+        digest = _sha256_file(base / relative)
+        if digest is None:
+            missing.append(relative)
+        current = digest if digest is not None else _MISSING
+        if current == expected:
+            continue
+        if relative in train_set:
+            train_drift.append(relative)
+        else:
+            eval_drift.append(relative)
+    return {
+        "train_drift": sorted(train_drift),
+        "eval_drift": sorted(eval_drift),
+        "missing": sorted(missing),
+        "train_clean": not train_drift,
+        "eval_clean": not eval_drift,
+    }
