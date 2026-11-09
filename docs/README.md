@@ -128,6 +128,20 @@ CA 整合树的可审代码与材料索引；"已永久丢失"一节写于 18 �
 
 ## `docs/agent/` — 任务执行记录
 
+### `docs/agent/note/` — Agent Note（决策理由）
+
+架构/技术决策的**唯一归属地**：记录「为什么这样做、放弃了什么备选」。
+普通文档只写当前状态，理由链接到对应 note。
+
+路径 `note/{lifecycle}/{class}/yyyy-mm-dd-topic.md`；lifecycle ∈ `proposed|implemented|rejected|archived`，
+class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范见 `note/README.md`。
+
+| 当前 note | 内容 |
+|---|---|
+| `proposed/process/2026-11-09-d0-retrain-protocol.md` | 下一代训练协议：起点 2015-07-01 / 10 折 / bs1024 / 两类网格 / R 组不加 mask 的理由 |
+
+### 历史任务记录
+
 历史任务目录（`task/YYYYMMDD_HHMM_<名称>/`，含 `PLAN.md` / `REVIEW_CHECKLIST.md` / `HARNESS_PROGRESS.md`）已于 2026-10-31 精简：已完结的过程记录全部删除，独有结论集中到 `task/agent_task_conclusions.md`（E0–E5 对照、费用模型与退出规则、强买门槛、换手/行业归因、checkpoint NumPy 兼容）。过程细节可查 git 历史。
 
 仅保留 3 个已归档任务目录（`_archive` 后缀，过程记录只读）：

@@ -31,15 +31,18 @@ uv run --project . python -m unittest tests.unit.test_ci_gate tests.unit.data.te
 # 全量单测（需 Temp 下 4 个证据目录就位，见 docs/agent/handoff-cnn-experiment-20261031.md §5.1；当前 1356 项 = 0F/10E/40S，均为已知非引擎缺陷，见「Gotchas」）
 uv run --project . python -m unittest discover -s tests -t . -q
 
-# 前视因子训练（GPU util 优化）
-uv run --project . python train.py --epochs 50 --batch_size 256 --num_workers 4
+# 训练（统一 bs1024 跑满 GPU 利用率；lr 按 linear scaling 3e-4→1.2e-3）
+uv run --project . python train.py --epochs 50 --batch_size 1024 --num_workers 4 --lr 1.2e-3
 uv run --project . python train.py --train_start 2013-01-01 --train_end 2025-06-30 --val_start 2025-07-01 --val_end 2025-12-31
 
-# GPU 性能优化（launch-bound：bs256 GPU util ~37%，每步 986 个 CUDA kernel）
+# 训练协议（滚动验证四步走，必须显式 half_year）
+uv run --project . python -m scripts.research.walkforward_train --all --seed 42 --train_protocol half_year \
+    --batch_size 1024 --num_workers 4 --lr 1.2e-3 --out-root logs/walkforward_d0
+
+# GPU 性能依据（launch-bound：bs256 GPU util ~37%，每步 986 个 CUDA kernel）
 # CPU 发射 cudaLaunchKernel 占 20.3ms，GPU kernel 仅 24.5ms，step 墙钟 66ms
-# 推荐 --batch_size 1024 --num_workers 4 --lr 1.2e-3（linear scaling）→ util ~71%，epoch 加速 3.4x
+# bs1024 + num_workers 4 → util ~71%，epoch 加速 3.4x（详见 docs/research/perf_profile_20261104.md）
 # 改 bs 后不可与历史 bs256 结果直接比较（梯度噪声与更新次数均变）
-uv run --project . python train.py --epochs 50 --batch_size 1024 --num_workers 4 --lr 1.2e-3
 
 # 静态检查（T15 锁定：ruff 窄名单 select，research/goal 与 scripts/frozen 为只读快照已 exclude，零告警口径）
 uv run --project . python -m compileall -q data training backtest config scripts models criterion log_manager tests train.py train_retail.py
@@ -64,7 +67,7 @@ uv run ruff check .   # 零告警；规则见 pyproject.toml [tool.ruff.lint] se
 
 ## Normalization — 三策略（relative/per_code/rolling）+ 列语义分组 P/R/N/G
 
-- 列分组 `data/schema.py` `FEATURE_GROUPS{P:18,R:16,N:12,G:6}`，`APPROVED_RAW_FEATURES`=**52**（`close` 解禁进 P）；输出恒追加 1 个共享 `g9_observed_mask`（OR 18 个 G9 列 finite）+ 16 `cs_*` + 11 `mkt_*` → **`F=80`**（新默认 2026-10-24）。默认 `NORMALIZE=relative`（`config/defaults.py` `_BASE_CONFIG`），`per_code`/`rolling` 需显式 `--normalize` opt-in。旧 `F=53` 默认对应 `--no-cs_rank --no-mkt-factors`。
+- 列分组 `data/schema.py` `FEATURE_GROUPS{P:18,R:16,N:12,G:6}`，`APPROVED_RAW_FEATURES`=**52**（`close` 解禁进 P）；输出恒追加 1 个共享 `g9_observed_mask`（OR `G9_OBSERVATION_SOURCE` 的 18 列 = **N12 + G6** finite，**不含 R 组**；但 G 组 6 列与 N 组前 6 列是同一底层序列的不同表示，实测 finite 逐位相同 → **实际只有 12 个独立缺失模式**）+ 16 `cs_*` + 11 `mkt_*` → **`F=80`**（新默认 2026-10-24）。所有组的缺失（NaN/inf）统一由 `data/transform_kernel.py:61` 填 0，因此 R 组 16 列的缺失对模型不可见——训练起点须避开财务因子大面积缺失的年份（2013 年 `roe`/`net_margin`/`roa` 非空率 0%，2014 年 68%，2015-07 起 97%+；剩余缺失是结构性的，如 `gross_margin` 123 只金融股全期 100% 缺失占 2.55% 行，见 `FINAL_STATUS_20261108.md` §1.4）。默认 `NORMALIZE=relative`（`config/defaults.py` `_BASE_CONFIG`），`per_code`/`rolling` 需显式 `--normalize` opt-in。旧 `F=53` 默认对应 `--no-cs_rank --no-mkt-factors`。
 - 变换规则由 `data/scaler.py` `COLUMN_RULES` 集中注册：P `x/close[t-1]-1`(+robust)+`clip±5`；R `clip(asinh(x·scale),±5)`（`amihud` `scale=1e12`）；N `clip[0,1]`；G `fixed_clip`（E0–E4）/ rolling winsor（E5）。`column_rule`/`column_group` 对未知列 raise。
 - 三模式：`relative`（E0，默认，`RelativeScaler` 无状态/无 fit，P 仅 relative+clip）；`per_code`（E1，`PerCodeGroupedScaler` P 组静态 per-code robust，`fit` 仅训练集，`save/load` `logs/scaler_per_code.pkl`）；`rolling`（E2–E5，`RollingNormalizer` 252 滚动 robust/winsor）。`none` 仅供明确实验；验证/评估复用训练 scaler/state，未见 code 回退 `global_stats`，切勿重 fit。
 - rolling scope `e0..e5`（滚动列数 0/18/18/21/24/30，默认 `e5`）；`e1`/`e2` 列集同但语义异（per_code 静态 vs rolling 动态）。
@@ -75,6 +78,7 @@ uv run ruff check .   # 零告警；规则见 pyproject.toml [tool.ruff.lint] se
 - `ModelConfig` `models/cnn_transformer/config.py` 默认值仅占位；`featurenum` 以 `ParquetDataset.num_features=len(feature_cols_out)` 实测派生为权威（当前默认 `featurenum=80,seq=60,num_classes=52,d_model=256,nhead=8,layers=4,kernels[1,3,5,7,10]`）；`train.py --featurenum` 缺省 None，显式≠实测 raise，rolling 维度不符仅 warning 自动校正。
 - `Trainer` `training/trainer.py` 依赖 `config["run_log_dir"]`（由 `LoggerManager` 创建），早停 `early_stopping.py` 要求预先 `os.makedirs`。
 - 训练默认超参：`AdamW(lr=3e-4, wd=1e-5)` + `EMDLoss` + `CosineWarmup` 调度器（`training/factory.py` `build_optimizer_scheduler`，`WARMUP_EPOCHS=3` 后余弦退火；`config/defaults.py`；E0–E5 矩阵统一 `--lr 3e-4`）。
+- **训练统一 bs1024 跑满 GPU 利用率**：`--batch_size 1024 --num_workers 4 --lr 1.2e-3`（lr 按 linear scaling 从 3e-4 放大 4x）。模型 launch-bound，bs256 时 GPU util 仅 ~37%（每步 986 个 CUDA kernel，CPU 发射 20.3ms vs GPU 计算 24.5ms），bs1024 提升到 ~71%、epoch 加速 3.4x（`docs/research/perf_profile_20261104.md`）。**改 bs 后梯度噪声与每 epoch 更新次数均变，不可与历史 bs256 结果直接比较**；`config/defaults.py` 的 `BATCH_SIZE=256` 仍是代码默认值，训练时必须显式传 1024。已有 `logs/walkforward_d0/*/run_s42/config.json` 记录为 bs256 / lr 3e-4 / workers 2，属历史协议。
 - `.python-version` 锁定 3.12；`training/early_stopping.py` 用 `np.inf`（`np.Inf` 在 numpy2 已移除）；`ReduceLROnPlateau` 无 `verbose` 参数（torch 2.12 已移除，仅 `--scheduler ReduceLROnPlateau` 可选用）。
 
 ## Gotchas

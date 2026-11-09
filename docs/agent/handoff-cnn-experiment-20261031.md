@@ -13,7 +13,23 @@
 **当前工作方式**：用 **2026-09 及以前的历史数据做滚动回测**，验证「有效参数的邻域参数也有效」。
 暂不用 2026-10 及以后的新数据（数据也不够，见 §3.1）。
 
-**本轮邻域验证结论**（详见 `docs/research/neighborhood_validation_20261031.md`）：
+**当前主链路（D0）**：`scripts/research/` 四步流水线 —— `walkforward_train`
+（**必须显式 `--train_protocol half_year`**）→ `walkforward_fullcalendar`（完整日历推理）
+→ `walkforward_eval --backtest`（八折判据）→ `walkforward_continuous`（连续账户）。
+入口与命令见 `scripts/research/README.md`「当前 D0 标准入口」。**本文 §4 的旧 npz 路线
+（`preds_fullA_2025.npz` + `neighborhood_validation.py`）是历史路径**，其 advisory 结论
+（`target_size ∈ [50,150]` 全正超额）建立在 115 个样本外交易日与旧 checkpoint 上，
+已不再是当前验收依据。
+
+> **协议偏离**：预注册 `walkforward_prereg_20261101.md:20-22` 写的是 `expanding`
+> （`train` 从 2013-01-01 起膨胀），D0 实跑的是 `half_year`（每折前 6 个日历月），
+> 授权来自 `NEXT_EXPERIMENT_PLAN.md` §8.1。**「预注册 expanding + 当前 D0 数据」从未执行**；
+> 旧 expanding 产物（`logs/walkforward/`）用的是含前视的旧 parquet `...26c3db036a26`，不可对比。
+> 真实训练窗只从 `logs/walkforward_d0/<F>/run_s42/run_identity.json` 读；
+> `backtest.json` 的 `fold.train_start` 恒为 `2013-01-01` 是 `fold.as_dict()` 默认值，**不反映实际训练窗**。
+
+**本轮邻域验证结论**（详见 `docs/research/neighborhood_validation_20261031.md`，
+属**历史路径**，非当前 D0 验收结论）：
 
 - `target` 模式：`target_size ∈ [50,150]` 整片区域在样本外 2025H2 全部正超额（+49.7~+66.9 pp），
   形式上通过三条判据

@@ -6,6 +6,16 @@
 
 按预注册 `docs/research/walkforward_prereg_20261101.md` 实现，四步流水线。
 
+> **协议偏离（必读）**：预注册 §2（`walkforward_prereg_20261101.md:20-22`）规定的是
+> `expanding window`（`train` 自 2013-01-01 起膨胀）。D0 实际执行的是
+> `--train_protocol half_year`（每折训练窗 = `train_end` 前 6 个完整日历月），
+> 授权来自 `docs/research/NEXT_EXPERIMENT_PLAN.md` §8.1，说明见
+> `docs/research/d0_halfyear_20261106.md`。因此「预注册 expanding + 当前 D0 数据」
+> **从未执行**；现存 expanding 产物在 `logs/walkforward/`，用的是旧 parquet
+> `...26c3db036a26`（含前视），**不可与当前 D0 对比**。
+> `walkforward_folds.py` / `walkforward_train.py` 的 `--train_protocol` 默认值仍是
+> `expanding`，跑 D0 必须显式传 `half_year`。
+
 **当前数据契约（D0）**：`config/defaults.py` `DEFAULT_PARQUET` =
 `Z:/dev/train_data_t1_v2/train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet`
 （12,404,539 行 × 70 列，股本 as-of 修复版：`TOT_SHARE` 按 `max(公告日, 变动日)` 可知，
@@ -39,14 +49,19 @@ D0 标准命令：
 
 ```bash
 # 1) 训练：必须带 half_year 协议（6 月训练 / 6 月 val / 6 月 test；val RankIC 早停）
+#    统一 bs1024 + workers 4 + lr 1.2e-3 跑满 GPU 利用率（launch-bound，bs256 只有 ~37% util；
+#    lr 按 linear scaling 从 3e-4 放大 4x）。改 bs 后不可与历史 bs256 结果直接比较。
 #    --fold 逐折执行，或用 --all 串行跑 F1..F8
 uv run --project . python -m scripts.research.walkforward_train \
     --fold F1 --seed 42 --train_protocol half_year \
+    --batch_size 1024 --num_workers 4 --lr 1.2e-3 \
     --out-root logs/walkforward_d0
 uv run --project . python -m scripts.research.walkforward_train \
     --all --seed 42 --train_protocol half_year \
+    --batch_size 1024 --num_workers 4 --lr 1.2e-3 \
     --out-root logs/walkforward_d0
 #    注意 --all 会跑 F1..F10（含诊断折 F9/F10）；验收判据只取 F1–F8
+#    历史 `logs/walkforward_d0/*/run_s42/config.json` 记为 bs256 / lr 3e-4 / workers 2，属旧协议
 
 # 2) 完整日历推理（require_labels=False，覆盖到声明窗结束日）
 #    须在 8 个检查点都存在后执行
@@ -173,6 +188,13 @@ rule 调整 lr，与既有结果不可比。
 | `weight_drift_d0.py` | D0 单账户权重漂移/集中度/静态调仓（只读） | 读 `logs/daily_exposure` |
 | `grid_stability.py` | 18 点 × 8 折参数网格统计（只读） | 读 `logs/*/backtest.json` |
 | `seed_compare.py` | 训练阶段 seed 对比（只读） | 读 `run_identity.json`/`epoch_metrics.json` |
+
+> **网格的真实结构**：`walkforward_eval.py:106-107` 定义
+> `TARGET_SIZE_GRID=(60,80,100,120,150,200)`、`SELL_BUFFER_GRID=(0,200,500)`。
+> 由于卖出条件只有 `rank > target_size + sell_buffer`，18 个点实际是
+> **同一策略的 18 个退出阈值**（60~700，全部互异），不是 18 个独立策略。
+> 已测区间 60~700；700 以上、60 以下均**未测**。详见
+> `docs/research/FINAL_STATUS_20261108.md` §2.1。
 
 **未归档的复现层级**：以下 `tmp/` 脚本未迁入，对应报告的复现**不能完整重跑**：
 一次性诊断类（`bridge_*`、`f8_*`、`targetsize_*`、`f56_*`、`head_diag_*`、`pnl_*`）、
