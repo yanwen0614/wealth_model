@@ -38,13 +38,19 @@ from backtest.cnn_adapter.execution_audit import (
     build_terminal_plan,
     validate_terminal_execution,
 )
+from backtest.cnn_adapter.execution_ledger import (
+    CompositeObserver,
+    ExecutionLedgerObserver,
+    write_raw_trades,
+)
 from backtest.cnn_adapter.market import CnnMarketDataProvider
 from backtest.cnn_adapter.occupancy import ExecutionOccupancy
 from backtest.cnn_adapter.order_strategy import CnnOrderStrategy
 from backtest.cnn_adapter.predictions import PREDICTED_HORIZON, CnnPredictionAdapter
 from backtest.cnn_adapter.target_strategy import CnnTargetOrderStrategy
 
-__all__ = ["CnnBacktestOutcome", "run_cnn_backtest", "write_cnn_result"]
+__all__ = ["CnnBacktestOutcome", "StrategyBuildRequest", "StrategyBuildResult",
+           "run_cnn_backtest", "write_cnn_result"]
 
 # 订单入口标识（manifest provenance 事实，B05 血缘消费）
 ORDER_ENTRY = "atomic_orders_cash_budget"
@@ -74,6 +80,68 @@ class CnnBacktestOutcome:
     # 不替代它，也不把余仓当现金。
     account_semantics: Mapping[str, Any] | None = None
     end_state: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class StrategyBuildRequest:
+    """``strategy_factory`` 的只读入参：策略构造所需事实，不含任何账户影子状态。
+
+    为什么用请求对象而不是长参数表：新增策略实现（如分批骨架）需要 adapter、模式、
+    占用观察者与全套策略参数；把这些打包后，runner 的旧构造路径可以原样保留，
+    工厂只需消费一份快照。
+    """
+
+    adapter: CnnPredictionAdapter
+    mode: str
+    occupancy: object | None
+    target_size: int
+    sell_buffer: int
+    exit_on_nonpositive: bool
+    exit_threshold: float
+    strong_buy_threshold: float
+    min_edge: float
+    min_edge_tail_ratio: float
+    stop_half: float | None
+    stop_full: float | None
+    rank_universe_lookup: object
+    buy_eligible_lookup: object
+    buy_budget_denominator: str
+    top_n: int
+    ic_gate: object | None
+    pred_cache: Mapping
+    parquet_path: str
+    signal_days: tuple[date, ...]
+    execution_days: tuple[date, ...]
+
+
+@dataclass(frozen=True)
+class StrategyBuildResult:
+    """``strategy_factory`` 的显式返回：策略实例 + 组合名额（用于 core PortfolioConfig）。"""
+
+    strategy: object
+    portfolio_top_n: int | None = None
+
+
+def _resolve_factory_result(built: object) -> StrategyBuildResult:
+    """工厂返回策略实例或 ``StrategyBuildResult``；两种形态都校验 ``orders_for`` 存在。"""
+    resolved = built if isinstance(built, StrategyBuildResult) else StrategyBuildResult(strategy=built)
+    if not callable(getattr(resolved.strategy, "orders_for", None)):
+        raise TypeError(
+            "strategy_factory must return an object exposing orders_for, "
+            f"got {type(resolved.strategy).__name__}")
+    if resolved.portfolio_top_n is not None and (
+            isinstance(resolved.portfolio_top_n, bool)
+            or not isinstance(resolved.portfolio_top_n, int)
+            or resolved.portfolio_top_n < 1):
+        raise ValueError(f"portfolio_top_n must be a positive int or None, got {resolved.portfolio_top_n!r}")
+    return resolved
+
+
+class _IdentityObserver:
+    """空 observer：仅用于让引擎在旁路证据场景下给 TradeEvent 补齐身份列。"""
+
+    def on_update(self, update) -> None:
+        del update
 
 
 def _config_hash(payload: Mapping) -> str:
@@ -173,6 +241,46 @@ def _verify_account_metrics(evaluated: Mapping[str, float], engine: Mapping[str,
             )
 
 
+def _build_ic_gate(pred_cache: Mapping, execution_days: Sequence[date],
+                   ic_gate_window: int | None, ic_gate_min_ic: float | None):
+    """rolling 模式的 IC 门槛：仅在实际请求时构造（默认 None 走旧路径零变化）。"""
+    from backtest.cnn_adapter.order_strategy import RollingIcGate
+    return RollingIcGate(
+        pred_cache["exp_ret"], pred_cache["true_ret"],
+        pred_cache["dates"], pred_cache["codes"],
+        window=ic_gate_window or 10, min_ic=ic_gate_min_ic or 0.02,
+        horizon=PREDICTED_HORIZON, trading_calendar=execution_days,
+    )
+
+
+def _assemble_observer(occupancy: ExecutionOccupancy | None,
+                       extra_observers: Sequence[object] | None,
+                       ledger: ExecutionLedgerObserver | None,
+                       need_identities: bool):
+    """观察者扇出：默认 ``None`` 即返回 ``occupancy``（旧路径逐位不变）。
+
+    顺序固定为「占用 → 额外 observer → ledger」，让占用集先更新，后续 observer 看到的
+    都是同一条已结算后的更新；任一 observer 抛错由 core 中止引擎（不吞异常）。
+    """
+    members: list[object] = []
+    if occupancy is not None:
+        members.append(occupancy)
+    if extra_observers is not None:
+        if isinstance(extra_observers, (str, bytes)) or not isinstance(extra_observers, Sequence):
+            raise TypeError("extra_observers must be a sequence of ExecutionObserver or None")
+        members.extend(extra_observers)
+    if ledger is not None:
+        members.append(ledger)
+    elif need_identities and not members:
+        # 只需 TradeEvent 身份列（如 trades_raw）时也要挂一个空 observer，否则 core 不回填身份。
+        members.append(_IdentityObserver())
+    if not members:
+        return None
+    if len(members) == 1 and occupancy is not None and members[0] is occupancy:
+        return occupancy
+    return CompositeObserver(members)
+
+
 def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                      dates: Sequence[date] | None = None, top_n: int = 10,
                      initial_capital: float = 1_000_000.0, model_name: str = "cnn_transformer",
@@ -209,6 +317,10 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                           require_known_share_tax: bool = False,
                           period_id: str | None = None,
                         verified_execution_states: Mapping[tuple[str, date], Mapping[str, object]] | None = None,
+                        strategy_factory: Callable[[StrategyBuildRequest], object] | None = None,
+                        extra_observers: Sequence[object] | None = None,
+                        ledger_path: str | Path | None = None,
+                        raw_trades_path: str | Path | None = None,
                         ) -> CnnBacktestOutcome:
     """cnn 订单路径端到端：组装 adapter/策略 → core 引擎 → 整段核验 → 打包结果.
 
@@ -230,6 +342,18 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     ``require_known_share_tax`` 开启时，遇到未知送转税务会拒绝运行；默认结果会在 provenance 明示税务覆盖不完整。
     target 模式另有两道买入门槛（均为策略层参数，不进 core）：``strong_buy_threshold`` 全带门槛、
     ``min_edge`` + ``min_edge_tail_ratio`` 尾部门槛（默认后30%）；0.0 均为关闭。
+
+    ``strategy_factory``（可选，默认 ``None`` 逐位保留现有构造路径）：接收
+    :class:`StrategyBuildRequest`，返回实现 ``orders_for`` 的策略对象或
+    :class:`StrategyBuildResult`（可同时覆盖 ``PortfolioConfig.top_n``）。
+    工厂身份进 ``config_hash``（策略语义可变；不进会让两套不同策略共享哈希、破坏
+    复现血缘）。**注意：``config_hash`` 不是等价性证明**——工厂路径与默认路径哈希
+    必然不同（哪怕行为一致），反之哈希相同也不保证逐笔一致。等价性必须用
+    **逐日 NAV + 逐笔成交全字段比对**证明。
+    ``extra_observers``（可选）按注册顺序追加到 core 观察者扇出；``ledger_path``
+    落 ``ledger.jsonl`` 可重放证据，``raw_trades_path`` 落 ``TradeEvent`` 全字段旁证
+    （两条路径只影响产物位置，不进哈希）。以上参数默认 ``None`` 时 ``observer``
+    与旧路径逐位一致（公司行动链路仍只挂 ``ExecutionOccupancy``）。
     """
     if not isinstance(initial_capital, (int, float)) or not initial_capital > 0.0:
         raise ValueError(f"initial_capital must be positive, got {initial_capital!r}")
@@ -324,7 +448,27 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     # 当日变成持仓，若不提前占名额就会与新买入叠加突破持仓上限。占用集由 core 观察者
     # 提供（只读 post_state），其余链路没有此类权益，保持零行为变化。
     occupancy = ExecutionOccupancy() if corporate_action_provider is not None else None
-    if mode == "target":
+    ic_gate = None
+    if strategy_factory is not None:
+        if mode != "target" and (ic_gate_window is not None or ic_gate_min_ic is not None):
+            ic_gate = _build_ic_gate(pred_cache, execution_days, ic_gate_window, ic_gate_min_ic)
+        request = StrategyBuildRequest(
+            adapter=adapter, mode=mode, occupancy=occupancy, target_size=target_size,
+            sell_buffer=sell_buffer, exit_on_nonpositive=exit_on_nonpositive,
+            exit_threshold=exit_threshold, strong_buy_threshold=strong_buy_threshold,
+            min_edge=min_edge, min_edge_tail_ratio=min_edge_tail_ratio,
+            stop_half=stop_half, stop_full=stop_full,
+            rank_universe_lookup=rank_universe_lookup,
+            buy_eligible_lookup=buy_eligible_lookup,
+            buy_budget_denominator=buy_budget_denominator, top_n=top_n, ic_gate=ic_gate,
+            pred_cache=pred_cache, parquet_path=parquet_path, signal_days=signal_days,
+            execution_days=execution_days,
+        )
+        built = _resolve_factory_result(strategy_factory(request))
+        strategy = built.strategy
+        default_top_n = target_size if mode == "target" else top_n
+        portfolio_top_n = built.portfolio_top_n if built.portfolio_top_n is not None else default_top_n
+    elif mode == "target":
         strategy = CnnTargetOrderStrategy(adapter, target_size=target_size,
                                           sell_buffer=sell_buffer,
                                           exit_on_nonpositive=exit_on_nonpositive,
@@ -340,15 +484,8 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                                           buy_budget_denominator=buy_budget_denominator)
         portfolio_top_n = target_size
     else:
-        ic_gate = None
         if ic_gate_window is not None or ic_gate_min_ic is not None:
-            from backtest.cnn_adapter.order_strategy import RollingIcGate
-            ic_gate = RollingIcGate(
-                pred_cache["exp_ret"], pred_cache["true_ret"],
-                pred_cache["dates"], pred_cache["codes"],
-                window=ic_gate_window or 10, min_ic=ic_gate_min_ic or 0.02,
-                horizon=PREDICTED_HORIZON, trading_calendar=execution_days,
-            )
+            ic_gate = _build_ic_gate(pred_cache, execution_days, ic_gate_window, ic_gate_min_ic)
         strategy = CnnOrderStrategy(adapter, top_n=top_n, ic_gate=ic_gate, occupancy=occupancy)
         portfolio_top_n = top_n
     resolved_methodology = methodology if methodology is not None else MetricMethodology()
@@ -373,19 +510,28 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
         ))
         if corporate_action_provider is not None and period_id is not None else None
     )
-    result = run_account_backtest_from_orders(
-        dates=execution_days, execution_calendar=execution_days, signal_dates=signal_days,
-        maintenance_dates=terminal_plan.buffer_dates if terminal_plan is not None else (),
-        evaluation_end=terminal_plan.evaluation_date if terminal_plan is not None else None,
-        anchor_date=execution_days[0] if terminal_plan is not None else None,
-        account_actions_provider=action_hook,
-        strategy=strategy, market=provider,
-        execution_config=resolved_execution_config, portfolio_config=PortfolioConfig(top_n=portfolio_top_n),
-        cost_config=cost_config, cost_config_resolver=cost_config_resolver,
-        methodology=resolved_methodology, run_id=resolved_run_id,
-        model_id=model_name, initial_capital=float(initial_capital),
-        signal_time_of_day=time(15, 0), observer=occupancy,
-    )
+    ledger = ExecutionLedgerObserver(ledger_path) if ledger_path is not None else None
+    observer = _assemble_observer(occupancy, extra_observers, ledger,
+                                  need_identities=raw_trades_path is not None)
+    try:
+        result = run_account_backtest_from_orders(
+            dates=execution_days, execution_calendar=execution_days, signal_dates=signal_days,
+            maintenance_dates=terminal_plan.buffer_dates if terminal_plan is not None else (),
+            evaluation_end=terminal_plan.evaluation_date if terminal_plan is not None else None,
+            anchor_date=execution_days[0] if terminal_plan is not None else None,
+            account_actions_provider=action_hook,
+            strategy=strategy, market=provider,
+            execution_config=resolved_execution_config, portfolio_config=PortfolioConfig(top_n=portfolio_top_n),
+            cost_config=cost_config, cost_config_resolver=cost_config_resolver,
+            methodology=resolved_methodology, run_id=resolved_run_id,
+            model_id=model_name, initial_capital=float(initial_capital),
+            signal_time_of_day=time(15, 0), observer=observer,
+        )
+    finally:
+        if ledger is not None:
+            ledger.close()
+    if raw_trades_path is not None:
+        write_raw_trades(raw_trades_path, result.trades)
     if terminal_plan is None:
         main_snapshots = result.account_snapshots
         main_initial = float(initial_capital)
@@ -466,6 +612,9 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
         cost_payload["buy_eligible_lookup"] = _lookup_identity(buy_eligible_lookup)
     if buy_budget_denominator != "actual":
         cost_payload["buy_budget_denominator"] = buy_budget_denominator
+    # 策略工厂改变语义，必须进哈希；证据落盘路径只影响输出位置，不进哈希。
+    if strategy_factory is not None:
+        cost_payload["strategy_factory"] = _resolver_identity(strategy_factory)
     config_hash = _config_hash({"top_n": top_n, "horizon": PREDICTED_HORIZON,
                                 "initial_capital": float(initial_capital), "model_name": model_name,
                                 "checkpoint": checkpoint, "epoch": epoch, "bins_version": bins_version,
