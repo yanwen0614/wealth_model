@@ -842,4 +842,64 @@ v2 的因果性审计见 `causality_audit_v2_20261109.md`：**19 项检查覆盖
 - 审计自身记录的**输入一致性观察**（非泄漏）：warmup context 行的截面特征在不完整股票池日期上重算，声明窗内差异为 0；`_apply_excess_labels` 的截面均值按各数据集自身帧计算，train/val 帧口径略有差异。
 - 该审计**不解除** §9.8 的任何门禁（执行状态 / 行业 PIT / 税务）。
 
+### 9.11 训练可复现性护栏与已知缺口
+
+**源码指纹的分层覆盖**
+
+- `scripts/research/run_fingerprint.py`（`FINGERPRINT_VERSION="v1"`）的 `SOURCE_FILES` 共 **29** 项，
+  分 `TRAIN_DEPENDENCY_FILES`（**23** 项）与 `EVAL_DEPENDENCY_FILES`（**6** 项），两组无交集、
+  训练链在前。
+- `diff_fingerprint()` 按训练链 / 评估链分组返回 `train_drift` / `eval_drift` / `missing` 与
+  `train_clean` / `eval_clean`；`v2_pipeline status` 分列「训练链 / 评估链」漂移标签。
+- 目的：训练期间评估链代码改动不再被误报为训练产物失效。
+
+**训练启动快照的历史覆盖缺口（不回填）**
+
+- `logs/walkforward_v2/source_fingerprint.json` 记录于 **2026-11-09T09:36:31+00:00**
+  （`git_head=32052bf005a24…`、`git_dirty=true`、`extra.stage="train"`、`extra.cap="None"`），
+  覆盖 **22** 项，即当时的清单（19 项训练 + 3 项评估）。
+- 清单现为 29 项；新增的 **7** 项不在启动快照内：训练链 `train.py`、`data/cs_mkt.py`、
+  `training/batch.py`、`training/checkpoint.py`（4 项），评估链 `walkforward_continuous.py`、
+  `run_fingerprint.py`、`backtest/cnn_adapter/st_filter.py`（3 项）。
+- **不回填旧快照**：缺口由 `diff_fingerprint()` 按链分组披露。实测当前比对结果为
+  `train_clean=true`（训练链零漂移）、`eval_drift=["scripts/research/v2_pipeline.py",
+  "scripts/research/walkforward_eval.py"]`、`missing=[]`。因此旧快照记录的 22 项**并非全部**
+  与当前文件一致；成立的说法是「训练链零漂移」，不成立的说法是「启动时已覆盖 29 项」。
+
+**workers 运行偏离**
+
+- 预注册冻结 `workers=4`；实际全部 v2 折为 `NUM_WORKERS=2`（F1–F4 的 `config.json` 实测均为
+  `NUM_WORKERS=2`、`BATCH_SIZE=1024`）。
+- 原因：本机 16GB 物理内存（`bs1024 + workers4` 时可用内存降至 35~42MB）。
+- **仅作为已披露的资源偏离**：不得据此声称「数据加载随机性契约完全等价」——worker 数变化对
+  DataLoader 随机性契约的影响**未做专门验证**。结果报告必须按实际配置（2）书写。
+
+**训练守护（tmux 托管）**
+
+- `tmp/v2_train_guard.py`（未入库，`tmp/` 被 gitignore）识别**调度器**（`v2_pipeline train` /
+  `v2_pipeline all`）与**训练子进程**（`walkforward_train --fold-set v2`）两类进程，任一存活即
+  视为在跑；两类均须同时命中本仓库路径与本任务标记。
+- probe 查询失败 / 超时**绝不当 dead**：`ProbeResult.ok=False` 时只记录并跳过启动。
+- 启动前 `acquire_owner()` 以 `O_EXCL` 原子获取 `logs/v2_train_owner.json`，拿不到即拒绝；
+  owner PID 死亡才可接管（`<owner>.takeover` 互斥 + 接管后二次校验）。
+- 启动前二次 probe（间隔 `--grace-seconds`，默认 ≥5s）且两次均 `ok=True` 且 `pids=[]` 才 `Popen`。
+- 当前状态（`logs/v2_train_guard.json`）：`action="skipped"`、`probe_ok=true`、
+  `scheduler_pids=[13760]`、`worker_pids=[13020]`、`owner_pid=null`，未重复启动。
+
+**D0 冻结产物事故（保留缺口）**
+
+- 见 `docs/agent/incident-d0-summary-overwrite-20261109.md`。
+- 原始字节 SHA256 `05DCB321…` **未恢复**；当前 `logs/walkforward_d0_fullcalendar_bt/summary.json`
+  （SHA256 `DC5082A6…`）为用 32052bf 原始源码在 8 折副本上重算重建，字节数 **19642** 与原始一致、
+  结构一致（7 个顶层键，无 `fold_set` / `c8_method`）、判据值逐位一致
+  （`c4=5`、`c8=0.391640866873065`、`c9=0.242634247383077`）。
+- 已加写保护：`run_fingerprint.assert_writable()` + `walkforward_eval --allow-frozen-write`（默认关闭）。
+
+**因果性审计的覆盖边界**
+
+- 19 项检查覆盖代码路径与只读探针，**未发现**未来函数或特征泄漏（见
+  `causality_audit_v2_20261109.md`）。
+- 未覆盖：源数据层 PIT、运行时 IO 追踪、全 10 折逐折数值、v2 完整日历 / 回测产物。
+- 因此**不得**表述为「整体无未来函数」或「#10 正式通过」，也**不解除** §9.8 的任何门禁。
+
 
