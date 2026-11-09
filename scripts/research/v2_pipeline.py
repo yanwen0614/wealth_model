@@ -30,9 +30,9 @@
   18 点 target×buffer 网格（那会重新引入 D0 语义混杂缺陷）。
 - ``#10`` 因果性由固定 4 个 unittest 模块承载：``summary --causality-verified`` 会
   **实际运行**它们并记录结果，任一失败即拒绝置位。
-- 连续账户复用 ``walkforward_continuous``（该脚本无 ``--fold-set``）：``fold_slices``
-  标签与 ``benchmark_declared_span`` 都是 D0 折表口径，产物里写 ``fold_set_caveat``
-  并在 stdout 告警；v2 基准只认 ``benchmark_strategy_span``。
+- 连续账户复用 ``walkforward_continuous``（``--fold-set v2``）：``fold_slices`` 标签、
+  ``fold_names`` 与 ``benchmark_declared_span`` 均为 v2 折表口径（F1..F10 /
+  2020-10-09~2025-09-30），产物落 ``logs/walkforward_v2*``。
 
 用法：
   uv run --project . python -m scripts.research.v2_pipeline status
@@ -169,10 +169,6 @@ CAUSALITY_EVIDENCE_MODULES: tuple[str, ...] = (
 # 与 ``run_fingerprint.SOURCE_FILES`` 同源，避免两份清单漂移。
 SOURCE_FINGERPRINT_FILES: tuple[str, ...] = rf.SOURCE_FILES
 PREREG_PATH = REPO_ROOT / "docs" / "research" / "walkforward_prereg_v2_20261109.md"
-# 连续账户产物的口径缺陷：walkforward_continuous 无 --fold-set（不改该脚本，只标注）。
-CONTINUOUS_FOLD_SET_CAVEAT = (
-    "walkforward_continuous 无 --fold-set，fold_slices 标签为 D0-F1..F8，"
-    "benchmark_declared_span 为 D0 窗口径，v2 基准不可直接引用")
 
 # select-cap 读取隔离：任何落在该前缀下的目录名都视为 test 窗产物。
 FORBIDDEN_READ_PREFIXES: tuple[str, ...] = ("walkforward_v2_fullcalendar",)
@@ -1049,22 +1045,23 @@ def declared_trading_window(
 
 def _verify_continuous(out_path: Path, expected_start: str, expected_end: str,
                        *, calendar: Sequence[str] | None = None) -> dict[str, Any]:
-    """核对连续账户起止日、写入 ``fold_set_caveat``，并显式打印 D0 折表耦合告警。
+    """核对连续账户产物确为 v2 折表口径，并核对账户执行日/NAV 实际覆盖。
 
-    起止核验按**实际交易日**而不是声明窗日历日：折表用日历日定义 test 窗
+    信号跨度按**实际交易日**而不是声明窗日历日：折表用日历日定义 test 窗
     （``COVERAGE_START_V2=2020-10-01`` 是国庆休市），连续账户产物的 ``signal_start``
     是首个预测归属日（``2020-10-09``）。因此要求
     ``signal_start == 首个交易日`` 且 ``signal_end == 末个交易日``：晚于首个交易日
     说明缺日，早于声明窗起点说明越界，两者都必须报错。
 
-    ``walkforward_continuous`` 没有 ``--fold-set``（本任务不改该脚本），内部两处固定用
-    **D0 折表**：
-    1. ``fold_slices`` 的分段标签是 D0 语义（D0-F1…D0-F8 ≈ v2 的 F3…F10）；
-    2. ``benchmark_declared_span`` 取 D0 首末 test 窗（2021-10-01~2025-09-30），
-       而 v2 策略段从 2020-10-01 起，**该字段不可用于 v2 基准比较**；
-       只有 ``benchmark_strategy_span``（与策略同起止）有效。
+    信号跨度之外还必须核对**账户执行日/NAV 覆盖**（``strategy_span``）：信号日齐全
+    不代表账户真跑满全窗，``strategy_span.start`` 可能比首个信号日更早（锚点日只有
+    初始资金、无信号）。要求它覆盖整个声明窗、且 ``periods`` 与 ``n_periods`` 一致。
 
-    在产物 JSON 里补写 ``fold_set_caveat``，并把同一段文字打到 stdout。
+    折表口径核验项：
+    1. ``fold_set == "v2"``、``fold_names == F1..F10``、``fold_slices`` 折名集合同为
+       F1..F10（防再次静默落到 D0 的 8 折）；
+    2. ``benchmark_declared_span.end == 声明覆盖终点``、``start`` 落在声明窗首个交易日
+       附近（``expected_start`` 与首个实际交易日之间）。
     """
     payload = json.loads(out_path.read_text(encoding="utf-8"))
     start = payload.get("signal_start")
@@ -1076,35 +1073,54 @@ def _verify_continuous(out_path: Path, expected_start: str, expected_end: str,
             f"[continuous] 账户跨度不符：声明窗 {expected_start}~{expected_end}，"
             f"解析出的实际交易日 {first_trading_day}~{last_trading_day}，"
             f"产物实际 {start}~{end}；判据数据不完整")
-    # 折表口径不受起点口径修复影响：D0/v2 折表末 test 窗都止于 ``expected_end``，
-    # 该字段若漂移说明产物来自别的折表，必须拒绝。
+
+    expected_names = list(FOLD_NAMES_V2)
+    fold_set = payload.get("fold_set")
+    if fold_set != "v2":
+        raise RuntimeError(
+            f"[continuous] fold_set={fold_set!r} 不是 v2；产物来自别的折表（缺 --fold-set v2）")
+    fold_names = payload.get("fold_names")
+    if list(fold_names or []) != expected_names:
+        raise RuntimeError(
+            f"[continuous] fold_names={fold_names} 与 v2 折表 {expected_names} 不符")
+    slice_names = [item.get("fold") for item in payload.get("fold_slices") or []]
+    if set(slice_names) != set(expected_names):
+        raise RuntimeError(
+            f"[continuous] fold_slices 折名 {sorted(set(slice_names))} 与 v2 折表 "
+            f"{expected_names} 不符；产物来自别的折表（缺 --fold-set v2）")
+
     declared_span = payload.get("benchmark_declared_span") or {}
     if declared_span.get("end") != expected_end:
         raise RuntimeError(
             f"[continuous] benchmark_declared_span.end={declared_span.get('end')} "
             f"与声明覆盖终点 {expected_end} 不符；产物折表口径不一致")
+    declared_start = declared_span.get("start")
+    if not isinstance(declared_start, str) or not (
+            expected_start <= declared_start <= first_trading_day):
+        raise RuntimeError(
+            f"[continuous] benchmark_declared_span.start={declared_start!r} 不在声明窗首个"
+            f"交易日附近（{expected_start}~{first_trading_day}）")
 
-    payload["fold_set_caveat"] = CONTINUOUS_FOLD_SET_CAVEAT
-    payload["fold_set_caveat_detail"] = {
-        "fold_slices_labels": [item.get("fold") for item in payload.get("fold_slices") or []],
-        "fold_slices_semantics": "D0 折表标签（D0-F1..F8 ≈ v2 F3..F10），非 v2 折名",
-        "benchmark_declared_span": payload.get("benchmark_declared_span"),
-        "benchmark_declared_span_semantics": "D0 首末 test 窗口径，不可用于 v2 基准比较",
-        "benchmark_usable_field": "benchmark_strategy_span",
-        "benchmark_strategy_span": payload.get("benchmark_strategy_span"),
-    }
-    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    strategy_span = payload.get("strategy_span") or {}
+    span_start = strategy_span.get("start")
+    span_end = strategy_span.get("end")
+    if not isinstance(span_start, str) or span_start > first_trading_day:
+        raise RuntimeError(
+            f"[continuous] strategy_span.start={span_start!r} 晚于首个交易日 "
+            f"{first_trading_day}；账户执行日未覆盖全窗")
+    if not isinstance(span_end, str) or span_end < last_trading_day:
+        raise RuntimeError(
+            f"[continuous] strategy_span.end={span_end!r} 早于末个交易日 "
+            f"{last_trading_day}；账户执行日未覆盖全窗")
+    periods = payload.get("periods")
+    if periods != strategy_span.get("n_periods"):
+        raise RuntimeError(
+            f"[continuous] periods={periods!r} 与 strategy_span.n_periods="
+            f"{strategy_span.get('n_periods')!r} 不一致；NAV 覆盖与收益期数不匹配")
 
-    print(f"[continuous] 账户跨度 {start}~{end} 核验通过", flush=True)
-    print(f"[continuous][WARNING] {CONTINUOUS_FOLD_SET_CAVEAT}", flush=True)
-    declared = payload.get("benchmark_declared_span") or {}
-    strategy_span = payload.get("benchmark_strategy_span") or {}
-    if declared and (declared.get("start") != start or declared.get("end") != end):
-        print(f"[continuous][WARNING] benchmark_declared_span="
-              f"{declared.get('start')}~{declared.get('end')} 与 v2 策略段 "
-              f"{start}~{end} 不同；v2 基准只能用 "
-              f"benchmark_strategy_span={strategy_span.get('start')}"
-              f"~{strategy_span.get('end')}", flush=True)
+    print(f"[continuous] 账户跨度 {start}~{end} 核验通过；"
+          f"fold_set=v2 折数={len(expected_names)}；"
+          f"strategy_span={span_start}~{span_end} periods={periods}", flush=True)
     return payload
 
 
@@ -1132,6 +1148,7 @@ def run_continuous(*, folds: list[str] | None = None,
             raise FileNotFoundError(f"[continuous] 缺 preds：{missing}")
     cmd: list[str | Path] = [
         sys.executable, "-m", "scripts.research.walkforward_continuous",
+        "--fold-set", "v2",
         "--preds", *[str(path) for path in preds_paths],
         "--out-root", str(out_root),
     ]
