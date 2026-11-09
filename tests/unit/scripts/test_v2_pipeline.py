@@ -12,6 +12,16 @@ from unittest import mock
 
 from scripts.research import v2_pipeline as vp
 
+# 注入用假交易日历（不依赖 Z: 盘）：2020-10-01~10-08 为国庆休市，
+# 声明窗起点 2020-10-01 之后的首个交易日是 2020-10-09。
+_FAKE_CALENDAR: tuple[str, ...] = (
+    "2020-09-28", "2020-09-29", "2020-09-30",
+    "2020-10-09", "2020-10-12", "2020-10-13", "2021-04-01", "2021-10-08",
+    "2024-10-08", "2025-09-29", "2025-09-30",
+)
+_FAKE_FIRST_TRADING_DAY = "2020-10-09"
+_FAKE_LAST_TRADING_DAY = "2025-09-30"
+
 
 def _write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -497,25 +507,27 @@ class TestContinuous(unittest.TestCase):
     def test_verify_span_mismatch_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "continuous_account.json"
-            _write_json(path, {"signal_start": "2021-10-01", "signal_end": "2025-09-30",
+            _write_json(path, {"signal_start": "2021-10-01", "signal_end": _FAKE_CALENDAR[-2],
                                "fold_slices": [{"fold": "F1"}]})
             with self.assertRaises(RuntimeError):
-                vp._verify_continuous(path, vp.COVERAGE_START_V2, vp.COVERAGE_END_V2)
+                vp._verify_continuous(path, vp.COVERAGE_START_V2, vp.COVERAGE_END_V2,
+                                      calendar=_FAKE_CALENDAR)
 
     def test_verify_span_writes_fold_set_caveat(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "continuous_account.json"
             _write_json(path, {
-                "signal_start": vp.COVERAGE_START_V2,
-                "signal_end": vp.COVERAGE_END_V2,
+                "signal_start": _FAKE_FIRST_TRADING_DAY,
+                "signal_end": _FAKE_LAST_TRADING_DAY,
                 "fold_slices": [{"fold": "F1"}],
                 "benchmark_declared_span": {"start": "2021-10-01", "end": "2025-09-30"},
-                "benchmark_strategy_span": {"start": vp.COVERAGE_START_V2,
-                                            "end": vp.COVERAGE_END_V2},
+                "benchmark_strategy_span": {"start": _FAKE_FIRST_TRADING_DAY,
+                                            "end": _FAKE_LAST_TRADING_DAY},
             })
             buffer = io.StringIO()
             with redirect_stdout(buffer):
-                vp._verify_continuous(path, vp.COVERAGE_START_V2, vp.COVERAGE_END_V2)
+                vp._verify_continuous(path, vp.COVERAGE_START_V2, vp.COVERAGE_END_V2,
+                                      calendar=_FAKE_CALENDAR)
             payload = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(payload["fold_set_caveat"], vp.CONTINUOUS_FOLD_SET_CAVEAT)
             self.assertEqual(payload["fold_set_caveat_detail"]["benchmark_usable_field"],
@@ -523,6 +535,107 @@ class TestContinuous(unittest.TestCase):
             self.assertIn("benchmark_declared_span", payload["fold_set_caveat"])
             self.assertIn("D0-F1..F8", vp.CONTINUOUS_FOLD_SET_CAVEAT)
             self.assertIn("WARNING", buffer.getvalue())
+
+    def test_accepts_first_and_last_trading_day(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "continuous_account.json"
+            _write_json(path, {"signal_start": "2020-10-09", "signal_end": "2025-09-30",
+                               "benchmark_declared_span": {"start": "2021-10-01",
+                                                           "end": "2025-09-30"}})
+            payload = vp._verify_continuous(
+                path, vp.COVERAGE_START_V2, vp.COVERAGE_END_V2, calendar=_FAKE_CALENDAR)
+            self.assertEqual(payload["signal_start"], "2020-10-09")
+
+    def test_rejects_calendar_day_start(self):
+        """``2020-10-01`` 是国庆休市日：声明窗起点不等于首个交易日。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "continuous_account.json"
+            _write_json(path, {"signal_start": "2020-10-01", "signal_end": "2025-09-30",
+                               "benchmark_declared_span": {"start": "2021-10-01",
+                                                           "end": "2025-09-30"}})
+            with self.assertRaises(RuntimeError) as ctx:
+                vp._verify_continuous(path, vp.COVERAGE_START_V2, vp.COVERAGE_END_V2,
+                                      calendar=_FAKE_CALENDAR)
+            message = str(ctx.exception)
+            self.assertIn("2020-10-01~2025-09-30", message)
+            self.assertIn("2020-10-09~2025-09-30", message)
+
+    def test_rejects_later_than_first_trading_day(self):
+        """晚于首个交易日说明缺日，必须报错而不是放行。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "continuous_account.json"
+            _write_json(path, {"signal_start": "2020-10-12", "signal_end": "2025-09-30",
+                               "benchmark_declared_span": {"start": "2021-10-01",
+                                                           "end": "2025-09-30"}})
+            with self.assertRaises(RuntimeError) as ctx:
+                vp._verify_continuous(path, vp.COVERAGE_START_V2, vp.COVERAGE_END_V2,
+                                      calendar=_FAKE_CALENDAR)
+            message = str(ctx.exception)
+            self.assertIn("2020-10-09", message)
+            self.assertIn("2020-10-12", message)
+
+    def test_rejects_end_before_last_trading_day(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "continuous_account.json"
+            _write_json(path, {"signal_start": "2020-10-09", "signal_end": "2025-09-29",
+                               "benchmark_declared_span": {"start": "2021-10-01",
+                                                           "end": "2025-09-30"}})
+            with self.assertRaises(RuntimeError):
+                vp._verify_continuous(path, vp.COVERAGE_START_V2, vp.COVERAGE_END_V2,
+                                      calendar=_FAKE_CALENDAR)
+
+    def test_rejects_declared_span_end_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "continuous_account.json"
+            _write_json(path, {"signal_start": "2020-10-09", "signal_end": "2025-09-30",
+                               "benchmark_declared_span": {"start": "2021-10-01",
+                                                           "end": "2026-03-31"}})
+            with self.assertRaises(RuntimeError) as ctx:
+                vp._verify_continuous(path, vp.COVERAGE_START_V2, vp.COVERAGE_END_V2,
+                                      calendar=_FAKE_CALENDAR)
+            self.assertIn("2026-03-31", str(ctx.exception))
+
+    def test_declared_window_requires_trading_day(self):
+        with self.assertRaises(RuntimeError):
+            vp.declared_trading_window("2020-10-01", "2020-10-08", calendar=_FAKE_CALENDAR)
+
+    def test_default_calendar_is_injectable(self):
+        """不依赖真实 Z: 盘：默认日历读取必须可 monkeypatch。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "continuous_account.json"
+            _write_json(path, {"signal_start": _FAKE_FIRST_TRADING_DAY,
+                               "signal_end": _FAKE_LAST_TRADING_DAY,
+                               "benchmark_declared_span": {"start": "2021-10-01",
+                                                           "end": _FAKE_LAST_TRADING_DAY}})
+            with mock.patch.object(vp, "load_index_trading_days",
+                                   return_value=list(_FAKE_CALENDAR)) as loader:
+                vp._verify_continuous(path, vp.COVERAGE_START_V2, vp.COVERAGE_END_V2)
+            loader.assert_called_once_with()
+
+    def test_run_continuous_verifies_with_injected_calendar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_path = root / "out" / "continuous_account.json"
+
+            def _fake_command(cmd, **_: object) -> int:
+                _write_json(out_path, {"signal_start": _FAKE_FIRST_TRADING_DAY,
+                                       "signal_end": _FAKE_LAST_TRADING_DAY,
+                                       "benchmark_declared_span": {
+                                           "start": "2021-10-01",
+                                           "end": _FAKE_LAST_TRADING_DAY}})
+                return 0
+
+            preds_root = root / "preds"
+            for name in vp.FOLD_NAMES_V2:
+                fold_dir = preds_root / name
+                fold_dir.mkdir(parents=True, exist_ok=True)
+                (fold_dir / "preds.npz").write_bytes(b"stub")
+            with mock.patch.object(vp, "run_command", side_effect=_fake_command), \
+                    mock.patch.object(vp, "load_index_trading_days",
+                                      return_value=list(_FAKE_CALENDAR)):
+                vp.run_continuous(preds_root=preds_root, out_root=root / "out")
+            payload = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["fold_set_caveat"], vp.CONTINUOUS_FOLD_SET_CAVEAT)
 
 
 class TestD0WriteGuard(unittest.TestCase):

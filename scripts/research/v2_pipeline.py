@@ -56,6 +56,7 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -79,6 +80,8 @@ __all__ = [
     "available_memory_gb",
     "backtest_root",
     "collect_causality_evidence",
+    "declared_trading_window",
+    "load_index_trading_days",
     "run_all",
     "run_backtest",
     "run_continuous",
@@ -998,8 +1001,61 @@ def run_backtest(*, folds: list[str] | None = None,
     return done
 
 
-def _verify_continuous(out_path: Path, expected_start: str, expected_end: str) -> dict[str, Any]:
+def load_index_trading_days(*, index_dir: str | Path | None = None) -> list[str]:
+    """读取指数（``000300.SH``）交易日历（ISO 日期升序）；文件缺失显式报错。
+
+    覆盖核验的权威日历只能来自指数数据，不能用折表的日历日替代：v2 折表用日历日
+    定义 test 窗（``2020-10-01`` 是国庆休市），而 ``signal_start`` 是**首个实际预测
+    归属日**。索引目录默认复用 ``walkforward_eval`` 的平台口径常量。
+    """
+    import pandas as pd
+
+    from scripts.research.walkforward_eval import (
+        DEFAULT_BENCHMARK,
+        DEFAULT_INDEX_DIR_POSIX,
+        DEFAULT_INDEX_DIR_WIN,
+    )
+
+    if index_dir is not None:
+        resolved = Path(index_dir)
+    else:
+        resolved = Path(DEFAULT_INDEX_DIR_WIN if sys.platform == "win32"
+                        else DEFAULT_INDEX_DIR_POSIX)
+    path = resolved / f"{DEFAULT_BENCHMARK}.parquet"
+    if not path.is_file():
+        raise RuntimeError(
+            f"[continuous] 指数日历缺失 {path}；覆盖核验需要首个/末个实际交易日")
+    frame = pd.read_parquet(path, columns=["kline_time"])
+    return sorted({pd.Timestamp(value).normalize().date().isoformat()
+                   for value in frame["kline_time"]})
+
+
+def declared_trading_window(
+    declared_start: str, declared_end: str,
+    *, calendar: Sequence[str] | None = None,
+) -> tuple[str, str]:
+    """声明窗 ``[declared_start, declared_end]`` 内的首个/末个实际交易日。
+
+    ``calendar`` 显式给出时直接使用（测试注入点），缺省读取指数交易日历。
+    """
+    days = sorted(calendar if calendar is not None else load_index_trading_days())
+    inside = [day for day in days if declared_start <= day <= declared_end]
+    if not inside:
+        raise RuntimeError(
+            f"[continuous] 声明窗 {declared_start}~{declared_end} 内无交易日；"
+            f"交易日历不含该区间（共 {len(days)} 天）")
+    return inside[0], inside[-1]
+
+
+def _verify_continuous(out_path: Path, expected_start: str, expected_end: str,
+                       *, calendar: Sequence[str] | None = None) -> dict[str, Any]:
     """核对连续账户起止日、写入 ``fold_set_caveat``，并显式打印 D0 折表耦合告警。
+
+    起止核验按**实际交易日**而不是声明窗日历日：折表用日历日定义 test 窗
+    （``COVERAGE_START_V2=2020-10-01`` 是国庆休市），连续账户产物的 ``signal_start``
+    是首个预测归属日（``2020-10-09``）。因此要求
+    ``signal_start == 首个交易日`` 且 ``signal_end == 末个交易日``：晚于首个交易日
+    说明缺日，早于声明窗起点说明越界，两者都必须报错。
 
     ``walkforward_continuous`` 没有 ``--fold-set``（本任务不改该脚本），内部两处固定用
     **D0 折表**：
@@ -1013,10 +1069,20 @@ def _verify_continuous(out_path: Path, expected_start: str, expected_end: str) -
     payload = json.loads(out_path.read_text(encoding="utf-8"))
     start = payload.get("signal_start")
     end = payload.get("signal_end")
-    if (start, end) != (expected_start, expected_end):
+    first_trading_day, last_trading_day = declared_trading_window(
+        expected_start, expected_end, calendar=calendar)
+    if (start, end) != (first_trading_day, last_trading_day):
         raise RuntimeError(
-            f"[continuous] 账户跨度 {start}~{end} 与 v2 声明覆盖 "
-            f"{expected_start}~{expected_end} 不符；判据数据不完整")
+            f"[continuous] 账户跨度不符：声明窗 {expected_start}~{expected_end}，"
+            f"解析出的实际交易日 {first_trading_day}~{last_trading_day}，"
+            f"产物实际 {start}~{end}；判据数据不完整")
+    # 折表口径不受起点口径修复影响：D0/v2 折表末 test 窗都止于 ``expected_end``，
+    # 该字段若漂移说明产物来自别的折表，必须拒绝。
+    declared_span = payload.get("benchmark_declared_span") or {}
+    if declared_span.get("end") != expected_end:
+        raise RuntimeError(
+            f"[continuous] benchmark_declared_span.end={declared_span.get('end')} "
+            f"与声明覆盖终点 {expected_end} 不符；产物折表口径不一致")
 
     payload["fold_set_caveat"] = CONTINUOUS_FOLD_SET_CAVEAT
     payload["fold_set_caveat_detail"] = {
@@ -1045,8 +1111,12 @@ def _verify_continuous(out_path: Path, expected_start: str, expected_end: str) -
 def run_continuous(*, folds: list[str] | None = None,
                    preds_root: Path = DEFAULT_FULLCALENDAR_ROOT,
                    out_root: Path = DEFAULT_CONTINUOUS_ROOT,
+                   index_dir: str | Path | None = None,
                    dry_run: bool = False) -> Path:
-    """连续账户（折间不重置资金）；``continuous_account.json`` 存在即跳过。"""
+    """连续账户（折间不重置资金）；``continuous_account.json`` 存在即跳过。
+
+    ``index_dir`` 只用于覆盖核验的交易日历（``None`` 走平台默认索引目录）。
+    """
     selected = _resolve_folds(folds)
     preds_root = Path(preds_root)
     out_root = Path(out_root)
@@ -1067,7 +1137,8 @@ def run_continuous(*, folds: list[str] | None = None,
     ]
     run_command(cmd, dry_run=dry_run)
     if not dry_run:
-        _verify_continuous(out_path, COVERAGE_START_V2, COVERAGE_END_V2)
+        _verify_continuous(out_path, COVERAGE_START_V2, COVERAGE_END_V2,
+                           calendar=load_index_trading_days(index_dir=index_dir))
     return out_path
 
 
