@@ -42,6 +42,66 @@ class TestCollectSourceFingerprints(unittest.TestCase):
             self.assertEqual(fingerprints[first], fingerprints[second])
 
 
+class TestSourceFileCoverage(unittest.TestCase):
+    """清单必须覆盖训练依赖闭包与评估编排链，且两组互斥。"""
+
+    REQUIRED_TRAIN = (
+        "scripts/research/walkforward_train.py",
+        "train.py",
+        "data/cs_mkt.py",
+        "training/batch.py",
+        "training/checkpoint.py",
+    )
+    REQUIRED_EVAL = (
+        "scripts/research/walkforward_continuous.py",
+        "scripts/research/run_fingerprint.py",
+        "backtest/cnn_adapter/st_filter.py",
+    )
+    # 原始 22 项必须全部保留（顺序可追加，不得删改）。
+    ORIGINAL_22 = (
+        "scripts/research/walkforward_train.py",
+        "scripts/research/walkforward_eval.py",
+        "scripts/research/walkforward_folds.py",
+        "scripts/research/walkforward_folds_v2.py",
+        "scripts/research/walkforward_fullcalendar.py",
+        "scripts/research/walkforward_sample_counts.py",
+        "scripts/research/v2_pipeline.py",
+        "data/reader.py",
+        "data/dataset.py",
+        "data/cached_dataset.py",
+        "data/feature_cache.py",
+        "data/transform_kernel.py",
+        "data/scaler.py",
+        "data/schema.py",
+        "data/labels.py",
+        "models/cnn_transformer/model.py",
+        "models/cnn_transformer/config.py",
+        "criterion/emd_loss.py",
+        "training/trainer.py",
+        "training/early_stopping.py",
+        "training/factory.py",
+        "config/defaults.py",
+    )
+
+    def test_source_files_cover_29_entries(self):
+        self.assertGreaterEqual(len(rf.SOURCE_FILES), 29)
+        self.assertEqual(len(rf.SOURCE_FILES), len(set(rf.SOURCE_FILES)))
+        for relative in self.REQUIRED_TRAIN + self.REQUIRED_EVAL:
+            self.assertIn(relative, rf.SOURCE_FILES)
+        for relative in self.ORIGINAL_22:
+            self.assertIn(relative, rf.SOURCE_FILES)
+
+    def test_groups_disjoint_and_union_equals_source_files(self):
+        train = set(rf.TRAIN_DEPENDENCY_FILES)
+        eval_ = set(rf.EVAL_DEPENDENCY_FILES)
+        self.assertEqual(train & eval_, set())
+        self.assertEqual(train | eval_, set(rf.SOURCE_FILES))
+        self.assertEqual(len(rf.SOURCE_FILES),
+                         len(rf.TRAIN_DEPENDENCY_FILES) + len(rf.EVAL_DEPENDENCY_FILES))
+        self.assertLessEqual(set(self.REQUIRED_TRAIN), train)
+        self.assertLessEqual(set(self.REQUIRED_EVAL), eval_)
+
+
 class TestWriteFingerprint(unittest.TestCase):
     def test_writes_parseable_json_with_all_top_level_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -98,6 +158,72 @@ class TestVerifyFingerprint(unittest.TestCase):
             consistent, mismatched = rf.verify_fingerprint(path, root=other)
             self.assertFalse(consistent)
             self.assertEqual(mismatched, [relative])
+
+
+class TestDiffFingerprint(unittest.TestCase):
+    """漂移必须按训练链/评估链分组，且两组互不污染。"""
+
+    def _snapshot(self, root: Path) -> Path:
+        for relative in rf.SOURCE_FILES:
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("stable\n", encoding="utf-8")
+        return rf.write_fingerprint(root / "out", root=root)
+
+    def test_clean_snapshot_has_no_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self._snapshot(root)
+            diff = rf.diff_fingerprint(path, root=root)
+            self.assertEqual(diff["train_drift"], [])
+            self.assertEqual(diff["eval_drift"], [])
+            self.assertEqual(diff["missing"], [])
+            self.assertTrue(diff["train_clean"])
+            self.assertTrue(diff["eval_clean"])
+
+    def test_drift_is_grouped_by_role(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self._snapshot(root)
+            train_file = rf.TRAIN_DEPENDENCY_FILES[0]
+            eval_file = rf.EVAL_DEPENDENCY_FILES[0]
+            (root / train_file).write_text("tampered\n", encoding="utf-8")
+
+            diff = rf.diff_fingerprint(path, root=root)
+            self.assertEqual(diff["train_drift"], [train_file])
+            self.assertEqual(diff["eval_drift"], [])
+            self.assertEqual(diff["missing"], [])
+            self.assertFalse(diff["train_clean"])
+            self.assertTrue(diff["eval_clean"])
+
+            (root / eval_file).write_text("tampered\n", encoding="utf-8")
+            diff = rf.diff_fingerprint(path, root=root)
+            self.assertEqual(diff["train_drift"], [train_file])
+            self.assertEqual(diff["eval_drift"], [eval_file])
+            self.assertFalse(diff["train_clean"])
+            self.assertFalse(diff["eval_clean"])
+
+    def test_train_clean_while_eval_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self._snapshot(root)
+            eval_file = rf.EVAL_DEPENDENCY_FILES[0]
+            (root / eval_file).write_text("tampered\n", encoding="utf-8")
+            diff = rf.diff_fingerprint(path, root=root)
+            self.assertTrue(diff["train_clean"])
+            self.assertFalse(diff["eval_clean"])
+            self.assertEqual(diff["eval_drift"], [eval_file])
+
+    def test_missing_file_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self._snapshot(root)
+            removed = rf.TRAIN_DEPENDENCY_FILES[0]
+            (root / removed).unlink()
+            diff = rf.diff_fingerprint(path, root=root)
+            self.assertEqual(diff["missing"], [removed])
+            self.assertIn(removed, diff["train_drift"])
+            self.assertFalse(diff["train_clean"])
 
 
 class TestCollectEnvFingerprint(unittest.TestCase):
@@ -181,6 +307,44 @@ class TestPipelineIntegration(unittest.TestCase):
             self.assertFalse(status["train"]["fingerprint"]["consistent"])
             self.assertIn(relative, status["train"]["fingerprint"]["mismatched"])
             self.assertIn("不一致(", status["train"]["fingerprint"]["label"])
+
+    def test_status_separates_train_and_eval_drift(self):
+        import io
+        from contextlib import redirect_stdout
+
+        from scripts.research import v2_pipeline as vp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage = root / "train"
+            # 所有受控文件先落稳定内容，指纹才可能整体一致。
+            for relative in rf.SOURCE_FILES:
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("stable\n", encoding="utf-8")
+            rf.write_fingerprint(stage, root=root)
+            with redirect_stdout(io.StringIO()):
+                status = vp.stage_status(
+                    train_root=stage, infer_root=root / "infer",
+                    bt_root=root / "bt", neighborhood_root=root / "nb",
+                    continuous_root=root / "cont", selection_path=root / "sel.json")
+            self.assertEqual(status["train"]["fingerprint"]["train_label"], "一致")
+            self.assertEqual(status["train"]["fingerprint"]["eval_label"], "一致")
+
+            # 只改评估链文件：训练链仍一致，评估链漂移 1。
+            eval_file = rf.EVAL_DEPENDENCY_FILES[0]
+            (root / eval_file).write_text("tampered\n", encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                status = vp.stage_status(
+                    train_root=stage, infer_root=root / "infer",
+                    bt_root=root / "bt", neighborhood_root=root / "nb",
+                    continuous_root=root / "cont", selection_path=root / "sel.json")
+            fp = status["train"]["fingerprint"]
+            self.assertEqual(fp["train_label"], "一致")
+            self.assertEqual(fp["eval_label"], "漂移(1)")
+            self.assertFalse(fp["consistent"])
+            self.assertEqual(fp["eval_drift"], [eval_file])
+            self.assertEqual(fp["train_drift"], [])
 
     def test_stage_fingerprint_uses_repo_source_root(self):
         from scripts.research import v2_pipeline as vp
