@@ -150,7 +150,9 @@ class EpisodeState:
         """记录一笔成交；返回 ``True`` 表示本次是新的推进，``False`` 表示重复投递。
 
         规则：``filled_shares`` 累加实际成交股数；``tranches_filled`` 统计「至少成交过
-        一次」的批次数——有 ``order_id`` 时按订单去重（同一批多次部分成交只算一批）。
+        一次」的**逻辑批次**数。批次键优先取 ``note_issue`` 登记的 tranche 序号——同一
+        逻辑 tranche 的多个 attempt（不同 ``order_id``）只计一次；未登记的订单才退化为
+        按 ``order_id`` 计。
 
         **无 ``order_id`` 是兼容路径**（core 未提供订单 id 的旧调用 / 手工回放），此时
         按 ``fill_id`` 计批次：每笔成交都算一批推进，``tranches_filled`` 会偏大。
@@ -169,7 +171,8 @@ class EpisodeState:
         self.filled_shares += shares
         if order_id is not None:
             self._order_shares[order_id] = self._order_shares.get(order_id, 0) + shares
-            tranche_key = order_id
+            tranche_key = f"tranche:{self._tranche_of_order[order_id]}" \
+                if order_id in self._tranche_of_order else f"order:{order_id}"
         else:
             tranche_key = f"fill:{fill_id}"
         if tranche_key not in self._filled_tranche_keys:
@@ -178,17 +181,26 @@ class EpisodeState:
         return True
 
     def on_terminal(self, order_id: str, status: str) -> None:
-        """记录订单终态（幂等：同一订单重复回报只计一次 ``unfilled_count``）。
+        """记录订单终态（同状态重复幂等，**不同状态冲突即报错**）。
 
-        未成交终态只累加 ``unfilled_count``，不推进任何 fill 计数。
+        未成交终态只累加 ``unfilled_count``，不推进任何 fill 计数。同一订单报出两种
+        不同终态意味着证据链自相矛盾（例如曾判 filled 后又判 rejected），必须显式失败
+        而不是静默覆盖。
         """
         if not isinstance(order_id, str) or not order_id.strip():
             raise ValueError(f"order_id must be a non-empty string, got {order_id!r}")
         if not isinstance(status, str) or not status.strip():
             raise ValueError(f"status must be a non-empty string, got {status!r}")
+        normalized = status.strip().lower()
         previous = self._terminal_status.get(order_id)
-        self._terminal_status[order_id] = status.strip().lower()
-        if previous is None and self._terminal_status[order_id] in _UNFILLED_TERMINAL_STATUSES:
+        if previous is not None:
+            if previous != normalized:
+                raise ValueError(
+                    f"order_id {order_id!r} already terminal as {previous!r}, "
+                    f"refusing conflicting status {normalized!r}")
+            return
+        self._terminal_status[order_id] = normalized
+        if normalized in _UNFILLED_TERMINAL_STATUSES:
             self.unfilled_count += 1
 
     def terminal_status_of(self, order_id: str) -> str | None:

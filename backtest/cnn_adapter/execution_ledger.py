@@ -1,32 +1,44 @@
-"""执行反馈证据骨架：observer 扇出、可重放 ledger、原始 TradeEvent 全字段落盘。
+"""执行证据骨架：observer 扇出、可重放 ledger、原始 TradeEvent 全字段旁路、两层对账。
 
-为什么需要：core 的 ``ExecutionUpdate`` 是成交事实的唯一权威来源，但现有链路只把
-``TradeEvent`` 的 15 列写进 ``trades.parquet``（``TRADE_ARROW_SCHEMA`` 不含
-episode/order/attempt/fill/sequence 身份，且 status=skipped/locked 的拒绝原因虽然
-保留，却无法与订单尝试对齐）。分批实验需要「按事件重放」与「按订单尝试核对」两层
-证据，故本模块提供：
+为什么需要：core 的 ``ExecutionUpdate`` 是成交事实的唯一权威来源，但 ``trades.parquet``
+（``TRADE_ARROW_SCHEMA``）只有 15 列、**不含** ``order_id``/``episode_id``/``fill_id``；
+而 ``SKIPPED``/``LOCKED``/``ZERO_LOT`` 等未成交事件只存在于 ``result.trades``。因此证据
+必须分两层，且不得跨层推断身份（设计 note E 第 5 门）：
 
-- :class:`CompositeObserver`：按注册顺序把同一 ``ExecutionUpdate`` 扇出给多个
-  observer；任一 observer 抛错立即向上传播（core 契约要求异常中止引擎），不吞异常。
-- :class:`ExecutionLedgerObserver`：把每条更新写成 ``ledger.jsonl`` 一行，并按
-  ``(event_id, sequence_no)`` 去重（SNAPSHOT 的 order_id/fill_id 均为 ``None``，
-  按后两者去重会把每日状态快照全部吞掉），FILL 另按 ``fill_id`` 去重。
-- :func:`load_ledger` / :func:`verify_ledger`：重放并校验 ``sequence_no`` 连续、
-  ``event_id`` 唯一、FILL 的 ``fill_id`` 唯一；传入 ``expected_trades`` 时再按
-  ``order_id`` 对齐订单裁决（已终态订单必须**恰好一条**去重 TERMINAL）。
-- :func:`write_raw_trades` / :func:`load_raw_trades`：旁路保存 ``TradeEvent``
-  **全字段**（含 status/reason/episode/order/fill/sequence），供后续按 status 分层
-  核对；这不是 ``trades.parquet`` 的替代品，只是无损旁证。
-- :func:`compare_raw_trades`：把 raw trades 与 ledger 按 ``order_id``（其值唯一确定
-  side 与 instrument）拍平成 status 分层投影，逐层比对条数与 shares 合计。
+- **层 1（有 ID，一对一）**：旁路 ``ledger.jsonl``（``ExecutionUpdate``）↔
+  ``EvaluationResult.order_results``。按 ``order_id`` 对齐；有 ``OrderResult`` 的订单必须
+  恰好一条去重 ``TERMINAL``；比对 ``status`` / ``filled_shares`` / ``fees``。
+- **层 2（无 ID，多重集）**：旁路 ``trades_raw.jsonl``（``result.trades`` 的原始
+  ``TradeEvent`` 全字段）↔ ``ResultStore`` 的 ``trades.parquet``。按完整记录多重集比对，
+  保留重复与 status，**不依赖 ``order_id``**（core 只给 FILLED/FORCED_EXIT 补 id）。
+
+本模块提供：
+
+- :class:`CompositeObserver`：按注册顺序扇出；任一 observer 抛错立即传播（不吞异常）。
+- :class:`ExecutionLedgerObserver`：写 ``ledger.jsonl``，按 ``(event_id, sequence_no)``
+  去重（SNAPSHOT 的 order_id/fill_id 均为 ``None``，用后者会吞掉每日状态），FILL 另按
+  ``fill_id`` 去重。每行含状态摘要（cash/positions/locked/未上市权益/在途订单），使
+  SNAPSHOT 可用于核对权益占用与 QUEUED 订单。
+
+**重放能力边界（必读）**：本文件是「可审计骨架」，不是完整可重放器。已能支撑
+「层 1 / 层 2 对账」与「逐日占用、QUEUED 订单、权益变化的核对」；**尚不能**仅凭本文件
+重跑一遍回测，因为缺少：账务动作输入流（公司行动事件、费用 resolver 的输入）、
+行情 bar 快照、以及策略侧订单意图（``OrderIntent`` 原始记录）。这些缺口在正式用于
+验收前必须补齐或由外部输入一并归档，不得声称「已可完整重放」。
+- :func:`load_ledger` / :func:`verify_ledger`：结构校验 + 层 1 对账。
+- :func:`write_raw_trades` / :func:`load_raw_trades`：``TradeEvent`` 全字段旁路。
+- :func:`compare_trade_events`：层 2 多重集对账（返回逐字段差异）。
 
 本模块只读 core 契约，不接触行情/模型，可在无 GPU、无 parquet 的纯单测中运行。
 """
 from __future__ import annotations
 
 import json
+import math
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -35,14 +47,16 @@ from backtest_core.contracts import ExecutionPhase, ExecutionUpdate, TradeEvent
 __all__ = [
     "CompositeObserver",
     "ExecutionLedgerObserver",
+    "LAYER2_FIELDS",
     "LedgerVerification",
     "RAW_TRADE_FIELDS",
-    "RawTradeComparison",
-    "compare_raw_trades",
+    "TradeEventComparison",
+    "compare_trade_events",
     "ledger_row",
     "load_ledger",
     "load_raw_trades",
     "raw_trade_record",
+    "state_summary",
     "verify_ledger",
     "write_raw_trades",
 ]
@@ -54,6 +68,25 @@ RAW_TRADES_FILENAME = "trades_raw.jsonl"
 RAW_TRADE_FIELDS: tuple[str, ...] = tuple(field.name for field in fields(TradeEvent))
 _RAW_DATETIME_FIELDS = frozenset({"signal_time", "execution_time"})
 _RAW_ENUM_FIELDS = frozenset({"side", "status", "reason"})
+
+# 层 2 投影字段：与 ``TRADE_ARROW_SCHEMA`` 一一对应，顺序即契约。
+LAYER2_FIELDS: tuple[str, ...] = (
+    "signal_time",
+    "execution_time",
+    "instrument_id",
+    "side",
+    "shares",
+    "base_price",
+    "execution_price",
+    "amount",
+    "commission",
+    "stamp_tax",
+    "transfer_fee",
+    "slippage_cost",
+    "participation",
+    "status",
+    "reason",
+)
 
 
 def _observer_on_update(observer: object, label: str):
@@ -92,6 +125,45 @@ class CompositeObserver:
         return len(self._observers)
 
 
+def state_summary(state: Any) -> dict[str, Any]:
+    """``AccountState`` 关键字段摘要：现金/持仓/冻结/未上市权益（供 SNAPSHOT 核对占用）。
+
+    只读、只取值；不复制账户、不推断 NAV（``AccountState`` 没有 NAV，NAV 由
+    ``AccountSnapshot`` 在收盘估值时给出）。
+    """
+    if state is None:
+        return {}
+    positions = getattr(state, "positions", {})
+    locked = getattr(state, "locked", {})
+    entitlements = getattr(state, "unlisted_entitlements", {})
+    return {
+        "cash": float(getattr(state, "cash", 0.0)),
+        "available_cash": float(getattr(state, "available_cash", 0.0)),
+        "positions": {str(code): float(shares) for code, shares in dict(positions).items()},
+        "locked": {str(code): float(shares) for code, shares in dict(locked).items()},
+        "cost": {str(code): float(value) for code, value in dict(getattr(state, "cost", {})).items()},
+        "last_marks": {str(code): float(value)
+                       for code, value in dict(getattr(state, "last_marks", {})).items()},
+        "unlisted_entitlements": {
+            str(key): {"instrument_id": str(item.instrument_id), "shares": float(item.shares)}
+            for key, item in dict(entitlements).items()
+        },
+    }
+
+
+def _active_orders_summary(active_orders: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    summary: dict[str, dict[str, Any]] = {}
+    for order_id, item in dict(active_orders or {}).items():
+        summary[str(order_id)] = {
+            "instrument_id": str(item.instrument_id),
+            "side": item.side.value,
+            "remaining_shares": item.remaining_shares,
+            "status": str(item.status),
+            "episode_id": item.episode_id,
+        }
+    return summary
+
+
 def _serialize_trade(trade: TradeEvent | None) -> dict[str, Any] | None:
     if trade is None:
         return None
@@ -99,7 +171,12 @@ def _serialize_trade(trade: TradeEvent | None) -> dict[str, Any] | None:
 
 
 def ledger_row(update: ExecutionUpdate) -> dict[str, Any]:
-    """单条更新 → 可 JSON 序列化的证据行（字段固定，便于逐列核对）。"""
+    """单条更新 → 可 JSON 序列化的证据行（字段固定，便于逐列核对）。
+
+    含 ``pre_state`` / ``post_state`` / ``active_orders``：SNAPSHOT 的账户摘要可用于
+    验证送转权益占用与 QUEUED 订单（``active_orders`` 里的 ``LEG_QUEUED``），
+    TERMINAL 的摘要用于核对清算卖出的持仓变化。
+    """
     return {
         "phase": update.phase.value,
         "event_id": update.event_id,
@@ -113,6 +190,9 @@ def ledger_row(update: ExecutionUpdate) -> dict[str, Any]:
         "status": update.order_status,
         "reason": update.reason,
         "cash_delta": float(update.cash_delta),
+        "pre_state": state_summary(update.pre_state),
+        "post_state": state_summary(update.post_state),
+        "active_orders": _active_orders_summary(update.active_orders),
     }
 
 
@@ -207,31 +287,153 @@ def _order_id_of(order_result: Any) -> str | None:
     return order_id if isinstance(order_id, str) and order_id.strip() else None
 
 
+def _status_value(value: Any) -> str | None:
+    return None if value is None else str(getattr(value, "value", value))
+
+
+def _derive_run_id(rows: Sequence[Mapping[str, Any]]) -> str | None:
+    """从 ``event_id``（``{run_id}:execution:{n}``）还原 run_id，用于清算订单白名单。"""
+    for row in rows:
+        event_id = row.get("event_id")
+        if isinstance(event_id, str) and ":execution:" in event_id:
+            return event_id.rsplit(":execution:", 1)[0]
+    return None
+
+
+def _liquidation_code(order_id: str, run_id: str | None) -> tuple[str, bool] | None:
+    """``{run_id}:liquidation:{date}:{code}[:locked]`` → ``(code, is_locked_suffix)``。"""
+    if not run_id:
+        return None
+    prefix = f"{run_id}:liquidation:"
+    if not order_id.startswith(prefix):
+        return None
+    parts = order_id[len(prefix):].split(":")
+    if len(parts) < 2 or not parts[1]:
+        return None
+    return parts[1], len(parts) >= 3 and parts[2] == "locked"
+
+
+def _position_of(state: Mapping[str, Any] | None, key: str, code: str) -> float:
+    if not isinstance(state, Mapping):
+        return 0.0
+    bucket = state.get(key)
+    if not isinstance(bucket, Mapping):
+        return 0.0
+    value = bucket.get(code, 0.0)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _is_whitelisted_liquidation(terminal: Mapping[str, Any],
+                                fills_by_order: Mapping[str, list[dict[str, Any]]],
+                                run_id: str | None) -> bool:
+    """系统强平订单白名单：**必须**核对 FILL 事件与账户状态，不能只看 id 前缀。
+
+    core 的 ``_liquidate_positions`` 发 TERMINAL 但不写 ``OrderResult``（`account_runner`），
+    因此这类孤立终态是合法路径。判定：
+    - 可卖部分（``order_status`` 为 filled/partial）：同 ``order_id`` 必须有一条 SELL FILL，
+      且该 FILL 的 ``pre_state.positions[code] > post_state.positions[code]``（确实减仓）；
+    - 冻结部分（``order_status == "locked"``）：``order_id`` 必须带 ``:locked`` 后缀、
+      ``reason == "locked_position"``，且 ``post_state`` 里该标的同时有持仓与冻结数量。
+    其余任何孤立终态一律判错。
+    """
+    order_id = terminal.get("order_id")
+    if not isinstance(order_id, str):
+        return False
+    parsed = _liquidation_code(order_id, run_id)
+    if parsed is None:
+        return False
+    code, locked_suffix = parsed
+    status = _status_value(terminal.get("status"))
+    if status == "locked":
+        if not locked_suffix or terminal.get("reason") != "locked_position":
+            return False
+        post = terminal.get("post_state")
+        return (_position_of(post, "positions", code) > 0.0
+                and _position_of(post, "locked", code) > 0.0)
+    if status in ("filled", "partial"):
+        if locked_suffix:
+            return False
+        for fill in fills_by_order.get(order_id, ()):
+            trade = fill.get("trade")
+            if not isinstance(trade, Mapping):
+                continue
+            if _status_value(trade.get("side")) != "sell":
+                continue
+            if str(trade.get("instrument_id")) != code:
+                continue
+            before = _position_of(fill.get("pre_state"), "positions", code)
+            after = _position_of(fill.get("post_state"), "positions", code)
+            if before > after:
+                return True
+        return False
+    return False
+
+
+def _ledger_order_index(rows: Sequence[Mapping[str, Any]]) -> tuple[
+        dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    fills: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    terminals: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        order_id = row.get("order_id")
+        if not isinstance(order_id, str) or not order_id:
+            continue
+        phase = row.get("phase")
+        if phase == ExecutionPhase.FILL.value:
+            fills[order_id].append(row)
+        elif phase == ExecutionPhase.TERMINAL.value:
+            terminals[order_id].append(row)
+    return fills, terminals
+
+
+def _fill_totals(fills: Sequence[Mapping[str, Any]]) -> tuple[int, float]:
+    """按 ``fill_id`` 去重后的成交股数与四项现金费用合计。"""
+    seen: set[str] = set()
+    shares = 0
+    fees = 0.0
+    for row in fills:
+        fill_id = row.get("fill_id")
+        if fill_id is None or fill_id in seen:
+            continue
+        seen.add(str(fill_id))
+        trade = row.get("trade")
+        if not isinstance(trade, Mapping):
+            continue
+        shares += int(trade.get("shares", 0))
+        for name in ("commission", "stamp_tax", "transfer_fee", "slippage_cost"):
+            fees += float(trade.get(name, 0.0) or 0.0)
+    return shares, fees
+
+
 def _verify_order_alignment(rows: Sequence[Mapping[str, Any]],
                             expected_trades: Sequence[Any]) -> tuple[dict[str, int], list[str]]:
-    """按 ``order_id`` 对齐「core 订单裁决」与「ledger TERMINAL 事件」。
+    """层 1：``ledger`` ↔ ``OrderResult`` 一对一核对。
 
-    规则（设计 note 第 3 轮）：已终态的订单必须**恰好一条去重 TERMINAL**；
-    「至多一条」会放过缺失终态——那正是分批实验最需要发现的漏报。
-
-    方向性是单向的：core 有 ``OrderResult`` → ledger 必须有且仅有一条 TERMINAL。
-    反向（ledger 有 TERMINAL 但无 ``OrderResult``）只计入 ``orphan_terminals``
-    **诊断计数**，不算错误——core 的尾日清算会发 TERMINAL 事件但不写
-    ``result.order_results``（``account_runner._liquidate_positions``），那是引擎既有
-    行为而不是观察者漏挂。``order_id`` 为空的 ``OrderResult`` 无法对齐，计入
-    ``unalignable`` 并报错（不静默跳过）。
+    规则（设计 note E 第 5 门）：
+    - 有 ``OrderResult`` 的 ``order_id`` 必须**恰好一条**去重 TERMINAL（0 条与 >1 条都错，
+      「至多一条」会放过 TERMINAL 全丢）；
+    - ``TERMINAL.status`` 必须等于 ``OrderResult.status``；
+    - 该订单 ``fill_id`` 去重后的 ``Σ trade.shares`` 必须等于 ``OrderResult.filled_shares``；
+    - ``Σ(commission+stamp_tax+transfer_fee+slippage_cost)`` 必须等于 ``OrderResult.fees``；
+    - 无 ``order_id`` 的 ``OrderResult`` 计入 ``unalignable`` 并报错；
+    - 无 ``OrderResult`` 的 TERMINAL 只允许系统强平（白名单核对 FILL 与账户状态），
+      其余一律报错。
     """
-    terminal_by_order: dict[str, int] = {}
-    for row in rows:
-        if row.get("phase") != ExecutionPhase.TERMINAL.value:
-            continue
-        order_id = row.get("order_id")
-        if not isinstance(order_id, str) or not order_id.strip():
-            continue
-        terminal_by_order[order_id] = terminal_by_order.get(order_id, 0) + 1
-
+    fills_by_order, terminals_by_order = _ledger_order_index(rows)
+    run_id = _derive_run_id(rows)
     errors: list[str] = []
-    stats = {"expected_orders": 0, "aligned": 0, "unalignable": 0, "orphan_terminals": 0}
+    stats = {
+        "expected_orders": 0,
+        "aligned": 0,
+        "unalignable": 0,
+        "orphan_terminals": 0,
+        "whitelisted_liquidation": 0,
+        "status_mismatch": 0,
+        "shares_mismatch": 0,
+        "fees_mismatch": 0,
+    }
     seen_order_ids: set[str] = set()
     for order_result in expected_trades:
         order_id = _order_id_of(order_result)
@@ -244,26 +446,57 @@ def _verify_order_alignment(rows: Sequence[Mapping[str, Any]],
             continue
         seen_order_ids.add(order_id)
         stats["expected_orders"] += 1
-        count = terminal_by_order.get(order_id, 0)
-        if count == 0:
+        terminals = terminals_by_order.get(order_id, ())
+        if not terminals:
             errors.append(f"order_id {order_id!r} has OrderResult but no TERMINAL event in ledger")
-        elif count > 1:
-            errors.append(f"order_id {order_id!r} has {count} TERMINAL events, expected exactly 1")
-        else:
-            stats["aligned"] += 1
-    stats["orphan_terminals"] = sum(
-        1 for order_id in terminal_by_order if order_id not in seen_order_ids)
+            continue
+        if len(terminals) > 1:
+            errors.append(
+                f"order_id {order_id!r} has {len(terminals)} TERMINAL events, expected exactly 1")
+            continue
+        terminal = terminals[0]
+        terminal_status = _status_value(terminal.get("status"))
+        expected_status = _status_value(getattr(order_result, "status", None))
+        if terminal_status != expected_status:
+            stats["status_mismatch"] += 1
+            errors.append(
+                f"order_id {order_id!r} status mismatch: TERMINAL={terminal_status!r} "
+                f"OrderResult={expected_status!r}")
+        shares, fees = _fill_totals(fills_by_order.get(order_id, ()))
+        expected_shares = int(getattr(order_result, "filled_shares", 0))
+        if shares != expected_shares:
+            stats["shares_mismatch"] += 1
+            errors.append(
+                f"order_id {order_id!r} filled_shares mismatch: ledger={shares} "
+                f"OrderResult={expected_shares}")
+        expected_fees = float(getattr(order_result, "fees", 0.0) or 0.0)
+        if not math.isclose(fees, expected_fees, rel_tol=1e-9, abs_tol=1e-6):
+            stats["fees_mismatch"] += 1
+            errors.append(
+                f"order_id {order_id!r} fees mismatch: ledger={fees!r} "
+                f"OrderResult={expected_fees!r}")
+        stats["aligned"] += 1
+    for order_id, terminals in terminals_by_order.items():
+        if order_id in seen_order_ids:
+            continue
+        for terminal in terminals:
+            if _is_whitelisted_liquidation(terminal, fills_by_order, run_id):
+                stats["whitelisted_liquidation"] += 1
+                continue
+            stats["orphan_terminals"] += 1
+            status = _status_value(terminal.get("status"))
+            errors.append(
+                f"order_id {order_id!r} has TERMINAL(status={status!r}) but no OrderResult, "
+                "and it is not a verified system-liquidation order")
     return stats, errors
 
 
 def verify_ledger(path: str | Path,
                   expected_trades: Sequence[Any] | None = None) -> LedgerVerification:
-    """校验结构；传入 ``expected_trades``（core ``OrderResult`` 序列）时再校验订单对齐。
+    """校验结构；传入 ``expected_trades``（core ``OrderResult`` 序列）时再执行层 1 对账。
 
     结构部分：``sequence_no`` 从 1 连续、``event_id`` 唯一、FILL 的 ``fill_id`` 唯一。
-    对齐部分（单向）：每个有 ``order_id`` 的 ``OrderResult`` 在 ledger 中恰好一条 TERMINAL。
-    ledger 里 core 未回报的 TERMINAL（如尾日清算，core 不写 ``order_results``）只计入
-    ``orphan_terminals`` 诊断计数，不判错。详见 :func:`_verify_order_alignment`。
+    层 1 部分见 :func:`_verify_order_alignment`。
     """
     rows = load_ledger(path)
     errors: list[str] = []
@@ -349,43 +582,65 @@ def load_raw_trades(path: str | Path) -> list[dict[str, Any]]:
     return rows
 
 
-# 可严格比对的两层：``filled``（条数 + shares）与 ``rejected``（条数）。
-#
-# 为什么不是用户口径的四层（SKIPPED/LOCKED/PARTIAL/FILLED）逐层严格比对：
-# 两边能表达的粒度不对称，严格比对会必然失败——
-#   * ledger 的非 FILL 事件只带 ``order_status``（``OrderStatus``：filled/partial/
-#     rejected），**不带** ``TradeEvent.status``。core 把 SKIPPED 与 LOCKED 都归为
-#     ``OrderStatus.REJECTED``（``account_runner._blocked_order`` + ``_reject_limit_order``），
-#     因此从 ledger 无法无损还原 skipped/locked 的区分（除非硬编码 reason 码表）。
-#   * ``PARTIAL`` 是 ``OrderStatus`` 而非 ``TradeEvent.status``；一个容量截断的部分成交
-#     在 raw 里是一条 ``FILLED`` 事件（shares 为实际成交量），**不会**出现 partial 状态。
-#     所以把 partial 当作 raw 侧的一层恒为 0，比对毫无意义。
-# 故 raw trades 是「按 status 分层」的权威来源，ledger 只在其能表达的粒度上核对：
-#   filled   : raw(filled+forced_exit) ↔ ledger(FILL)
-#   rejected : raw(skipped+locked)     ↔ ledger(TERMINAL 且 order_status ∈ rejected/locked)
-# 逐状态明细（raw 4 层 / ledger 4 种 order_status）作为 ``detail`` 一并返回，供人工核对。
-COMPARED_LAYERS: tuple[str, ...] = ("filled", "rejected")
+# -- 层 2：原始 TradeEvent 多重集 ↔ ResultStore parquet ----------------------
 
-_FILLED_RAW_STATUSES = frozenset({"filled", "forced_exit"})
-_REJECTED_RAW_STATUSES = frozenset({"skipped", "locked"})
-# ledger 侧用 ``"<phase>:<status>"`` 键，避免 TERMINAL(filled) 与 FILL(filled) 混算。
-_FILLED_LEDGER_KEYS = frozenset({"fill:filled", "fill:forced_exit"})
-_REJECTED_LEDGER_KEYS = frozenset({"terminal:rejected", "terminal:locked"})
+Layer2Tuple = tuple[Any, ...]
+
+
+def _raw_layer2_tuple(record: Mapping[str, Any]) -> Layer2Tuple:
+    """jsonl 行 → 层 2 投影元组；时间从 ISO 串还原为 tz-aware ``datetime``。"""
+    values: list[Any] = []
+    for name in LAYER2_FIELDS:
+        if name not in record:
+            raise ValueError(f"raw trade record missing layer-2 field {name!r}")
+        value = record[name]
+        if name in _RAW_DATETIME_FIELDS:
+            values.append(datetime.fromisoformat(value))
+        elif name == "shares":
+            values.append(int(value))
+        elif name in ("instrument_id", "side", "status"):
+            values.append(str(value))
+        elif name == "reason":
+            values.append(None if value is None else str(value))
+        else:
+            values.append(None if value is None else float(value))
+    return tuple(values)
+
+
+def _event_layer2_tuple(trade: TradeEvent) -> Layer2Tuple:
+    """``TradeEvent`` → 层 2 投影元组（枚举取 value，与 parquet 读回一致）。"""
+    values: list[Any] = []
+    for name in LAYER2_FIELDS:
+        value = getattr(trade, name)
+        if name in _RAW_ENUM_FIELDS:
+            values.append(None if value is None else value.value)
+        elif name == "shares":
+            values.append(int(value))
+        elif name == "instrument_id":
+            values.append(str(value))
+        else:
+            values.append(value)
+    return tuple(values)
+
+
+def _read_result_trades(path: str | Path) -> list[TradeEvent]:
+    """从 ``ResultStore`` 目录或 ``trades.parquet`` 文件读回 ``TradeEvent``。"""
+    from backtest_core.io import ResultStore
+
+    source = Path(path)
+    directory = source if source.is_dir() else source.parent
+    return list(ResultStore(directory).read_trades(directory))
 
 
 @dataclass(frozen=True)
-class RawTradeComparison:
-    """``trades_raw`` 与 ``ledger`` 的分层投影比对结果。
+class TradeEventComparison:
+    """层 2 多重集对账结果；``errors`` 为空即完全一致。"""
 
-    ``compared`` 是严格比对的两层（``filled`` / ``rejected``），值为
-    ``{layer: (raw_count, raw_shares, ledger_count, ledger_shares)}``；
-    ``raw_detail`` / ``ledger_detail`` 是两侧各自的逐状态明细（不参与判定）。
-    ``errors`` 为空即通过。
-    """
-
-    compared: Mapping[str, tuple[int, int, int, int]]
-    raw_detail: Mapping[str, tuple[int, int]]
-    ledger_detail: Mapping[str, tuple[int, int]]
+    raw_count: int
+    parquet_count: int
+    raw_only: int
+    parquet_only: int
+    field_differences: tuple[str, ...]
     errors: tuple[str, ...]
 
     @property
@@ -393,143 +648,84 @@ class RawTradeComparison:
         return not self.errors
 
 
-def _accumulate(buckets: dict[str, list[int]], layer: str, shares: int) -> None:
-    buckets.setdefault(layer, [0, 0])
-    buckets[layer][0] += 1
-    buckets[layer][1] += shares
+def _tuple_mapping(values: Layer2Tuple) -> dict[str, Any]:
+    return dict(zip(LAYER2_FIELDS, values, strict=True))
 
 
-def _raw_detail(records: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, int]]:
-    """raw 侧逐 ``TradeEvent.status`` 明细；缺 ``order_id`` 的记录显式失败。"""
-    buckets: dict[str, list[int]] = {}
-    for record in records:
-        if not isinstance(record, Mapping):
-            raise TypeError(f"records must be mappings, got {type(record).__name__}")
-        if record.get("order_id") is None:
-            raise ValueError("raw record without 'order_id' cannot be compared by order")
-        status = record.get("status")
-        if not isinstance(status, str) or not status:
-            raise ValueError(f"raw record has invalid status {status!r}")
-        shares = record.get("shares")
-        if isinstance(shares, bool) or not isinstance(shares, int) or shares < 0:
-            raise ValueError(f"raw 'shares' must be a non-negative int, got {shares!r}")
-        _accumulate(buckets, status, shares)
-    return {key: (count, total) for key, (count, total) in buckets.items()}
+def _group_key(values: Layer2Tuple) -> tuple[str, str]:
+    mapping = _tuple_mapping(values)
+    return str(mapping["instrument_id"]), str(mapping["side"])
 
 
-def _ledger_detail(records: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, int]]:
-    """ledger 侧明细，键为 ``"<phase>:<status>"``（FILL 取 ``trade.status``）。
-
-    带 phase 前缀是必须的：``TERMINAL(filled)`` 与 ``FILL(filled)`` 的 status 字面量相同，
-    不区分相位会把同一次成交数两遍。
-    """
-    buckets: dict[str, list[int]] = {}
-    for row in records:
-        if not isinstance(row, Mapping):
-            raise TypeError(f"ledger rows must be mappings, got {type(row).__name__}")
-        phase = row.get("phase")
-        if not isinstance(phase, str) or not phase:
-            raise ValueError(f"ledger row has invalid phase {phase!r}")
-        if phase == ExecutionPhase.FILL.value:
-            trade = row.get("trade")
-            if not isinstance(trade, Mapping):
-                raise ValueError("ledger fill row without trade payload")
-            status = trade.get("status")
-            shares = trade.get("shares")
-        else:
-            status = row.get("status") or "none"
-            shares = 0
-        if not isinstance(status, str) or not status:
-            raise ValueError(f"ledger row has invalid status {status!r}")
-        if isinstance(shares, bool) or not isinstance(shares, int) or shares < 0:
-            raise ValueError(f"ledger 'shares' must be a non-negative int, got {shares!r}")
-        _accumulate(buckets, f"{phase}:{status}", shares)
-    return {key: (count, total) for key, (count, total) in buckets.items()}
-
-
-def _fold(detail: Mapping[str, tuple[int, int]], keys: Iterable[str]) -> tuple[int, int]:
-    count = 0
-    shares = 0
-    for key in keys:
-        bucket = detail.get(key)
-        if bucket is not None:
-            count += bucket[0]
-            shares += bucket[1]
-    return count, shares
-
-
-def _identity_triples(records: Iterable[Mapping[str, Any]],
-                      *, side_key: str, code_key: str) -> dict[str, tuple[str, str]]:
-    """``order_id → (side, code)``；同一订单出现两种 (side, code) 视为证据不一致。
-
-    ``order_id`` 在 core 中唯一确定一次订单尝试，因此 ``(order_id, side, code)`` 分组
-    等价于按 ``order_id`` 分组；这个函数只用于把「分组键自相矛盾」的情况显式暴露。
-    """
-    triples: dict[str, tuple[str, str]] = {}
-    for record in records:
-        if not isinstance(record, Mapping):
-            raise TypeError(f"records must be mappings, got {type(record).__name__}")
-        order_id = record.get("order_id")
-        if not isinstance(order_id, str) or not order_id:
-            raise ValueError("record without 'order_id' cannot be grouped by (order_id, side, code)")
-        pair = (str(record.get(side_key)), str(record.get(code_key)))
-        previous = triples.get(order_id)
-        if previous is not None and previous != pair:
-            raise ValueError(
-                f"order_id {order_id!r} maps to both {previous!r} and {pair!r}; "
-                "evidence is inconsistent")
-        triples[order_id] = pair
-    return triples
-
-
-def compare_raw_trades(raw_path: str | Path, ledger_path: str | Path) -> RawTradeComparison:
-    """按状态分层比对 ``trades_raw.jsonl`` 与 ``ledger.jsonl`` 的条数与 shares 合计。
-
-    严格比对两层（见模块常量 ``COMPARED_LAYERS`` 的注释说明粒度不对称的原因）：
-
-    - ``filled``：raw 的 ``filled/forced_exit`` ↔ ledger 的 ``FILL`` 事件（条数 + shares）；
-    - ``rejected``：raw 的 ``skipped/locked`` ↔ ledger 的 ``TERMINAL`` 且
-      ``order_status ∈ {rejected, locked}``（条数）。
-
-    逐状态明细（raw 的 4 种 ``TradeEvent.status``、ledger 的 4 种 ``order_status``）在
-    ``raw_detail`` / ``ledger_detail`` 里返回，供人工核对 SKIPPED/LOCKED/PARTIAL 的分布；
-    它们不参与判定，因为 ledger 无法无损还原 skipped↔locked，而 PARTIAL 只存在于
-    ``OrderStatus``。
-
-    分组键：``(order_id, side, code)``。``order_id`` 在 core 中唯一确定一次订单尝试，
-    故该分组等价于按 ``order_id`` 分组；两侧都先校验「同一 ``order_id`` 的 side/code
-    自相矛盾」并显式失败，防止把错配证据当成一致。
-    """
-    raw_rows = load_raw_trades(raw_path)
-    ledger_rows = load_ledger(ledger_path)
-    raw_triples = _identity_triples(raw_rows, side_key="side", code_key="instrument_id")
-    ledger_triples = _identity_triples(
-        [row["trade"] for row in ledger_rows if isinstance(row.get("trade"), Mapping)],
-        side_key="side", code_key="instrument_id")
-    shared = sorted(set(raw_triples) & set(ledger_triples))
-    identity_errors = [
-        f"order_id {order_id!r} identifies {raw_triples[order_id]!r} in raw but "
-        f"{ledger_triples[order_id]!r} in ledger"
-        for order_id in shared if raw_triples[order_id] != ledger_triples[order_id]
+def _describe_diff(left: Layer2Tuple, right: Layer2Tuple) -> str:
+    left_map = _tuple_mapping(left)
+    right_map = _tuple_mapping(right)
+    field_notes = [
+        f"{name}: raw={left_map[name]!r} parquet={right_map[name]!r}"
+        for name in LAYER2_FIELDS if left_map[name] != right_map[name]
     ]
-    raw_detail = _raw_detail(raw_rows)
-    ledger_detail = _ledger_detail(ledger_rows)
-    compared: dict[str, tuple[int, int, int, int]] = {
-        "filled": (*_fold(raw_detail, _FILLED_RAW_STATUSES),
-                   *_fold(ledger_detail, _FILLED_LEDGER_KEYS)),
-        "rejected": (*_fold(raw_detail, _REJECTED_RAW_STATUSES),
-                     *_fold(ledger_detail, _REJECTED_LEDGER_KEYS)),
-    }
-    errors: list[str] = list(identity_errors)
-    for layer in COMPARED_LAYERS:
-        raw_count, raw_shares, ledger_count, ledger_shares = compared[layer]
-        if (raw_count, raw_shares) != (ledger_count, ledger_shares):
-            errors.append(
-                f"layer {layer!r} mismatch: raw={(raw_count, raw_shares)!r} "
-                f"ledger={(ledger_count, ledger_shares)!r}")
-    return RawTradeComparison(
-        compared=dict(compared),
-        raw_detail=dict(sorted(raw_detail.items())),
-        ledger_detail=dict(sorted(ledger_detail.items())),
+    return "; ".join(field_notes) if field_notes else "no field differs (duplicate count mismatch)"
+
+
+def _pair_layer2_differences(raw_only: Sequence[Layer2Tuple],
+                             parquet_only: Sequence[Layer2Tuple]) -> tuple[list[str], list[str]]:
+    """在 ``(instrument_id, side)`` 分组内按序配对，逐字段列出差异。"""
+    raw_groups: dict[tuple[str, str], list[Layer2Tuple]] = defaultdict(list)
+    parquet_groups: dict[tuple[str, str], list[Layer2Tuple]] = defaultdict(list)
+    for item in raw_only:
+        raw_groups[_group_key(item)].append(item)
+    for item in parquet_only:
+        parquet_groups[_group_key(item)].append(item)
+    differences: list[str] = []
+    unmatched: list[str] = []
+    for key in sorted(set(raw_groups) | set(parquet_groups)):
+        raw_items = sorted(raw_groups.get(key, ()), key=repr)
+        parquet_items = sorted(parquet_groups.get(key, ()), key=repr)
+        for index in range(min(len(raw_items), len(parquet_items))):
+            differences.append(
+                f"{key[0]}/{key[1]}: {_describe_diff(raw_items[index], parquet_items[index])}")
+        for leftover in raw_items[len(parquet_items):]:
+            unmatched.append(f"missing in parquet: {_tuple_mapping(leftover)!r}")
+        for leftover in parquet_items[len(raw_items):]:
+            unmatched.append(f"unexpected in parquet: {_tuple_mapping(leftover)!r}")
+    return differences, unmatched
+
+
+def compare_trade_events(raw_path: str | Path,
+                         parquet: str | Path | Iterable[TradeEvent]) -> TradeEventComparison:
+    """层 2：``trades_raw.jsonl`` ↔ ``ResultStore`` parquet 的完整记录多重集对账。
+
+    两边都来自同一批 ``TradeEvent``（``write_raw_trades`` 与 ``ResultStore.write`` 的输入），
+    因此必须**逐位一致**——这是验证「旁路采集无损」的手段。比对字段固定为
+    ``LAYER2_FIELDS``（与 ``TRADE_ARROW_SCHEMA`` 一一对应），用 ``Counter`` 保留重复计数，
+    **不使用** ``(side, instrument_id, execution_time)`` 唯一化（同日同码同向可有多张订单）。
+
+    ``parquet`` 可以是 ``ResultStore`` 目录、``trades.parquet`` 路径，或已读出的
+    ``TradeEvent`` 序列（纯单测用）。
+    """
+    raw_records = load_raw_trades(raw_path)
+    raw_tuples = [_raw_layer2_tuple(record) for record in raw_records]
+    if isinstance(parquet, (str, Path)):
+        parquet_events = _read_result_trades(parquet)
+    else:
+        parquet_events = list(parquet)
+    parquet_tuples = [_event_layer2_tuple(event) for event in parquet_events]
+
+    raw_counter = Counter(raw_tuples)
+    parquet_counter = Counter(parquet_tuples)
+    raw_only_counter = raw_counter - parquet_counter
+    parquet_only_counter = parquet_counter - raw_counter
+    errors: list[str] = []
+    if raw_only_counter or parquet_only_counter:
+        differences, unmatched = _pair_layer2_differences(
+            list(raw_only_counter.elements()), list(parquet_only_counter.elements()))
+        errors.extend(f"field difference: {item}" for item in differences)
+        errors.extend(unmatched)
+    return TradeEventComparison(
+        raw_count=len(raw_tuples),
+        parquet_count=len(parquet_tuples),
+        raw_only=sum(raw_only_counter.values()),
+        parquet_only=sum(parquet_only_counter.values()),
+        field_differences=tuple(errors),
         errors=tuple(errors),
     )

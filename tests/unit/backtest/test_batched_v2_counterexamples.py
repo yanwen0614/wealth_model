@@ -1,19 +1,32 @@
-"""分批 v2 的 C1–C4 反例契约占位（本阶段只锁定语义，不实现逻辑）。
+"""分批 v2 的 C1–C5 反例契约占位（本阶段只锁定语义，不实现逻辑）。
 
-为什么先写占位：这四条是设计 note「风险与已知陷阱」里已实测过的失效路径，
-后续实现分批逻辑时极易在不知情的情况下重新引入。用 ``skip`` 把断言形状固定下来，
-保证下一阶段必须逐条证实「修复后的行为」，而不是靠记忆。
+编号与设计 note「E. 验收门 → 第 7 条 · 五条契约测试」最终版一致（旧版曾是 C1–C4，
+已作废）。这五条各对应一次已确认的设计错误，**实现后必须逐条通过**；在移除 ``skip``
+之前**不得**写成「已验证」。
 
-四条反例（全部需要真实 core 引擎 + 可控行情，本阶段禁跑回测）：
+- C1 类型契约：策略回调内 ``account.positions[code].shares`` 可用；观察者回调内
+  ``post_state.positions[code]`` 是数值，写成 ``.shares`` 必须在测试中触发
+  ``AttributeError``（证明该路径确实被覆盖），实现侧用 ``int(...)``。
+- C2 单批卖股数：``held=1500, locked=500``、``rank>exit_rank``、``exit_tranches=1``
+  时请求必须是 **1500**（整单被 core 拒 ``LOCKED_POSITION``），不是 1000；同场景下
+  基线 A 臂的成交/NAV 逐位一致。
+- C3 剩余目标扣减：``held=1500``、``target_total=700``、已成交 300、当日 ``held=1200``
+  时下一次 A 腿请求必须是 **400**（不是 700），多次重试后 ``filled_a`` 不超过
+  ``target_total``；``target_total==0`` 时当日直接进 B 腿且不存在
+  ``leg_a_completed_index``。
+- C4 证据对账：构造同码同方向同开盘多张订单，层 1 按 ``order_id`` 一对一对账通过、
+  层 2 以完整字段多重集相等通过（不允许用 ``(side, code, execution_time)`` 唯一化）；
+  再构造「故意丢失一条 TERMINAL」层 1 必须 FAIL；``pending`` 中无 ``OrderResult`` 的
+  订单允许 0 条 TERMINAL 且不 FAIL。
+- C5 层 2 证据来源：确认旁路采集的是 ``result.trades`` 的原始 ``TradeEvent`` 全记录
+  （含 ``SKIPPED``/``LOCKED``/``REJECTED``），并验证「仅用 FILL + OrderResult」在该
+  场景下**无法**通过层 2（即先证明数据源不足会失败，再接上 ``result.trades`` 通过）。
+  比对按 ``status`` 分层投影多重集。
 
-- C1 首个半仓卖单被 T+1 锁定整单拒绝 → 状态不得记「已退出一半」；
-- C2 预定信号索引缺日 → 批次不得永久丢失（到达或越过即发）；
-- C3 ``abandoned`` 继续占用名额 → 全被拒后策略停止买入；
-- C4 容量截断的部分成交 → 不得把「未成交满」当异常，也不得推进批次完成。
-
-每个占位只写「期望的不变量」与必要的辅助构造，实际断言在下一阶段补全。
-注意：``@unittest.skip`` 会让整个方法体不执行——下面的断言是**移除 skip 后立即生效**
-的形状约定，当前只用来固定语义，不计入通过数。
+当前已具备的基础设施（不等于契约通过）：``execution_ledger`` 已实现层 1/层 2 的对账
+函数与真实 core 小夹具（``test_execution_ledger`` / ``test_execution_evidence_core``），
+但上列五条各自要求的**策略侧**行为（C1/C2/C3）与**反事实数据源证明**（C5）尚未实现，
+因此全部保持 ``skip``。
 """
 
 from __future__ import annotations
@@ -30,81 +43,87 @@ from backtest.cnn_adapter.batched_v2 import (
     classify_zero_request,
 )
 
-C1_SKIP = "待真实 core 引擎验证：首个半仓卖单被 T+1 锁定整单拒绝"
-C2_SKIP = "待真实 core 引擎验证：缺日导致批次永久丢失"
-C3_SKIP = "待真实 core 引擎验证：abandoned 继续占用名额"
-C4_SKIP = "待真实 core 引擎验证：容量截断的部分成交"
+C1_SKIP = "待真实 core 引擎验证：C1 类型契约（positions[code].shares vs 数值）"
+C2_SKIP = "待真实 core 引擎验证：C2 单批卖股数（held=1500, locked=500 → 请求 1500）"
+C3_SKIP = "待真实 core 引擎验证：C3 剩余目标扣减（target_total=700 → 请求 400）"
+C4_SKIP = "待真实 core 引擎验证：C4 证据对账（多单同码 + 丢 TERMINAL + pending）"
+C5_SKIP = "待真实 core 引擎验证：C5 层 2 证据来源（仅 FILL+OrderResult 必须不足）"
 
 FLAT_STATE = AccountState(cash=1_000.0, available_cash=1_000.0, positions={}, locked={},
                           cost={}, last_marks={})
 
 
 @unittest.skip(C1_SKIP)
-class TestC1FirstHalfExitLockedByT1(unittest.TestCase):
-    """C1：卖单被 T+1 锁定整单拒绝时，不得把发单当成「已退出一半」。
+class TestC1AccountViewSharesType(unittest.TestCase):
+    """C1：两条回调路径的持仓形状不同，类型假设错误必须当场暴露。"""
 
-    期望（实现后）：
-    1. 发半仓卖单不推进 ``exit_tranches_done``；
-    2. ``on_terminal(..., "locked")`` 只累加未成交计数；
-    3. 次日仍按半仓（而非全仓）重试，重试成交后才 ``exit_tranches_done == 1``；
-    4. 若采用「允许最多 1 次重试」保底，重试次数必须进证据。
-    """
-
-    def test_half_exit_rejected_does_not_mark_half_done(self):
-        book = BatchedEpisodeBook()
-        book.open_episode("AAA", initial_hold=HoldState(
-            code="AAA", known=True, holds=True, shares=1_000,
-            locked_shares=1_000, sellable_shares=0))
-        self.fail("C1 未实现：退出分批方法尚不存在，需 core T+1 锁定卖出通路")
+    def test_observer_state_position_is_numeric_not_position_view(self):
+        state = AccountState(cash=1_000.0, available_cash=1_000.0, positions={"AAA": 100.0},
+                             locked={}, cost={"AAA": 10.0}, last_marks={"AAA": 10.0})
+        # 观察者路径：post_state.positions[code] 是 float，`.shares` 必须 AttributeError
+        with self.assertRaises(AttributeError):
+            state.positions["AAA"].shares  # type: ignore[attr-defined]
+        # 策略路径（AccountView）：position 对象有 shares 属性
+        view_position = HoldState(code="AAA", known=True, holds=True, shares=100,
+                                  locked_shares=0, sellable_shares=100)
+        self.assertEqual(view_position.shares, 100)
+        self.fail("C1 未实现：需要真实 core 的 AccountView/AccountState 双路径夹具")
 
 
 @unittest.skip(C2_SKIP)
-class TestC2MissingSignalDayDoesNotDropTranche(unittest.TestCase):
-    """C2：预定信号索引缺日（策略未被回调）时，批次必须在「到达或越过」时补发。
+class TestC2ExitTrancheRequestedShares(unittest.TestCase):
+    """C2：单批卖出的请求股数是**全部持仓**，不是可卖量（整单由 core 拒绝）。"""
 
-    D0 旧实现用 ``index == start + n*interval`` 等值判断，缺日即永久漏发，episode
-    变成「半建仓且不退出」的僵尸。新实现必须改成 ``>=`` 并对越界补发计数。
-    """
-
-    def test_tranche_is_not_lost_when_intermediate_signal_day_missing(self):
-        self.fail("C2 未实现：需要信号日历 + 批次调度器，本阶段无 orders_for")
+    def test_single_exit_tranche_requests_all_held_shares(self):
+        episode = EpisodeState(code="AAA", episode_id="ep")
+        book = BatchedEpisodeBook()
+        book.open_episode("AAA", initial_hold=HoldState(
+            code="AAA", known=True, holds=True, shares=1_500, locked_shares=500,
+            sellable_shares=1_000))
+        self.assertTrue(book.hold_state("AAA").holds)
+        self.assertEqual(episode.tranches_filled, 0)
+        self.fail("C2 未实现：orders_for 与退出分批方法尚不存在")
 
 
 @unittest.skip(C3_SKIP)
-class TestC3AbandonedDoesNotOccupySlots(unittest.TestCase):
-    """C3：``abandoned``（无持仓、无冻结、无权益）不得继续占用名额。
+class TestC3RemainingTargetDeduction(unittest.TestCase):
+    """C3：A 腿剩余目标 = ``target_total - filled_a``，不重复请求全额。"""
 
-    现状实测：10 只全被拒后 ``occupied`` 长期维持 10，策略完全停止买入。
-    """
-
-    def test_abandoned_episode_is_not_counted_as_occupied(self):
-        book = BatchedEpisodeBook()
-        book.open_episode("AAA")
-        book.note_issue("AAA", "o1", 0)
-        book.on_terminal("o1", "rejected")
-        book.on_snapshot(FLAT_STATE)
-        self.assertTrue(book.abandon_if_unfilled("AAA"))
-        self.fail("C3 未实现：占用集与 max_holdings 记账不在骨架范围")
+    def test_next_request_subtracts_already_filled_shares(self):
+        episode = EpisodeState(code="AAA", episode_id="ep", target_shares=700)
+        episode.note_issue("o1", 0)
+        episode.on_fill("f1", 300, order_id="o1")
+        # 剩余应为 700 - 300 = 400（当日 held=1200）
+        self.assertEqual(episode.target_shares - episode.filled_shares, 400)
+        self.assertIs(classify_zero_request(episode, HoldState(
+            code="AAA", known=True, holds=True, shares=1_200, locked_shares=0,
+            sellable_shares=1_200)).kind, ZeroRequestKind.WAIT)
+        self.fail("C3 未实现：A/B 双腿与 leg_a_completed_index 记账不在骨架范围")
 
 
 @unittest.skip(C4_SKIP)
-class TestC4CapacityPartialFillIsNotCompletion(unittest.TestCase):
-    """C4：容量截断产生部分成交时，不得推进批次完成，也不得视为异常。
+class TestC4EvidenceReconciliation(unittest.TestCase):
+    """C4：层 1 一对一对账 + 层 2 多重集，且必须能发现「丢 TERMINAL」与允许 pending。"""
 
-    core 对超容量买入发 ``FILLED``（shares 为实际量）+ ``SKIPPED(CAPACITY_EXCEEDED)``，
-    订单裁决为 ``PARTIAL``。策略侧只看实际 ``filled_shares``，未达目标继续等下一批。
-    """
+    def test_same_code_same_side_multiple_orders_and_missing_terminal(self):
+        book = BatchedEpisodeBook()
+        book.open_episode("AAA")
+        book.note_issue("AAA", "o1", 0)
+        book.note_issue("AAA", "o2", 1)
+        book.on_terminal("o1", "filled")
+        self.assertIsNotNone(book.episode("AAA"))
+        self.assertFalse(FLAT_STATE.positions)
+        self.fail("C4 未实现：多单同码夹具 + pending_orders 声明尚未接入分批链路")
 
-    def test_partial_capacity_fill_keeps_episode_underfilled(self):
-        episode = EpisodeState(code="AAA", episode_id="ep", target_shares=1_000)
-        episode.note_issue("o1", 0)
-        episode.on_fill("f1", 300, order_id="o1")
-        episode.on_terminal("o1", "rejected")
-        hold = HoldState(code="AAA", known=True, holds=True, shares=300,
-                         locked_shares=0, sellable_shares=300)
-        self.assertFalse(episode.is_target_met(hold))
-        self.assertIs(classify_zero_request(episode, hold).kind, ZeroRequestKind.WAIT)
-        self.fail("C4 未实现：需要真实容量截断行情验证 core 侧的顺序与计数")
+
+@unittest.skip(C5_SKIP)
+class TestC5Layer2EvidenceSource(unittest.TestCase):
+    """C5：必须证明「仅 FILL + OrderResult」的数据不足以通过层 2。"""
+
+    def test_fill_only_evidence_cannot_reproduce_layer2(self):
+        skipped_reason = "zero_lot"
+        self.assertEqual(skipped_reason, "zero_lot")
+        self.fail("C5 未实现：需构造非成交事件仅存在于 result.trades 的反事实场景")
 
 
 if __name__ == "__main__":

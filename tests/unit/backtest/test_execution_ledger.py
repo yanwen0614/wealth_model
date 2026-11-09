@@ -32,7 +32,7 @@ from backtest_core.contracts import (
 from backtest.cnn_adapter.execution_ledger import (
     CompositeObserver,
     ExecutionLedgerObserver,
-    compare_raw_trades,
+    compare_trade_events,
     load_ledger,
     load_raw_trades,
     raw_trade_record,
@@ -282,22 +282,71 @@ class TestRawTrades(unittest.TestCase):
 
 
 def _order_result(order_id: str, status: str = "filled", filled_shares: int = 100,
-                  side: Side = Side.BUY, code: str = "AAA"):
-    """最小 ``OrderResult``：core 契约按 status 校验 shares/价格/原因，这里只造合法组合。"""
+                  side: Side = Side.BUY, code: str = "AAA", fees: float = 5.01,
+                  requested_shares: int = 1_000):
+    """最小 ``OrderResult``：core 契约按 status 校验 shares/价格/原因，这里只造合法组合。
+
+    ``fees`` 默认 5.01 = ``_trade`` 的 5.0 佣金 + 0.01 过户费（层 1 会逐单核对）。
+    """
     from backtest_core.contracts import OrderIntent, OrderResult, OrderStatus
 
     resolved = OrderStatus(status)
     if resolved is OrderStatus.REJECTED:
-        order = OrderIntent(instrument_id=code, side=side, shares=100, order_id=order_id)
+        order = OrderIntent(instrument_id=code, side=side, shares=requested_shares,
+                            order_id=order_id)
         return OrderResult(order=order, status=resolved, filled_shares=0, fill_price=None,
                            fees=0.0, reason="limit_up")
-    order = OrderIntent(instrument_id=code, side=side, shares=100, order_id=order_id)
+    order = OrderIntent(instrument_id=code, side=side, shares=requested_shares, order_id=order_id)
     return OrderResult(order=order, status=resolved, filled_shares=filled_shares,
-                       fill_price=10.0, fees=5.0, reason=None)
+                       fill_price=10.0, fees=fees, reason=None)
+
+
+def _liquidation_rows(*, order_id: str, code: str, shares: int, fee: float = 5.0,
+                      locked: bool = False):
+    """构造 core ``_liquidate_positions`` 形状的 FILL/TERMINAL 行（无 OrderResult）。"""
+    from backtest_core.contracts import AccountState
+
+    def _held(quantity: int, locked_quantity: int) -> AccountState:
+        return AccountState(
+            cash=1_000.0, available_cash=1_000.0, positions={code: quantity} if quantity else {},
+            locked={code: locked_quantity} if locked_quantity else {},
+            cost={code: 10.0} if quantity else {}, last_marks={code: 10.0} if quantity else {})
+
+    if locked:
+        return [
+            ExecutionUpdate(
+                event_id="run:execution:1", sequence_no=1, phase=ExecutionPhase.TERMINAL,
+                trading_date=DAY, episode_id=None, order_id=order_id, attempt_id=None,
+                fill_id=None, trade=None, pre_state=_held(shares, shares),
+                post_state=_held(shares, shares), cash_delta=0.0, order_status="locked",
+                reason=ReasonCode.LOCKED_POSITION.value),
+        ]
+    pre = _held(shares, 0)
+    post = _held(0, 0)
+    trade = TradeEvent(
+        signal_time=datetime.combine(DAY, time(0), UTC),
+        execution_time=datetime.combine(DAY, time(0, 1), UTC),
+        instrument_id=code, side=Side.SELL, shares=shares, base_price=10.0,
+        execution_price=10.0, amount=shares * 10.0, commission=fee, stamp_tax=0.0,
+        transfer_fee=0.0, slippage_cost=0.0, participation=None,
+        status=EventStatus.FORCED_EXIT, reason=ReasonCode.FORCED_EXIT,
+        order_id=order_id, fill_id=f"{order_id}:fill:1", sequence_no=1)
+    return [
+        ExecutionUpdate(
+            event_id="run:execution:1", sequence_no=1, phase=ExecutionPhase.FILL,
+            trading_date=DAY, episode_id=None, order_id=order_id,
+            attempt_id=f"{order_id}:attempt:1", fill_id=trade.fill_id, trade=trade,
+            pre_state=pre, post_state=post, cash_delta=post.cash - pre.cash),
+        ExecutionUpdate(
+            event_id="run:execution:2", sequence_no=2, phase=ExecutionPhase.TERMINAL,
+            trading_date=DAY, episode_id=None, order_id=order_id,
+            attempt_id=f"{order_id}:attempt:1", fill_id=None, trade=None,
+            pre_state=post, post_state=post, cash_delta=0.0, order_status="filled"),
+    ]
 
 
 class TestLedgerOrderAlignment(unittest.TestCase):
-    """`verify_ledger(expected_trades=...)`：已终态订单必须恰好一条去重 TERMINAL。"""
+    """层 1：`verify_ledger(expected_trades=...)` 按 order_id 一对一对账。"""
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -326,21 +375,81 @@ class TestLedgerOrderAlignment(unittest.TestCase):
 
     def test_duplicate_terminal_is_an_error(self):
         self._write([_snapshot_update(1), _terminal_update(2), _terminal_update(3)])
-        # 两条 TERMINAL 的 event_id/sequence 不同 → 结构校验通过但语义重复
         verification = verify_ledger(self.path, expected_trades=[_order_result("o1")])
         self.assertFalse(verification.ok)
         self.assertTrue(any("expected exactly 1" in error for error in verification.errors))
 
-    def test_orphan_terminal_is_diagnostic_not_error(self):
-        """core 尾日清算发 TERMINAL 但不写 order_results：只计数，不判错。"""
-        self._write([_snapshot_update(1), _terminal_update(2)])
+    def test_status_mismatch_is_an_error(self):
+        self._write([_snapshot_update(1), _fill_update(2, "f1"), _terminal_update(3, "filled")])
+        verification = verify_ledger(
+            self.path, expected_trades=[_order_result("o1", "partial", filled_shares=100)])
+        self.assertFalse(verification.ok)
+        self.assertTrue(any("status mismatch" in error for error in verification.errors))
+
+    def test_filled_shares_mismatch_is_an_error(self):
+        self._write([_snapshot_update(1), _fill_update(2, "f1"), _terminal_update(3, "filled")])
+        verification = verify_ledger(
+            self.path, expected_trades=[_order_result("o1", "filled", filled_shares=999)])
+        self.assertFalse(verification.ok)
+        self.assertTrue(any("filled_shares mismatch" in error for error in verification.errors))
+
+    def test_fees_mismatch_is_an_error(self):
+        self._write([_snapshot_update(1), _fill_update(2, "f1"), _terminal_update(3, "filled")])
+        verification = verify_ledger(
+            self.path, expected_trades=[_order_result("o1", "filled", fees=5.02)])
+        self.assertFalse(verification.ok)
+        self.assertTrue(any("fees mismatch" in error for error in verification.errors))
+
+    def test_whitelisted_liquidation_terminal_without_order_result_is_ok(self):
+        """系统强平（有 FILL 且确实减仓）允许没有 OrderResult，并计入白名单计数。"""
+        order_id = "run:liquidation:2026-03-02:AAA"
+        self._write(_liquidation_rows(order_id=order_id, code="AAA", shares=100))
         verification = verify_ledger(self.path, expected_trades=[])
         self.assertTrue(verification.ok, verification.errors)
+        self.assertEqual(verification.order_alignment["whitelisted_liquidation"], 1)
+        self.assertEqual(verification.order_alignment["orphan_terminals"], 0)
+
+    def test_whitelisted_liquidation_locked_terminal_is_ok(self):
+        order_id = "run:liquidation:2026-03-02:AAA:locked"
+        self._write(_liquidation_rows(order_id=order_id, code="AAA", shares=100, locked=True))
+        verification = verify_ledger(self.path, expected_trades=[])
+        self.assertTrue(verification.ok, verification.errors)
+        self.assertEqual(verification.order_alignment["whitelisted_liquidation"], 1)
+
+    def test_non_whitelisted_orphan_terminal_is_an_error(self):
+        """普通订单的孤立终态不能放行（即使 id 前缀像清算也不行）。"""
+        self._write([_snapshot_update(1), _terminal_update(2)])
+        verification = verify_ledger(self.path, expected_trades=[])
+        self.assertFalse(verification.ok)
         self.assertEqual(verification.order_alignment["orphan_terminals"], 1)
-        self.assertEqual(verification.order_alignment["expected_orders"], 0)
+        self.assertTrue(any("not a verified system-liquidation order" in error
+                            for error in verification.errors))
+
+    def test_liquidation_prefix_without_matching_fill_is_an_error(self):
+        """只抄 id 前缀、没有减仓 FILL 的形状必须被拒绝（白名单核对证据，不只看 id）。"""
+        state = _state(positions={"AAA": 100})
+        self._write([ExecutionUpdate(
+            event_id="run:execution:1", sequence_no=1, phase=ExecutionPhase.TERMINAL,
+            trading_date=DAY, episode_id=None, order_id="run:liquidation:2026-03-02:AAA",
+            attempt_id=None, fill_id=None, trade=None, pre_state=state, post_state=state,
+            cash_delta=0.0, order_status="filled")])
+        verification = verify_ledger(self.path, expected_trades=[])
+        self.assertFalse(verification.ok)
+        self.assertEqual(verification.order_alignment["orphan_terminals"], 1)
+
+    def test_liquidation_locked_terminal_without_locked_position_is_an_error(self):
+        order_id = "run:liquidation:2026-03-02:AAA:locked"
+        state = _state(positions={"AAA": 100})
+        self._write([ExecutionUpdate(
+            event_id="run:execution:1", sequence_no=1, phase=ExecutionPhase.TERMINAL,
+            trading_date=DAY, episode_id=None, order_id=order_id, attempt_id=None,
+            fill_id=None, trade=None, pre_state=state, post_state=state, cash_delta=0.0,
+            order_status="locked", reason=ReasonCode.LOCKED_POSITION.value)])
+        verification = verify_ledger(self.path, expected_trades=[])
+        self.assertFalse(verification.ok)
 
     def test_duplicate_order_result_is_an_error(self):
-        self._write([_snapshot_update(1), _terminal_update(2)])
+        self._write([_snapshot_update(1), _fill_update(2, "f1"), _terminal_update(3, "filled")])
         verification = verify_ledger(
             self.path, expected_trades=[_order_result("o1"), _order_result("o1")])
         self.assertFalse(verification.ok)
@@ -370,85 +479,103 @@ class TestLedgerOrderAlignment(unittest.TestCase):
             verify_ledger(self.path, expected_trades="o1")
 
 
-class TestCompareRawTrades(unittest.TestCase):
-    """`compare_raw_trades`：raw 与 ledger 的 status 分层投影比对。"""
+class TestCompareTradeEvents(unittest.TestCase):
+    """层 2：`trades_raw.jsonl` ↔ `ResultStore` parquet 的完整记录多重集对账。"""
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.raw_path = Path(self.tmp.name) / "trades_raw.jsonl"
-        self.ledger_path = Path(self.tmp.name) / "ledger.jsonl"
 
-    def _write_ledger(self, updates) -> None:
-        with ExecutionLedgerObserver(self.ledger_path) as observer:
-            for update in updates:
-                observer.on_update(update)
-
-    def test_filled_layer_matches(self):
-        write_raw_trades(self.raw_path, [_trade()])
-        self._write_ledger([_snapshot_update(1), _fill_update(2, "f1")])
-        comparison = compare_raw_trades(self.raw_path, self.ledger_path)
+    def test_identical_events_pass(self):
+        events = [_trade()]
+        write_raw_trades(self.raw_path, events)
+        comparison = compare_trade_events(self.raw_path, events)
         self.assertTrue(comparison.ok, comparison.errors)
-        self.assertEqual(comparison.compared["filled"], (1, 100, 1, 100))
+        self.assertEqual(comparison.raw_count, 1)
+        self.assertEqual(comparison.parquet_count, 1)
 
-    def test_forced_exit_folds_into_filled_layer(self):
-        locked = _trade(side=Side.SELL, status=EventStatus.LOCKED, shares=0, fill_id=None,
-                        reason=ReasonCode.LOCKED_POSITION, price=None, amount=0.0,
-                        commission=0.0)
-        real_exit = replace(_trade(side=Side.SELL), status=EventStatus.FORCED_EXIT,
-                            reason=ReasonCode.FORCED_EXIT)
-        write_raw_trades(self.raw_path, [real_exit, locked])
-        self._write_ledger([_snapshot_update(1)])
-        comparison = compare_raw_trades(self.raw_path, self.ledger_path)
-        self.assertEqual(comparison.raw_detail["forced_exit"], (1, 100))
-        self.assertEqual(comparison.raw_detail["locked"], (1, 0))
-        # ledger 只有 snapshot → filled 层两边不等，报错且指出层名
-        self.assertFalse(comparison.ok)
-        self.assertTrue(any("layer 'filled' mismatch" in error for error in comparison.errors))
+    def test_swapped_shares_and_changed_fees_are_detected(self):
+        """P1-c 反例：股数互换 + 价格/费用全改，必须逐字段报错而不是看总股数。
 
-    def test_rejected_layer_matches(self):
-        skipped = _trade(status=EventStatus.SKIPPED, shares=0, fill_id=None,
-                         reason=ReasonCode.ZERO_LOT, price=None, amount=0.0, commission=0.0)
-        write_raw_trades(self.raw_path, [skipped])
-        self._write_ledger([_snapshot_update(1), _terminal_update(2, "rejected")])
-        comparison = compare_raw_trades(self.raw_path, self.ledger_path)
-        self.assertTrue(comparison.ok, comparison.errors)
-        self.assertEqual(comparison.compared["rejected"], (1, 0, 1, 0))
-
-    def test_mismatch_reports_layer(self):
-        write_raw_trades(self.raw_path, [_trade()])
-        self._write_ledger([_snapshot_update(1)])
-        comparison = compare_raw_trades(self.raw_path, self.ledger_path)
-        self.assertFalse(comparison.ok)
-        self.assertTrue(any("'filled'" in error for error in comparison.errors))
-
-    def test_raw_without_order_id_fails(self):
-        record = raw_trade_record(_trade())
-        record["order_id"] = None
-        self.raw_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
-        self._write_ledger([_snapshot_update(1)])
-        with self.assertRaisesRegex(ValueError, "cannot be grouped by"):
-            compare_raw_trades(self.raw_path, self.ledger_path)
-
-    def test_conflicting_identity_for_same_order_fails(self):
-        """同一 order_id 在 raw 侧对应两种 (side, code) → 证据自相矛盾，显式失败。"""
-        first = _trade()
-        second = _trade(side=Side.SELL)
-        second = replace(second, fill_id="f2")
+        层 2 不带 ``order_id``：100/200 互换后 shares 多重集仍相等，所以差异一定体现在
+        ``execution_price`` / ``amount`` / ``commission`` 上；另加一条 shares 真不同的
+        场景，确认 ``shares`` 也会被逐字段列出。
+        """
+        first = _trade(fill_id="f1", price=10.0, amount=1_000.0, commission=5.0)
+        second = replace(_trade(fill_id="f2", price=10.0, amount=2_000.0, commission=5.0),
+                         shares=200)
         write_raw_trades(self.raw_path, [first, second])
-        self._write_ledger([_snapshot_update(1)])
-        with self.assertRaisesRegex(ValueError, "evidence is inconsistent"):
-            compare_raw_trades(self.raw_path, self.ledger_path)
-
-    def test_side_or_code_mismatch_between_sources_reported(self):
-        write_raw_trades(self.raw_path, [_trade()])
-        # ledger 侧同一 order 记成了卖出 → 分组键不一致
-        sell_update = replace(_fill_update(2, "f1"), trade=replace(
-            _fill_update(2, "f1").trade, side=Side.SELL))
-        self._write_ledger([_snapshot_update(1), sell_update])
-        comparison = compare_raw_trades(self.raw_path, self.ledger_path)
+        parquet_events = [
+            replace(first, shares=200, execution_price=99.0, amount=19_800.0,
+                    commission=50.0),
+            replace(second, shares=100, execution_price=99.0, amount=9_900.0,
+                    commission=50.0),
+        ]
+        comparison = compare_trade_events(self.raw_path, parquet_events)
         self.assertFalse(comparison.ok)
-        self.assertTrue(any("identifies" in error for error in comparison.errors))
+        self.assertEqual(comparison.raw_only, 2)
+        self.assertEqual(comparison.parquet_only, 2)
+        joined = " ".join(comparison.errors)
+        for field in ("execution_price", "amount", "commission"):
+            self.assertIn(field, joined)
+
+        shares_comparison = compare_trade_events(
+            self.raw_path, [replace(first, shares=150), replace(second, shares=250)])
+        self.assertFalse(shares_comparison.ok)
+        self.assertIn("shares", " ".join(shares_comparison.errors))
+
+    def test_non_fill_events_compare_without_order_id(self):
+        """SKIPPED/LOCKED 在 core 里没有 order_id，层 2 仍必须能比对。"""
+        skipped = replace(_trade(status=EventStatus.SKIPPED, shares=0, fill_id=None,
+                                 reason=ReasonCode.ZERO_LOT, price=None, amount=0.0,
+                                 commission=0.0), order_id="o1")
+        locked = replace(_trade(status=EventStatus.LOCKED, shares=0, fill_id=None,
+                                reason=ReasonCode.LIMIT_UP, price=None, amount=0.0,
+                                commission=0.0), order_id="o1")
+        anonymous_skipped = replace(skipped, order_id=None)
+        anonymous_locked = replace(locked, order_id=None)
+        events = [anonymous_skipped, anonymous_locked]
+        write_raw_trades(self.raw_path, events)
+        comparison = compare_trade_events(self.raw_path, events)
+        self.assertTrue(comparison.ok, comparison.errors)
+
+    def test_duplicate_multiset_counts_are_preserved(self):
+        events = [_trade(), _trade()]
+        write_raw_trades(self.raw_path, events)
+        self.assertTrue(compare_trade_events(self.raw_path, events).ok)
+        # 少一条 → 多重集不等（聚合桶会误判为相等）
+        comparison = compare_trade_events(self.raw_path, events[:1])
+        self.assertFalse(comparison.ok)
+        self.assertEqual(comparison.raw_only, 1)
+
+    def test_missing_layer2_field_fails(self):
+        record = raw_trade_record(_trade())
+        del record["participation"]
+        self.raw_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "missing layer-2 field"):
+            compare_trade_events(self.raw_path, [_trade()])
+
+    def test_round_trip_through_result_store(self):
+        from backtest_core.io import ResultStore
+
+        from tests.unit.backtest._adapter_fixtures import build_synthetic_sample, trading_days
+
+        days = trading_days(4)
+        sample = [(day, "AAA", 1.0, 10.0, 10.0) for day in days]
+        with tempfile.TemporaryDirectory() as tmp:
+            pred_cache, parquet = build_synthetic_sample(tmp, sample, "layer2_rt")
+            from backtest.cnn_adapter.runner import run_cnn_backtest
+
+            outcome = run_cnn_backtest(
+                pred_cache=pred_cache, parquet_path=parquet, dates=days, mode="target",
+                target_size=1, sell_buffer=5, raw_trades_path=self.raw_path)
+            store_dir = Path(tmp) / "store"
+            ResultStore(store_dir).write(outcome.result, outcome.manifest)
+            comparison = compare_trade_events(self.raw_path, store_dir)
+        self.assertTrue(comparison.ok, comparison.errors)
+        self.assertGreater(comparison.raw_count, 0)
+        self.assertEqual(comparison.raw_count, comparison.parquet_count)
 
 
 class TestRunnerObserverWiring(unittest.TestCase):
@@ -536,7 +663,13 @@ class TestRunnerObserverWiring(unittest.TestCase):
         self.assertIsNone(captured["observer"])
 
     def test_factory_path_reproduces_default_path_bitwise(self):
-        """``strategy_factory`` 复用同一 target 策略构造：NAV/成交逐位相同，仅哈希含工厂身份。"""
+        """``strategy_factory`` 复用同一 target 策略构造：仅哈希含工厂身份。
+
+        **当前覆盖范围（不是最终门）**：逐日 NAV 逐位相等、成交笔数相等、
+        ``run_id``/``config_hash`` 的差异方向正确（工厂身份进哈希）。逐笔全字段
+        （price/fee/shares/status/reason）尚未在该用例内断言，**最终以「逐笔全字段门」
+        为准**——即设计 note E 第 1 门要求的 instrument/side/shares/price/fee 逐笔一致。
+        """
         from backtest.cnn_adapter.runner import run_cnn_backtest
         from backtest.cnn_adapter.target_strategy import CnnTargetOrderStrategy
         from tests.unit.backtest._adapter_fixtures import build_synthetic_sample, trading_days
@@ -566,3 +699,39 @@ class TestRunnerObserverWiring(unittest.TestCase):
         self.assertEqual(baseline.manifest.run_id, via_factory.manifest.run_id)
         # 工厂身份进 config_hash（策略语义可变），默认路径哈希保持不变
         self.assertNotEqual(baseline.config_hash, via_factory.config_hash)
+
+    def test_factory_trade_fields_match_on_this_fixture(self):
+        """补充证据（仍不是最终门）：本夹具下逐笔 5 个关键字段也相等。
+
+        只覆盖本合成夹具；`benchmark` 级结论仍需真实折的逐笔全字段门。
+        """
+        from backtest.cnn_adapter.runner import run_cnn_backtest
+        from backtest.cnn_adapter.target_strategy import CnnTargetOrderStrategy
+        from tests.unit.backtest._adapter_fixtures import build_synthetic_sample, trading_days
+
+        days = trading_days(8)
+        sample = [(day, code, float(10 - index), 10.0 + index, 10.3 + index)
+                  for day in days for index, code in enumerate(("AAA", "BBB", "CCC"))]
+
+        def _fields(outcome):
+            return [(event.instrument_id, event.side.value, event.shares,
+                     None if event.execution_price is None else round(event.execution_price, 9),
+                     round(event.commission, 9), event.status.value,
+                     None if event.reason is None else event.reason.value)
+                    for event in outcome.result.trades]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pred_cache, parquet = build_synthetic_sample(tmp, sample, "factory_fields")
+            baseline = run_cnn_backtest(pred_cache=pred_cache, parquet_path=parquet,
+                                        dates=days, mode="target", target_size=2, sell_buffer=5)
+
+            def factory(request):
+                return CnnTargetOrderStrategy(
+                    request.adapter, target_size=request.target_size,
+                    sell_buffer=request.sell_buffer, occupancy=request.occupancy,
+                    buy_budget_denominator=request.buy_budget_denominator)
+
+            via_factory = run_cnn_backtest(pred_cache=pred_cache, parquet_path=parquet,
+                                           dates=days, mode="target", target_size=2,
+                                           sell_buffer=5, strategy_factory=factory)
+        self.assertEqual(_fields(baseline), _fields(via_factory))

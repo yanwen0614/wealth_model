@@ -134,6 +134,30 @@ class TestFillAdvances(unittest.TestCase):
         self.assertEqual(episode.tranches_filled, 1)
         self.assertEqual(episode.filled_shares_of("o1"), 500)
 
+    def test_same_tranche_across_attempts_counts_once(self):
+        """P1-a 回归：同一逻辑 tranche 的多个 attempt（不同 order_id）只计一批。"""
+        episode = EpisodeState(code="AAA", episode_id="ep", target_shares=1_000)
+        episode.note_issue("o1", 0)
+        episode.on_fill("f1", 100, order_id="o1")
+        episode.note_issue("o2", 0)
+        episode.on_fill("f2", 100, order_id="o2")
+        self.assertEqual(episode.filled_shares, 200)
+        self.assertEqual(episode.tranches_filled, 1)
+
+    def test_distinct_tranches_across_orders_count_separately(self):
+        episode = EpisodeState(code="AAA", episode_id="ep", target_shares=1_000)
+        episode.note_issue("o1", 0)
+        episode.note_issue("o2", 1)
+        episode.on_fill("f1", 100, order_id="o1")
+        episode.on_fill("f2", 100, order_id="o2")
+        self.assertEqual(episode.tranches_filled, 2)
+
+    def test_unregistered_order_falls_back_to_order_key(self):
+        episode = EpisodeState(code="AAA", episode_id="ep")
+        episode.on_fill("f1", 100, order_id="ghost")
+        episode.on_fill("f2", 100, order_id="ghost")
+        self.assertEqual(episode.tranches_filled, 1)
+
     def test_duplicate_fill_id_is_noop(self):
         episode = EpisodeState(code="AAA", episode_id="ep")
         episode.note_issue("o1", 0)
@@ -192,6 +216,30 @@ class TestTerminalDoesNotAdvance(unittest.TestCase):
         episode.note_issue("o1", 0)
         episode.on_terminal("o1", "rejected")
         episode.on_terminal("o1", "rejected")
+        self.assertEqual(episode.unfilled_count, 1)
+
+    def test_conflicting_terminal_status_raises(self):
+        """P1-b 回归：同一订单报出两种终态即证据矛盾，必须显式失败。"""
+        episode = EpisodeState(code="AAA", episode_id="ep")
+        episode.note_issue("a1", 0)
+        episode.on_terminal("a1", "filled")
+        with self.assertRaisesRegex(ValueError, "refusing conflicting status"):
+            episode.on_terminal("a1", "rejected")
+        self.assertEqual(episode.terminal_status_of("a1"), "filled")
+
+    def test_conflicting_terminal_status_is_case_insensitive(self):
+        episode = EpisodeState(code="AAA", episode_id="ep")
+        episode.note_issue("a1", 0)
+        episode.on_terminal("a1", "FILLED")
+        episode.on_terminal("a1", "filled")
+        with self.assertRaises(ValueError):
+            episode.on_terminal("a1", "Rejected")
+
+    def test_same_terminal_status_idempotent_with_mixed_case(self):
+        episode = EpisodeState(code="AAA", episode_id="ep")
+        episode.note_issue("a1", 0)
+        episode.on_terminal("a1", "rejected")
+        episode.on_terminal("a1", "REJECTED")
         self.assertEqual(episode.unfilled_count, 1)
 
 
