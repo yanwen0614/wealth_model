@@ -238,22 +238,36 @@ def occupied_codes_at_decision(ledger_path: str | Path) -> dict[str, frozenset[s
 
 def band_equivalence(*, occupied: Mapping[str, frozenset[str]],
                      ranking: Any, entry_band: int, max_holdings: int,
-                     days: Sequence[str]) -> dict[str, Any]:
+                     required_days: Sequence[str]) -> dict[str, Any]:
     """B.2 运行期断言：``candidates(前 entry_band) [:slots] == candidates(前 100)[:slots]``。
 
     ``ranking(day_iso)`` 返回该日**全截面**按 exp_ret 降序、并列按代码升序的代码列表
     （与 ``CnnTargetOrderStrategy`` / ``BatchedOrdersStrategy`` 同一排序）。
-    只对「有占用事实」的日子断言（无快照即无决策，不做无证据推断）。
+
+    ``required_days`` 是**必须覆盖的完整日集合**：其中每一天都必须在 ``occupied`` 里
+    有占用事实（即使是空集也必须显式存在）。缺任何一天即 ``status="incomplete"``，
+    记入 ``missing_days``——「逐日」判据不允许静默跳过某天仍判通过；``required_days``
+    为空时同样 ``status="incomplete"``（没有可断言的日子不等于断言成立）。
+
+    三态 ``status`` 严格区分：
+
+    - ``"pass"``：证据完整（``n_days_checked == len(required_days) > 0``）且无差异；
+    - ``"fail"``：证据完整但存在候选集差异；
+    - ``"incomplete"``：证据不完整（缺日 / 要求日为空 / 未覆盖）；
+      ``ok`` 恒为 ``False``，**不得与 fail 混同，更不得当作通过**。
     """
     reference_band = 100
     if entry_band > reference_band:
         raise ValueError(f"entry_band must be <= {reference_band} for this assertion")
     mismatches: list[dict[str, Any]] = []
+    missing_days: list[str] = []
     checked_days = 0
+    days = [str(day) for day in required_days]
     for day in sorted(days):
         codes = list(ranking(day))
         held = occupied.get(day)
         if held is None:
+            missing_days.append(day)
             continue
         checked_days += 1
         slots = max(max_holdings - len(held), 0)
@@ -262,11 +276,29 @@ def band_equivalence(*, occupied: Mapping[str, frozenset[str]],
         if wide != narrow:
             mismatches.append({"date": day, "slots": slots, "occupied": sorted(held),
                                "from_100": wide, "from_band": narrow})
+    n_required = len(days)
+    if n_required == 0:
+        status, reason = "incomplete", "empty_required_days"
+    elif missing_days:
+        status, reason = "incomplete", "missing_occupied_evidence"
+    elif checked_days != n_required:
+        status, reason = "incomplete", "incomplete_coverage"
+    elif mismatches:
+        status, reason = "fail", "candidate_set_mismatch"
+    else:
+        status, reason = "pass", None
     return {
-        "ok": not mismatches,
+        "status": status,
+        "reason": reason,
+        "ok": status == "pass",
         "entry_band": entry_band,
         "reference_band": reference_band,
+        "n_days_required": n_required,
         "n_days_checked": checked_days,
+        "n_missing_days": len(missing_days),
+        "missing_days": missing_days[:100],
+        "evidence_complete": bool(n_required and not missing_days
+                                  and checked_days == n_required),
         "n_mismatch": len(mismatches),
         "first_mismatch": mismatches[0] if mismatches else None,
         "mismatches": mismatches[:100],

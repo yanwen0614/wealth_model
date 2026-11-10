@@ -65,12 +65,17 @@
 
 ## 2. 命令全文（在 `D:\code\cnn_wt_batch` 下，tmux 会话 `gate1`）
 
-```bash
-# tmux 会话（起始目录是主目录，命令内显式 cd）
+本机 tmux 默认 shell 实测为 `pwsh`（`tmux show-options -g default-shell` →
+`C:\Program Files\PowerShell\7\pwsh.exe`），因此下列命令**全部用 pwsh 语法**。
+（旧版写的 `cd /d` / `set VAR=` 是 cmd 语法，在 pwsh 下会报错，已废弃。）
+
+```powershell
+# tmux 会话（起始目录是主目录，命令内显式 Set-Location）
 tmux new-session -d -s gate1 -c "D:\code\cnn_wt_batch"
-tmux send-keys -t gate1 "cd /d D:\code\cnn_wt_batch" Enter
-tmux send-keys -t gate1 "set PYTHONPATH=." Enter
-tmux send-keys -t gate1 "set PYTHONIOENCODING=utf-8" Enter
+tmux send-keys -t gate1 "Set-Location D:\code\cnn_wt_batch" Enter
+tmux send-keys -t gate1 "$env:PYTHONPATH='.'" Enter
+tmux send-keys -t gate1 "$env:PYTHONIOENCODING='utf-8'" Enter
+```
 
 # 启动前先跑一次 dry-run 复查资源门（应输出 resource_gate_satisfied: true）
 tmux send-keys -t gate1 "D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe -m scripts.research.gate1_run --fold F10 --preds D:\code\cnn_full_20260905\cnn\logs\walkforward_v2_fullcalendar\F10\preds.npz --out-root logs\gate1 --frozen-backtest D:\code\cnn_full_20260905\cnn\logs\walkforward_v2_core013_fullcalendar_bt\F10\backtest.json --dry-run" Enter
@@ -79,9 +84,11 @@ tmux send-keys -t gate1 "D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe 
 tmux send-keys -t gate1 "D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe -m scripts.research.gate1_run --fold F10 --preds D:\code\cnn_full_20260905\cnn\logs\walkforward_v2_fullcalendar\F10\preds.npz --out-root logs\gate1 --frozen-backtest D:\code\cnn_full_20260905\cnn\logs\walkforward_v2_core013_fullcalendar_bt\F10\backtest.json" Enter
 ```
 
-等价的 PowerShell 单行（直接前台跑，若时间可接受）：
+**正式执行必须在 tmux 内**（长程任务纪律）。前台直跑仅作调试兜底
+（例如只看 `--help` / 小规模 `--dry-run`），不得用于真实两臂重跑：
 
 ```powershell
+# 仅调试兜底：真实重跑禁止用这种前台方式
 $env:PYTHONPATH='.'; $env:PYTHONIOENCODING='utf-8'
 & 'D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe' -m scripts.research.gate1_run `
   --fold F10 `
@@ -146,7 +153,11 @@ Get-Content D:\code\cnn_wt_batch\logs\gate1\*.json -Raw -ErrorAction SilentlyCon
 - `comparison.nav.ok == true`：逐日 NAV **IEEE-754 位模式**逐日相等（`n_nav_mismatch == 0`）；
 - `comparison.trades.ok == true`：`LAYER2_FIELDS` 15 字段多重集完全相等（含重复计数）；
 - `comparison.intents.ok == true`：逐执行日买入候选集与卖出判定（标的 + 请求股数）相同；
-- `comparison.band_equivalence.ok == true`：B.2 运行期断言（前 10 名 vs 前 100 名截断后相同）；
+- `comparison.band_equivalence.status == "pass"`：B.2 运行期断言（前 10 名 vs 前 100 名截断后相同），
+  且 `n_days_checked == band_expected_days == n_days_required > 0`、`missing_days == []`。
+  `status` 三态严格区分：`pass` / `fail`（证据完整但有差异）/ `incomplete`（缺日、要求日为空、
+  未覆盖）。`band_equivalence` 为 `null`（`band_error` 记录原因）一律整体 FAIL——
+  「没检查」与「只检查了部分日子」都不算通过；
 - `comparison.layer2_self_check` 两臂都 `ok == true`（旁路采集无损）；
 - `baseline_check.ok == true`：A 臂 `total_return` 与冻结 `primary.target.total_return` 相等，
   `annualized_return` 与冻结 `annualized_return_engine` 相等。
@@ -161,5 +172,8 @@ B.3 #4（预算分母）/#5（同日多单现金竞争）逐条说明；若股�
 ## 7. 已知限制（不因本轮准备而改变）
 
 - 单折通过 **只覆盖该折**，不代表十折、跨 fold handoff 或四臂通过；
-- 合成夹具通过 ≠ 第一门通过（夹具不接公司行动、不含真实涨跌停/停牌/最低佣金约束）；
+- **合成夹具（`gate1_fixture.py`）的输出恒带 `verdict_scope="SMOKE_NOT_GATE"`**：
+  它只验证编排与比对原语可跑通，不是第一门判据。smoke 里的 `band_ok=true` 只是
+  「这组极小数据上比对函数自洽」，不得写成第一门 PASS，也不得替代真实 F10 运行。
+  夹具不接公司行动、不含真实涨跌停/停牌/最低佣金约束；
 - `dividend_tax_status="pretax"`、ST 稀疏表、行业 PIT 前视等门禁**不因本门通过而解除**。

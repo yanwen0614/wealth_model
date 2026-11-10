@@ -155,10 +155,11 @@ def main() -> int:
         order_cmp = compare_orders(load_jsonl(out / "A_baseline" / "orders.jsonl"),
                                    load_jsonl(out / "B_degenerate" / "orders.jsonl"))
         ranking = _ranking_closure(cache)
+        required_days = [day.isoformat() for day in signal_days]
         band_cmp = band_equivalence(
             occupied=occupied_codes_at_decision(out / "A_baseline" / "ledger.jsonl"),
             ranking=ranking, entry_band=10, max_holdings=10,
-            days=[day.isoformat() for day in signal_days])
+            required_days=required_days)
 
         # 负对照：证明比对器不是空转（1 ULP NAV / 单字段成交差异都必须被检出）
         control_rows = [dict(row) for row in load_nav_rows(out / "A_baseline" / "nav.jsonl")]
@@ -173,7 +174,10 @@ def main() -> int:
         intent_control = compare_intents(
             mutated_intents, load_intent_rows(out / "B_degenerate" / "ledger.jsonl"))
 
-        summary = {"nav_ok": nav_cmp["ok"], "nav_mismatch": nav_cmp["n_nav_mismatch"],
+        summary = {"verdict_scope": "SMOKE_NOT_GATE",
+                   # 合成夹具只验证编排与比对原语；它不是第一门判据，不能写成 PASS。
+                   # 真实第一门必须由 gate1_run 跑真实 F10 产物（本文件永不产出该结论）。
+                   "nav_ok": nav_cmp["ok"], "nav_mismatch": nav_cmp["n_nav_mismatch"],
                    "nav_first": nav_cmp["first_mismatch"],
                    "trades_ok": trade_cmp["ok"],
                    "trades_left": trade_cmp["left_count"],
@@ -184,7 +188,10 @@ def main() -> int:
                    "orders_ok": order_cmp["ok"],
                    "orders_first": (order_cmp["details"][0] if order_cmp["details"] else None),
                    "band_ok": band_cmp["ok"],
+                   "band_status": band_cmp["status"],
+                   "band_reason": band_cmp["reason"],
                    "band_days_checked": band_cmp["n_days_checked"],
+                   "band_days_expected": len(required_days),
                    "band_first": band_cmp["first_mismatch"],
                    "negative_control_nav_detected": not ulp_cmp["ok"],
                    "negative_control_intent_detected": not intent_control["ok"]}

@@ -98,42 +98,82 @@ class CompareIntentsTest(unittest.TestCase):
 
 
 class BandEquivalenceTest(unittest.TestCase):
+    """B.2 必须「完整覆盖 + 全部一致」才 pass；缺证据是 incomplete，不是通过。"""
+
     def _ranking(self, codes: tuple[str, ...]):
         return lambda day: codes
 
-    def test_equivalence_holds_with_slots_bound(self) -> None:
+    def test_full_coverage_passes(self) -> None:
         codes = tuple(f"{index:06d}.SZ" for index in range(1, 21))
         occupied = {"2025-04-02": frozenset({"000001.SZ", "000002.SZ"})}
         result = band_equivalence(occupied=occupied, ranking=self._ranking(codes),
-                                  entry_band=10, max_holdings=10, days=("2025-04-02",))
+                                  entry_band=10, max_holdings=10,
+                                  required_days=("2025-04-02",))
         # slots = 8；前 10 名去掉 2 个占用后剩 8 个 = slots，两带相同
         self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "pass")
+        self.assertIsNone(result["reason"])
         self.assertEqual(result["n_days_checked"], 1)
+        self.assertEqual(result["n_days_required"], 1)
 
-    def test_difference_detected_when_slots_exceed_band(self) -> None:
+    def test_equivalence_holds_across_multiple_days(self) -> None:
         codes = tuple(f"{index:06d}.SZ" for index in range(1, 21))
-        # 空仓 → slots=10，前 10 名恰好 10 个：仍相同
-        result = band_equivalence(occupied={"2025-04-02": frozenset()},
-                                  ranking=self._ranking(codes), entry_band=10,
-                                  max_holdings=10, days=("2025-04-02",))
-        self.assertTrue(result["ok"])
-        # band=5 时 slots=10 > 5 → 两带不同，必须被检出
-        narrow = band_equivalence(occupied={"2025-04-02": frozenset()},
-                                  ranking=self._ranking(codes), entry_band=5,
-                                  max_holdings=10, days=("2025-04-02",))
-        self.assertFalse(narrow["ok"])
+        occupied = {"2025-04-01": frozenset(),
+                    "2025-04-02": frozenset({"000001.SZ"})}
+        result = band_equivalence(occupied=occupied, ranking=self._ranking(codes),
+                                  entry_band=10, max_holdings=10,
+                                  required_days=("2025-04-01", "2025-04-02"))
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["n_days_checked"], 2)
 
-    def test_days_without_occupancy_facts_are_skipped(self) -> None:
+    def test_missing_one_day_is_incomplete_not_pass(self) -> None:
+        """评审反例：传 2 天只有 1 天证据，此前静默跳过仍 ok=True。"""
+        codes = tuple(f"{index:06d}.SZ" for index in range(1, 21))
+        result = band_equivalence(occupied={"2025-04-01": frozenset()},
+                                  ranking=self._ranking(codes), entry_band=10,
+                                  max_holdings=10,
+                                  required_days=("2025-04-01", "2025-04-02"))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "incomplete")
+        self.assertEqual(result["reason"], "missing_occupied_evidence")
+        self.assertEqual(result["missing_days"], ["2025-04-02"])
+        self.assertEqual(result["n_days_checked"], 1)
+        self.assertEqual(result["n_days_required"], 2)
+        self.assertFalse(result["evidence_complete"])
+
+    def test_zero_evidence_with_nonempty_days_is_incomplete(self) -> None:
         codes = tuple(f"{index:06d}.SZ" for index in range(1, 21))
         result = band_equivalence(occupied={}, ranking=self._ranking(codes),
-                                  entry_band=10, max_holdings=10, days=("2025-04-02",))
-        self.assertTrue(result["ok"])
+                                  entry_band=10, max_holdings=10,
+                                  required_days=("2025-04-02",))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "incomplete")
+        self.assertEqual(result["reason"], "missing_occupied_evidence")
         self.assertEqual(result["n_days_checked"], 0)
+
+    def test_empty_required_days_is_incomplete(self) -> None:
+        result = band_equivalence(occupied={}, ranking=self._ranking(("A",)),
+                                  entry_band=10, max_holdings=10,
+                                  required_days=())
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "incomplete")
+        self.assertEqual(result["reason"], "empty_required_days")
+        self.assertEqual(result["n_days_required"], 0)
+
+    def test_mismatch_with_full_coverage_is_fail(self) -> None:
+        codes = tuple(f"{index:06d}.SZ" for index in range(1, 21))
+        # band=5 时 slots=10 > 5 → 两带不同，必须被检出且 status=fail
+        narrow = band_equivalence(occupied={"2025-04-02": frozenset()},
+                                  ranking=self._ranking(codes), entry_band=5,
+                                  max_holdings=10, required_days=("2025-04-02",))
+        self.assertFalse(narrow["ok"])
+        self.assertEqual(narrow["status"], "fail")
+        self.assertEqual(narrow["reason"], "candidate_set_mismatch")
 
     def test_band_above_reference_rejected(self) -> None:
         with self.assertRaises(ValueError):
             band_equivalence(occupied={}, ranking=self._ranking(("A",)), entry_band=101,
-                             max_holdings=10, days=())
+                             max_holdings=10, required_days=())
 
 
 class OccupiedAtDecisionTest(unittest.TestCase):
@@ -621,6 +661,85 @@ class MemorySamplingTest(unittest.TestCase):
             gate1_run._backtest_competitors = original_comp
         self.assertFalse(snapshot["memory_ok"])
         self.assertFalse(snapshot["satisfied"])
+
+
+class CompareGateIntegrationTest(unittest.TestCase):
+    """run 层：band 结果缺失/未完整覆盖一律整体 FAIL，不得放行。"""
+
+    @staticmethod
+    def _arm(out_dir: Path, name: str, *, nav_rows: list[dict], ledger_rows: list[dict],
+             order_rows: list[dict], trades: list[dict]) -> Path:
+        arm = out_dir / name
+        arm.mkdir(parents=True, exist_ok=True)
+        (arm / "nav.jsonl").write_text(
+            "\n".join(json.dumps(row) for row in nav_rows) + "\n", encoding="utf-8")
+        (arm / "ledger.jsonl").write_text(
+            "\n".join(json.dumps(row) for row in ledger_rows) + "\n", encoding="utf-8")
+        (arm / "orders.jsonl").write_text(
+            "\n".join(json.dumps(row) for row in order_rows) + "\n", encoding="utf-8")
+        (arm / "trades_raw.jsonl").write_text(
+            "\n".join(json.dumps(row) for row in trades) + "\n", encoding="utf-8")
+        import pandas as pd
+        pd.DataFrame(trades or [{}]).to_parquet(arm / "trades.parquet", index=False)
+        return arm
+
+    def _fixture_dirs(self) -> tuple[Path, Path, Path]:
+        directory = Path(tempfile.mkdtemp(prefix="gate1_cmp_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(directory, ignore_errors=True))
+        nav = [{"date": "2025-04-02", "nav": 1.0, "cash": 1.0, "positions": {}}]
+        ledger = [{"phase": "snapshot", "sequence_no": 1, "trading_date": "2025-04-02",
+                   "post_state": {"positions": {}, "locked": {},
+                                  "unlisted_entitlements": {}}}]
+        orders: list[dict] = []
+        trades: list[dict] = []
+        self._arm(directory, "A_baseline_v2", nav_rows=nav, ledger_rows=ledger,
+                  order_rows=orders, trades=trades)
+        self._arm(directory, "B_degenerate_tranches1", nav_rows=nav, ledger_rows=ledger,
+                  order_rows=orders, trades=trades)
+        return directory, directory / "A_baseline_v2", directory / "B_degenerate_tranches1"
+
+    def test_band_none_is_fail(self) -> None:
+        from scripts.research import gate1_run
+        directory, _, _ = self._fixture_dirs()
+        payload = gate1_run._compare(directory, arm_a="A_baseline_v2",
+                                      arm_b="B_degenerate_tranches1",
+                                      ranking=None, days=("2025-04-02",))
+        self.assertIsNone(payload["band_equivalence"])
+        self.assertEqual(payload["band_error"], "ranking_unavailable")
+        self.assertFalse(payload["ok"])
+
+    def test_empty_days_is_fail(self) -> None:
+        from scripts.research import gate1_run
+        directory, _, _ = self._fixture_dirs()
+        payload = gate1_run._compare(directory, arm_a="A_baseline_v2",
+                                      arm_b="B_degenerate_tranches1",
+                                      ranking=lambda day: ("AAA",), days=())
+        self.assertIsNone(payload["band_equivalence"])
+        self.assertEqual(payload["band_error"], "empty_required_days")
+        self.assertFalse(payload["ok"])
+
+    def test_incomplete_band_is_fail(self) -> None:
+        from scripts.research import gate1_run
+        directory, _, _ = self._fixture_dirs()
+        # ledger 只有 2025-04-02 的占用事实，却要求覆盖两天
+        payload = gate1_run._compare(directory, arm_a="A_baseline_v2",
+                                      arm_b="B_degenerate_tranches1",
+                                      ranking=lambda day: ("AAA",),
+                                      days=("2025-04-02", "2025-04-03"))
+        self.assertEqual(payload["band_equivalence"]["status"], "incomplete")
+        self.assertEqual(payload["band_expected_days"], 2)
+        self.assertFalse(payload["ok"])
+
+    def test_complete_band_is_pass(self) -> None:
+        from scripts.research import gate1_run
+        directory, _, _ = self._fixture_dirs()
+        payload = gate1_run._compare(directory, arm_a="A_baseline_v2",
+                                      arm_b="B_degenerate_tranches1",
+                                      ranking=lambda day: ("AAA",),
+                                      days=("2025-04-02",))
+        self.assertEqual(payload["band_equivalence"]["status"], "pass")
+        self.assertEqual(payload["band_equivalence"]["n_days_checked"], 1)
+        self.assertTrue(payload["ok"])
 
 
 if __name__ == "__main__":

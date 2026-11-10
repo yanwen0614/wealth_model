@@ -605,17 +605,34 @@ def _compare(out_dir: Path, *, arm_a: str, arm_b: str,
     orders_result = compare_orders(
         load_jsonl(a_dir / "orders.jsonl"), load_jsonl(b_dir / "orders.jsonl"),
         label=f"{arm_a}_vs_{arm_b}")
-    band_result = None
-    if ranking is not None and days:
+    expected_days = tuple(str(day) for day in days)
+    band_result: dict[str, Any] | None = None
+    band_error: str | None = None
+    if ranking is None:
+        band_error = "ranking_unavailable"
+    elif not expected_days:
+        band_error = "empty_required_days"
+    else:
         band_result = band_equivalence(
             occupied=occupied_codes_at_decision(a_dir / "ledger.jsonl"),
             ranking=ranking, entry_band=PRIMARY_ENTRY_BAND,
-            max_holdings=10, days=days)
+            max_holdings=10, required_days=expected_days)
+    # B.2 必须是「完整覆盖且全部一致」才通过。``None``（未产出）与
+    # ``status != "pass"``（缺证据/有差异）都判整体 FAIL——否则真实运行
+    # 会在「没检查」或「只检查了部分日子」时静默 PASS。
+    band_ok = bool(
+        band_result is not None
+        and band_result.get("status") == "pass"
+        and band_result.get("n_days_checked") == len(expected_days)
+        and band_result.get("n_days_required") == len(expected_days)
+    )
     payload = {
         "nav": nav_result,
         "trades": trades_result,
         "intents": intent_result,
         "band_equivalence": band_result,
+        "band_expected_days": len(expected_days),
+        "band_error": band_error,
         "layer2_self_check": self_check,
         "fee_totals": fees,
         # 诊断（不计入门禁）：冻结第一门的判据是 NAV / 成交 / 候选集 / 退出判定，
@@ -624,7 +641,7 @@ def _compare(out_dir: Path, *, arm_a: str, arm_b: str,
         "orders_diagnostic": orders_result,
         "ok": bool(nav_result["ok"] and trades_result["ok"] and intent_result["ok"]
                    and all(item["ok"] for item in self_check.values())
-                   and (band_result is None or band_result["ok"])),
+                   and band_ok),
     }
     _write_json(out_dir / "comparison.json", payload)
     return payload

@@ -35,6 +35,14 @@ Status: implemented — 门禁与待启动清单已落地；真实重跑未启�
   非有限读数原样保留在 `readings_gb`，位置记入 `non_finite_indices`，`minimum_gb` 置 `None`。
 - `_resource_snapshot()` 输出 `memory_status` / `gpu_status`（`ok`/`insufficient`/`unknown`），
   `free_memory_gb` 在未知时为 `None`，`satisfied` 只在三者实证通过时为真。
+B.2 的候选集断言是三态且证据完整才通过：`band_equivalence()` 接收
+`required_days`（必须覆盖的完整日集合），返回 `status` ∈ {`pass`, `fail`, `incomplete`}
+与 `reason`。缺任何一天的占用事实 → `incomplete` / `missing_occupied_evidence`；
+`required_days` 为空 → `incomplete` / `empty_required_days`；证据完整但有差异 →
+`fail` / `candidate_set_mismatch`。run 层还要求 `band_equivalence` 非 `None` 且
+`n_days_checked == band_expected_days`，否则整体 FAIL——「没检查」与「只检查了部分日子」
+都不放过。
+
 - `_skip_gate_decision()` 的豁免面**只有并发回测**这一条：
   `rejected_memory_unknown` → `rejected_memory_below_minimum` → `rejected_gpu_unknown`
   → `rejected_gpu_compute_busy` → `rejected_competitor_without_skip` → `competitor_only`。
@@ -74,5 +82,6 @@ GPU/内存」的窗口。因此：**真实重跑必须由主会话统一排定�
   非有限失效、采样不足失效、psutil 缺失返回 `nan`、内存/GPU 未知与不足均不可豁免、
   仅并发回测可豁免且需显式 skip。
 - **仍存在的限制**：门只在启动前采样，不能阻止启动后外部负载变化；真正的并发保护依赖
-  主会话排期。小内存合成夹具（`gate1_fixture.py`）不走真实资源门，它只验证编排与比对原语。
+  主会话排期。小内存合成夹具（`gate1_fixture.py`）不走真实资源门，它只验证编排与比对原语，
+  其输出恒带 `verdict_scope="SMOKE_NOT_GATE"`，**任何 smoke 结果都不得写成第一门 PASS**。
 - 本门通过只覆盖单折，不代表十折、跨 fold handoff 或四臂通过。
