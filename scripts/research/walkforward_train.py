@@ -133,6 +133,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lr", type=float, default=3e-4, help="AdamW lr（预注册 3e-4）")
     p.add_argument("--early_stop_metric", choices=["rank_ic", "val_loss"], default="rank_ic",
                    help="早停指标；val_loss 为降级口径，须在报告声明")
+    p.add_argument("--label_mode", choices=["excess", "absolute"], default="excess",
+                   help="训练标签口径：excess=截面超额（v2 预注册默认）；absolute=绝对收益"
+                        "（仅 beta 诊断实验变体 B 显式使用，不改变 excess 路径行为）")
     p.add_argument("--no_cache", action="store_true", help="关闭 feature memmap 缓存")
     p.add_argument("--cache_dir", default=None, help="缓存根目录")
     p.add_argument("--rebuild_cache", action="store_true", help="强制重建缓存")
@@ -164,8 +167,12 @@ def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, argparse.Namespa
 def build_fold_args(base: argparse.Namespace, fold: Fold, *, seed: int, patience: int,
                     epochs: int, lr: float, batch_size: int, num_workers: int,
                     max_codes: int | None = None,
-                    max_windows_per_code: int | None = DEFAULT_MAX_WINDOWS_PER_CODE) -> argparse.Namespace:
-    """在 train 参数基础上写死单折窗口与预注册超参（生产口径）。"""
+                    max_windows_per_code: int | None = DEFAULT_MAX_WINDOWS_PER_CODE,
+                    label_mode: str = "excess") -> argparse.Namespace:
+    """在 train 参数基础上写死单折窗口与预注册超参（生产口径）。
+
+    ``label_mode`` 缺省 ``excess``（v2 预注册口径）；仅诊断实验显式传 ``absolute``。
+    """
     args = argparse.Namespace(**vars(base))
     args.train_start = fold.train_start
     args.train_end = fold.train_end
@@ -185,7 +192,7 @@ def build_fold_args(base: argparse.Namespace, fold: Fold, *, seed: int, patience
     args.max_windows_per_code = max_windows_per_code
     args.normalize = "relative"
     args.rolling_scope = "e5"
-    args.label_mode = "excess"
+    args.label_mode = label_mode
     args.scheduler = "CosineWarmup"
     args.warmup_epochs = 3
     args.cs_rank = True
@@ -367,7 +374,8 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     args = build_fold_args(base_args, fold, seed=opts.seed, patience=opts.patience,
                            epochs=opts.epochs, lr=opts.lr, batch_size=opts.batch_size,
                            num_workers=opts.num_workers, max_codes=opts.max_codes,
-                           max_windows_per_code=windows_cap)
+                           max_windows_per_code=windows_cap,
+                           label_mode=getattr(opts, "label_mode", "excess"))
     suffix = opts.run_suffix if opts.run_suffix is not None else f"_s{opts.seed}"
     # --out-root 缺省时按折集取默认目录（d0 保持 logs/walkforward 不变）。
     out_root = opts.out_root or DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set]
