@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import unittest
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 
 from backtest_core.contracts import (
@@ -34,6 +34,7 @@ from backtest.cnn_adapter.batched_v2 import (
     BatchedEpisodeBook,
     BatchedOrdersStrategy,
     BatchedPolicyV2,
+    EpisodeState,
     classify_zero_request,
     tranche_weights,
 )
@@ -498,6 +499,226 @@ class TestNoEpisodeExitBranch(unittest.TestCase):
         self.assertEqual(len(sells), 1)
         self.assertEqual(sells[0].shares, 800)
         self.assertEqual(sells[0].instrument_id, "AAA")
+
+
+class TestCarryExitSlicing(unittest.TestCase):
+    """carry（无 episode）持仓必须走同一套退出状态机，不得静默降级为整仓卖出。"""
+
+    def test_carry_position_honours_exit_tranches_two(self):
+        adapter = _FixedAdapter({"AAA": 0.1, "ZZZ": 9.0})
+        policy = BatchedPolicyV2(tranches=1, entry_band=1, exit_rank=1, exit_tranches=2,
+                                 exit_interval=3, max_holdings=1)
+        strategy = BatchedOrdersStrategy(adapter, policy)
+        orders = _orders(strategy, day=DAYS[0], account=_AccountView({"AAA": 1_500}))
+        sells = [order for order in orders if order.side is Side.SELL]
+        self.assertEqual(len(sells), 1)
+        self.assertEqual(sells[0].shares, 700)
+        self.assertNotEqual(sells[0].shares, 1_500)
+        episode = strategy.book.episode("AAA")
+        self.assertIsNotNone(episode)
+        self.assertTrue(episode.carry)
+        self.assertEqual(episode.exit_leg_a_target, 700)
+        self.assertEqual(episode.tranches_issued, 0)  # carry 不产生建仓腿
+        self.assertEqual(strategy.counters["carry_episode_count"], 1)
+
+    def test_carry_episode_keeps_half_exit_progress_across_days(self):
+        """half-exit 状态不得被重建或重置：同一 episode 跨日复用。"""
+        adapter = _FixedAdapter({"AAA": 0.1, "ZZZ": 9.0})
+        policy = BatchedPolicyV2(tranches=1, entry_band=1, exit_rank=1, exit_tranches=2,
+                                 exit_interval=3, max_holdings=1)
+        strategy = BatchedOrdersStrategy(adapter, policy)
+        first = _orders(strategy, day=DAYS[0], account=_AccountView({"AAA": 1_500}))
+        episode = strategy.book.episode("AAA")
+        strategy.on_update(_update(phase=ExecutionPhase.TERMINAL, order_id=first[0].order_id,
+                                   trading_date=DAYS[0], status="filled"))
+        filled = _state(cash=0.0, positions={"AAA": 1_500.0})
+        after = _state(cash=6_994.99, positions={"AAA": 800.0})
+        strategy.on_update(_update(phase=ExecutionPhase.FILL, order_id=first[0].order_id,
+                                   trading_date=DAYS[1],
+                                   trade=_sell_trade(order_id=first[0].order_id, shares=700,
+                                                     day=DAYS[1]),
+                                   pre=filled, post=after))
+        strategy.on_update(_update(phase=ExecutionPhase.TERMINAL, order_id=first[0].order_id,
+                                   trading_date=DAYS[1], status="filled", pre=after, post=after))
+        self.assertIs(strategy.book.episode("AAA"), episode)
+        self.assertEqual(episode.exit_filled_shares, 700)
+        self.assertEqual(episode.exit_leg_a_completed_index, 1)
+        self.assertEqual(strategy.counters["carry_episode_count"], 1)
+
+    def test_carry_episode_single_tranche_still_sells_whole_position(self):
+        adapter = _FixedAdapter({"AAA": 0.1, "ZZZ": 9.0})
+        policy = BatchedPolicyV2(tranches=1, entry_band=1, exit_rank=1, exit_tranches=1,
+                                 max_holdings=1)
+        strategy = BatchedOrdersStrategy(adapter, policy)
+        orders = _orders(strategy, day=DAYS[0], account=_AccountView({"AAA": 1_500}))
+        sells = [order for order in orders if order.side is Side.SELL]
+        self.assertEqual([order.shares for order in sells], [1_500])
+
+
+class TestEpisodeLifecycle(unittest.TestCase):
+    """``_reconcile`` 两侧边界：权益占位必须保留，已平仓且余批取消必须关闭。"""
+
+    def _seed_episode(self, book: BatchedEpisodeBook) -> EpisodeState:
+        episode = book.open_episode("AAA", episode_id="AAA#0")
+        episode.start_index = 0
+        episode.tranches_issued = 1
+        episode.tranches_settled = 1
+        episode.tranches_filled = 1
+        episode.filled_shares = 100
+        return episode
+
+    def test_occupancy_keeps_episode_after_flat_snapshot(self):
+        """送转权益未上市：``held==0`` 但仍在 occupancy → 必须保留 episode 与进度。"""
+        book = BatchedEpisodeBook()
+        adapter = _FixedAdapter({"AAA": 3.0, "BBB": 2.0})
+        policy = BatchedPolicyV2(tranches=2, entry_band=1, exit_rank=60, max_holdings=1)
+        strategy = BatchedOrdersStrategy(adapter, policy, occupancy=_Occupancy({"AAA"}),
+                                        book=book)
+        episode = self._seed_episode(book)
+        episode.exit_started = True
+        episode.exit_leg_a_target = 50
+        book.on_snapshot(_state(positions={}))
+        strategy._reconcile(_AccountView({}))
+        self.assertIs(book.episode("AAA"), episode)
+        self.assertTrue(episode.exit_started)
+        self.assertEqual(episode.exit_leg_a_target, 50)
+
+    def test_abandoned_flat_episode_is_closed(self):
+        """``abandoned`` + 平仓 + 无 occupancy：剩余腿永不到点，必须关闭而非占槽。"""
+        book = BatchedEpisodeBook()
+        adapter = _FixedAdapter({"AAA": 3.0, "BBB": 2.0})
+        policy = BatchedPolicyV2(tranches=2, entry_band=1, exit_rank=60, max_holdings=1)
+        strategy = BatchedOrdersStrategy(adapter, policy, book=book)
+        episode = self._seed_episode(book)
+        episode.mark_abandoned()
+        book.on_snapshot(_state(positions={}))
+        strategy._reconcile(_AccountView({}))
+        self.assertIsNone(book.episode("AAA"))
+        self.assertEqual(strategy.counters["episode_closed_after_flat"], 1)
+
+    def test_closed_episode_frees_slot_for_next_candidate(self):
+        """关闭后名额立即释放：``max_holdings=1`` 下 BBB 必须能买入。"""
+        book = BatchedEpisodeBook()
+        adapter = _FixedAdapter({"AAA": 1.0, "BBB": 3.0})  # BBB 名次 1，AAA 名次 2
+        policy = BatchedPolicyV2(tranches=2, entry_band=1, exit_rank=60, max_holdings=1)
+        strategy = BatchedOrdersStrategy(adapter, policy, book=book)
+        episode = self._seed_episode(book)
+        episode.mark_abandoned()
+        book.on_snapshot(_state(positions={}))
+        orders = _orders(strategy, day=DAYS[0], account=_AccountView({}))
+        buys = [order for order in orders if order.side is Side.BUY]
+        self.assertEqual([order.instrument_id for order in buys], ["BBB"])
+        self.assertIsNone(book.episode("AAA"))
+
+    def test_live_episode_waiting_for_continuation_is_kept(self):
+        """未放弃、未到点的续建腿仍有未来：``settled<tranches`` 且持仓非空 → 保留。"""
+        book = BatchedEpisodeBook()
+        adapter = _FixedAdapter({"AAA": 3.0})
+        policy = BatchedPolicyV2(tranches=2, interval=3, entry_band=1, exit_rank=60,
+                                 max_holdings=1)
+        strategy = BatchedOrdersStrategy(adapter, policy, book=book)
+        episode = self._seed_episode(book)
+        book.on_snapshot(_state(positions={"AAA": 100.0}))
+        strategy._reconcile(_AccountView({"AAA": 100}))
+        self.assertIs(book.episode("AAA"), episode)
+        self.assertFalse(episode.abandoned)
+
+    def test_carry_episode_closed_when_flat(self):
+        """carry episode 没有建仓腿，平仓后必须关闭（不能等 ``settled >= tranches``）。"""
+        book = BatchedEpisodeBook()
+        adapter = _FixedAdapter({"AAA": 3.0})
+        policy = BatchedPolicyV2(tranches=2, entry_band=1, exit_rank=1, exit_tranches=2,
+                                 max_holdings=1)
+        strategy = BatchedOrdersStrategy(adapter, policy, book=book)
+        _orders(strategy, day=DAYS[0], account=_AccountView({"AAA": 1_500}))
+        episode = book.episode("AAA")
+        self.assertTrue(episode.carry)
+        book.on_snapshot(_state(positions={}))
+        strategy._reconcile(_AccountView({}))
+        self.assertIsNone(book.episode("AAA"))
+
+
+class TestEventIdempotence(unittest.TestCase):
+    """全事件幂等：重复/晚到的 FILL 与 SNAPSHOT 都不得回退快照。"""
+
+    def _strategy(self) -> BatchedOrdersStrategy:
+        adapter = _FixedAdapter({"AAA": 3.0})
+        policy = BatchedPolicyV2(tranches=1, entry_band=1, exit_rank=600, max_holdings=1)
+        return BatchedOrdersStrategy(adapter, policy)
+
+    def test_late_duplicate_fill_does_not_rewind_snapshot(self):
+        strategy = self._strategy()
+        first = _orders(strategy, day=DAYS[0], account=_AccountView({}))
+        order_id = first[0].order_id
+        episode = strategy.book.episode("AAA")
+        empty = _state()
+        after100 = _state(cash=995_000.0, positions={"AAA": 100.0})
+        after200 = _state(cash=990_000.0, positions={"AAA": 200.0})
+        trade1 = _buy_trade(order_id=order_id, shares=100, day=DAYS[0])
+        u1 = _update(phase=ExecutionPhase.FILL, order_id=order_id, trading_date=DAYS[0],
+                     trade=trade1, pre=empty, post=after100)
+        # 第二笔成交必须有独立 fill_id（同一 fill_id 属重复投递，不是第二笔成交）
+        trade2 = replace(trade1, fill_id=f"{order_id}:attempt:1:fill:2")
+        _UPDATE_SEQ[0] += 1
+        u2 = ExecutionUpdate(
+            event_id=f"test:execution:{_UPDATE_SEQ[0]}", sequence_no=_UPDATE_SEQ[0],
+            phase=ExecutionPhase.FILL, trading_date=DAYS[0], episode_id=None,
+            order_id=order_id, attempt_id=f"{order_id}:attempt:1",
+            fill_id=trade2.fill_id, trade=trade2, pre_state=after100, post_state=after200,
+            cash_delta=after200.cash - after100.cash)
+        strategy.on_update(u1)
+        strategy.on_update(u2)
+        self.assertEqual(strategy.book.hold_state("AAA").shares, 200)
+        self.assertEqual(episode.filled_shares, 200)
+        before = strategy.counters["duplicate_event_count"]
+        strategy.on_update(u1)  # 旧事件晚到重投
+        self.assertEqual(strategy.book.hold_state("AAA").shares, 200)
+        self.assertEqual(episode.filled_shares, 200)
+        self.assertEqual(strategy.counters["duplicate_event_count"], before + 1)
+
+    def test_duplicate_snapshot_without_order_id_does_not_rewind(self):
+        strategy = self._strategy()
+        snapshot = _update(phase=ExecutionPhase.SNAPSHOT, order_id=None, trading_date=DAYS[0],
+                           pre=_state(positions={"AAA": 100.0}),
+                           post=_state(positions={"AAA": 100.0}))
+        newer = _update(phase=ExecutionPhase.SNAPSHOT, order_id=None, trading_date=DAYS[0],
+                        pre=_state(positions={"AAA": 100.0}),
+                        post=_state(positions={"AAA": 300.0}))
+        strategy.on_update(snapshot)
+        strategy.on_update(newer)
+        self.assertEqual(strategy.book.hold_state("AAA").shares, 300)
+        strategy.on_update(snapshot)  # 同 event_id/sequence_no 重投（order_id/fill_id 皆 None）
+        self.assertEqual(strategy.book.hold_state("AAA").shares, 300)
+        self.assertEqual(strategy.counters["duplicate_event_count"], 1)
+
+    def test_stale_snapshot_with_earlier_sequence_does_not_rewind(self):
+        """不同 event_id 但序号更早的快照晚到：同样不得回退持仓。"""
+        strategy = self._strategy()
+        earlier = _update(phase=ExecutionPhase.SNAPSHOT, order_id=None, trading_date=DAYS[0],
+                          pre=_state(positions={"AAA": 100.0}),
+                          post=_state(positions={"AAA": 100.0}))
+        later = _update(phase=ExecutionPhase.SNAPSHOT, order_id=None, trading_date=DAYS[0],
+                        pre=_state(positions={"AAA": 100.0}),
+                        post=_state(positions={"AAA": 400.0}))
+        strategy.on_update(later)
+        strategy.on_update(earlier)  # 更早的序号，晚到
+        self.assertEqual(strategy.book.hold_state("AAA").shares, 400)
+        self.assertEqual(strategy.counters["stale_snapshot_count"], 1)
+
+    def test_conflicting_sequence_for_same_event_id_raises(self):
+        strategy = self._strategy()
+        good = _update(phase=ExecutionPhase.SNAPSHOT, order_id=None, trading_date=DAYS[0],
+                       pre=_state(positions={"AAA": 100.0}),
+                       post=_state(positions={"AAA": 100.0}))
+        strategy.on_update(good)
+        from backtest_core.contracts import ExecutionUpdate
+        conflicting = ExecutionUpdate(
+            event_id=good.event_id, sequence_no=good.sequence_no + 100,
+            phase=good.phase, trading_date=good.trading_date, episode_id=None,
+            order_id=None, attempt_id=None, fill_id=None, trade=None,
+            pre_state=good.pre_state, post_state=good.post_state, cash_delta=0.0)
+        with self.assertRaisesRegex(ValueError, "different sequence_no"):
+            strategy.on_update(conflicting)
 
 
 if __name__ == "__main__":

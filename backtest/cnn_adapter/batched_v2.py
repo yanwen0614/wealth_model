@@ -138,6 +138,7 @@ class EpisodeState:
     exit_trigger_index: int | None = None
     exit_tranches_issued: int = 0
     abandoned: bool = False
+    carry: bool = False
     unfilled_count: int = 0
     zero_request_reason: str | None = None
     _fill_ids: set[str] = field(default_factory=set, repr=False)
@@ -699,6 +700,8 @@ class BatchedOrdersStrategy:
         self._rank_cache: dict[date, dict[str, int]] = {}
         self._episode_cycle: dict[str, int] = {}
         self._order_seq = 0
+        self._seen_events: set[tuple[str, int]] = set()
+        self._last_snapshot_seq = 0
         self._counters: dict[str, int] = {
             "buy_order_count": 0,
             "sell_order_count": 0,
@@ -707,6 +710,10 @@ class BatchedOrdersStrategy:
             "zero_request_waits": 0,
             "scaled_budget_count": 0,
             "exit_retry_count": 0,
+            "carry_episode_count": 0,
+            "episode_closed_after_flat": 0,
+            "duplicate_event_count": 0,
+            "stale_snapshot_count": 0,
         }
 
     # -- 只读属性 -------------------------------------------------------
@@ -751,7 +758,7 @@ class BatchedOrdersStrategy:
         # 策略回调的 account 是 AccountView：持仓事实进 book，成为唯一持仓来源
         self._book.on_snapshot(account)
         ranks = self._ranks(trading_date)
-        self._reconcile()
+        self._reconcile(account)
         sells = self._exit_orders(index, ranks, account)
         buys = self._entry_orders(index, ranks, account)
         self._counters["sell_order_count"] += len(sells)
@@ -787,21 +794,41 @@ class BatchedOrdersStrategy:
         self._order_seq += 1
         return f"{episode.episode_id}:{side}:{tranche}:{self._order_seq}"
 
+    def _next_episode_id(self, code: str) -> str:
+        """每轮 episode 用递增序号；跳过已被占用（含外部 seed）的 id，避免 id 复用。"""
+        while True:
+            cycle = self._episode_cycle.get(code, 0)
+            self._episode_cycle[code] = cycle + 1
+            candidate = f"{code}#{cycle}"
+            if not any(episode.episode_id == candidate for episode in self._book.episodes):
+                return candidate
+
     # -- 退出 -----------------------------------------------------------
+
+    def _adopt_carry_episodes(self, account: Any) -> None:
+        """为「有持仓但没有 episode」的代码建立 carry episode（跨折携带 / 送转上市）。
+
+        为什么必须建 episode 而不是直接整仓卖出：``exit_tranches=2`` 的分片是
+        **policy 语义**，不能因为「这只股票不是本轮买入的」就静默降级为一次性清仓
+        （那会让 ``exit_tranches=2`` 在 carry 场景等价于 ``exit_tranches=1``）。
+        carry episode 不产生任何建仓腿（``tranches_issued=0``），只走退出状态机；
+        ``carry=True`` 标记来源，供证据与报告区分，不影响退出判定。
+        """
+        for code in self._held_codes(account):
+            if self._book.episode(code) is not None:
+                continue
+            cycle = self._episode_cycle.get(code, 0)
+            self._episode_cycle[code] = cycle + 1
+            episode = self._book.open_episode(code, episode_id=self._next_episode_id(code))
+            episode.carry = True
+            episode.start_index = -1
+            self._counters["carry_episode_count"] += 1
 
     def _exit_orders(self, index: int, ranks: Mapping[str, int], account: Any) -> list[OrderIntent]:
         policy = self._policy
-        episode_codes = set(self._book.codes)
+        self._adopt_carry_episodes(account)
         orders: list[OrderIntent] = []
-        # 无 episode 的持仓（跨折携带 / 送转上市）走同一退出阈值（note B.3 #6）
-        for code in self._held_codes(account):
-            if code in episode_codes:
-                continue
-            if ranks.get(code, 0) > policy.exit_rank:
-                held = self._held(account, code)
-                if held > 0:
-                    orders.append(OrderIntent(instrument_id=code, side=Side.SELL, shares=held))
-        for code in sorted(episode_codes):
+        for code in sorted(self._book.codes):
             episode = self._book.episode(code)
             assert episode is not None
             held = self._held(account, code)
@@ -942,7 +969,7 @@ class BatchedOrdersStrategy:
         for code in candidates:
             cycle = self._episode_cycle.get(code, 0)
             self._episode_cycle[code] = cycle + 1
-            episode = self._book.open_episode(code, episode_id=f"{code}#{cycle}")
+            episode = self._book.open_episode(code, episode_id=self._next_episode_id(code))
             episode.start_index = index
             episode.episode_target = episode_target
             opened.append(episode)
@@ -993,34 +1020,72 @@ class BatchedOrdersStrategy:
 
     # -- 收尾 -----------------------------------------------------------
 
-    def _reconcile(self) -> None:
-        """只在**明确证据**下删 episode。
+    def _occupied_codes(self, account: Any | None = None) -> set[str]:
+        """外部占用集 = 已上市持仓 ∪ ``occupancy.occupied_codes``（含未上市权益）。"""
+        return self._externally_occupied(account)
 
-        - 首腿结束（TERMINAL）且**零成交**、快照确认无持仓 → 取消剩余腿并删除
-          （note A.6 #1；不设冷却，code 当日起可重新成为候选）；
-        - 曾成交但快照已无持仓（清仓 / 送转后权益未上市前无持仓）→ 删除
-          （note A.4 #1）；仍在等后续批次或仍有在途订单的不删（A.6 #3/#5）。
+    def _externally_occupied(self, account: Any | None) -> set[str]:
+        """episode 之外的占用来源：已上市持仓 ∪ ``occupancy``（含未上市权益）。
+
+        与 :meth:`_occupied`（名额计数用，内含 episode 自身）区分：判断「该 code 是否
+        仍被任何**外部**事实占用」时不能把 episode 自己算进去，否则永远为真。
         """
+        occupied: set[str] = set()
+        if account is not None:
+            occupied.update(self._held_codes(account))
+        if self._occupancy is not None:
+            occupied.update(self._occupancy.occupied_codes)
+        return occupied
+
+    def _reconcile(self, account: Any | None = None) -> None:
+        """只在**明确证据**下删 episode；两个方向的边界都是硬约束。
+
+        关闭需要同时满足（缺一不可）：
+
+        1. 快照已知且 ``hold.is_flat``（无已上市持仓）；
+        2. 该 code **不在** ``occupancy.occupied_codes``——未上市送转权益仍占名额，
+           此时下一天权益可能转为持仓，必须保留 episode 与退出进度（note A.4 #2）；
+        3. 无在途建仓腿（``tranches_issued <= tranches_settled``）且无在途退出腿；
+        4. **不会再有新事件改变持仓或进度**：以下任一成立即可
+           - ``tranches_settled >= tranches``：建仓腿全部结束；
+           - ``abandoned``：剩余建仓腿已被取消（note A.6 #5），不会再发也不会结束；
+           - ``carry``：carry episode 没有建仓腿，只有退出腿；
+           - ``tranches_settled >= 1 and filled_shares == 0``：首腿零成交即终止
+             （note A.6 #1）；
+           - ``exit_started`` 且无在途退出腿：退出已走完。
+
+        第 4 条必须显式认 ``abandoned`` / ``carry``：它们的剩余腿永远不会结束，
+        只等 ``settled >= tranches`` 会永久占槽（P1 反例）。
+        """
+        policy = self._policy
+        occupied = self._occupied_codes(account)
         for code in list(self._book.codes):
             episode = self._book.episode(code)
             assert episode is not None
             hold = self._book.hold_state(code)
-            if not hold.known:
+            if not hold.known or not hold.is_flat:
                 continue
-            if not hold.is_flat:
-                continue
+            if code in occupied:
+                continue  # 未上市权益仍占位：保留 episode 与退出进度
             if self._has_inflight_exit(episode):
                 continue
             if episode.tranches_issued > episode.tranches_settled:
                 continue  # 建仓腿在途：等回报，不删
-            if episode.filled_shares == 0:
-                if episode.tranches_settled >= 1:
-                    self._counters["episode_deleted_after_reject"] += 1
-                    self._book.close_episode(code)
-                continue
-            # 曾成交且现已空仓：确认没有后续建仓腿未发时才算结束
-            if episode.tranches_settled >= self._policy.tranches or episode.exit_started:
+            terminal_entry = (
+                episode.tranches_settled >= policy.tranches
+                or episode.abandoned
+                or episode.carry
+                or (episode.tranches_settled >= 1 and episode.filled_shares == 0)
+                or episode.exit_started
+            )
+            if not terminal_entry:
+                continue  # 仍在等后续建仓腿
+            if episode.filled_shares == 0 and not episode.carry:
+                self._counters["episode_deleted_after_reject"] += 1
                 self._book.close_episode(code)
+                continue
+            self._counters["episode_closed_after_flat"] += 1
+            self._book.close_episode(code)
 
     # -- 观察者入口（成交/终态是唯一推进点） ------------------------------
 
@@ -1033,12 +1098,52 @@ class BatchedOrdersStrategy:
         """
         from backtest_core.contracts.execution_feedback import ExecutionPhase
 
+        # 全事件幂等：``event_id``/``sequence_no`` 是 core 的稳定键，且 SNAPSHOT 的
+        # order_id/fill_id 都是 None，只有这对键能覆盖全部阶段。重复投递必须在**修改
+        # 任何状态与快照之前**丢弃——否则旧 FILL 的 ``post_state`` 会把持仓回退，
+        # 而 fill 计数因 fill_id 去重仍是正确的，形成「计数对、持仓错」的静默漂移。
+        if self._is_duplicate_event(update):
+            return
         phase = update.phase
         if phase is ExecutionPhase.FILL:
             self._apply_fill(update)
         elif phase is ExecutionPhase.TERMINAL:
             self._apply_terminal(update)
+        self._apply_snapshot(update)
+
+    def _apply_snapshot(self, update: Any) -> None:
+        """按 ``sequence_no`` 单调推进持仓快照：晚到的旧快照不得回退持仓。
+
+        core 的 ``sequence_no`` 在同一 run 内随每次回调严格递增，因此「序号更小」=
+        「更早的事实」。仅按 ``event_id`` 去重不足以挡住「另一个更早事件晚到」的情形，
+        这里补一层单调守卫（两者同时存在才完整）。
+        """
+        sequence_no = int(update.sequence_no)
+        if sequence_no < self._last_snapshot_seq:
+            self._counters["stale_snapshot_count"] += 1
+            return
+        self._last_snapshot_seq = sequence_no
         self._book.on_snapshot(update.post_state)
+
+    def _is_duplicate_event(self, update: Any) -> bool:
+        """按 ``(event_id, sequence_no)`` 去重；同一 event_id 不同序号视为矛盾并显式失败。"""
+        event_id = getattr(update, "event_id", None)
+        sequence_no = getattr(update, "sequence_no", None)
+        if not isinstance(event_id, str) or not event_id.strip():
+            raise ValueError(f"execution update requires a non-empty event_id, got {event_id!r}")
+        if isinstance(sequence_no, bool) or not isinstance(sequence_no, int):
+            raise ValueError(  # noqa: TRY004
+                f"execution update requires an int sequence_no, got {sequence_no!r}")
+        key = (event_id, sequence_no)
+        if key in self._seen_events:
+            self._counters["duplicate_event_count"] += 1
+            return True
+        if any(existing_id == event_id for existing_id, _ in self._seen_events):
+            raise ValueError(
+                f"event_id {event_id!r} re-delivered with a different sequence_no "
+                f"({sequence_no!r}); event identity is contradictory")
+        self._seen_events.add(key)
+        return False
 
     def _apply_fill(self, update: Any) -> None:
         trade = update.trade

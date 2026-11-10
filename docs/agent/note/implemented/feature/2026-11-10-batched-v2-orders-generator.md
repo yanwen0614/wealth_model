@@ -66,6 +66,33 @@ C1–C5 不以替身断言通过：C1 用真实引擎同时捕获策略侧 `Acco
 `ExecutionLedgerObserver` 跑真实引擎，并构造「丢 TERMINAL」「仅 FILL 事件」两个反事实
 负例，断言对账必须失败。
 
+### 6. 生命周期：关闭条件两侧都是硬边界
+
+`_reconcile` 关闭 episode 需要**同时**满足：快照已知且平仓、该 code 不在
+`occupancy.occupied_codes`（未上市送转权益仍占名额，保留 episode 与退出进度）、无在途
+建仓腿、无在途退出腿，且「不会再有新事件」——`settled >= tranches`、`abandoned`、
+`carry`、首腿零成交、或已进入退出，任一成立即可。
+
+必须显式认 `abandoned` 与 `carry`：它们的剩余建仓腿**永远不会结束**，只等
+`settled >= tranches` 会让 episode 永久占槽，`max_holdings` 满额后新候选无法买入。
+反向也不能统一删除：`occupancy` 仍有该 code 时必须保留，否则权益上市当日退出进度丢失。
+
+### 7. 全事件幂等：先丢弃重复事件，再改状态与快照
+
+`on_update` 在任何状态推进与 `on_snapshot` 之前按 `(event_id, sequence_no)` 去重，
+并对快照额外做 `sequence_no` 单调守卫。只按 `fill_id` 去重不够：它保住了
+`filled_shares`，却挡不住旧事件的 `post_state` 覆盖当前快照，形成「计数对、持仓错」的
+静默漂移。SNAPSHOT 阶段的 `order_id`/`fill_id` 都是 `None`，只有全事件键能覆盖。
+同一 `event_id` 配不同 `sequence_no` 属身份矛盾，显式失败而非静默接受。
+
+### 8. carry 持仓走同一退出状态机
+
+无 episode 但账户有持仓（跨折携带 / 送转上市）时，`orders_for` 先为该 code 建立
+`carry=True` 的 episode（`tranches_issued=0`，不产生任何建仓腿），再走与普通持仓完全
+相同的退出判定。这样 `exit_tranches=2` 在 carry 场景同样生效（1500 → A 腿 700），
+不会静默降级为整仓 1500。carry episode 的 `episode_id` 也走递增序号，不复用已关闭
+episode 的 id。
+
 ## Alternatives considered
 
 | 备选 | 落败原因 |
@@ -77,17 +104,25 @@ C1–C5 不以替身断言通过：C1 用真实引擎同时捕获策略侧 `Acco
 | 用 25,000 元做最小下单额 / 小单过滤 | note 表项 11 与 §7 明确它只是佣金下限绑定分界；据此改预算等于未经授权新增交易规则 |
 | 在 `orders_for` 里用「当日 filled 已够」推断 `leg_a_completed_index` | 该推断依赖策略回调时机，观察者路径拿不到同日信号索引；改由 FILL 更新写入才两路径一致 |
 | 用 `(side, instrument_id, execution_time)` 唯一化做层 2 匹配 | 同码同向同开盘可有多张订单（分批、同日多 episode），该键不唯一 |
+| 只按 `fill_id` 去重而不做全事件去重 | `filled_shares` 正确但旧 `post_state` 覆盖新快照，持仓回退且无告警 |
+| carry 持仓直接整仓卖出并声明「不支持分批退出」 | 会让 `exit_tranches=2` 在 carry 场景静默等价于 `1`；同一 policy 在不同持仓来源下语义不一致 |
+| `_reconcile` 统一保留或统一删除 | 两方向各有硬边界：`occupancy` 占位必须保留，`abandoned` 平仓必须关闭；统一规则必然错一侧 |
 
 ## Consequences
 
 - `tranches_issued > tranches_settled` 成为「有在途腿」的唯一判据，`abandoned` 也不再
   由「全部批次已发出」单独置位，而由「续建腿资格复核失败」置位（note A.6 #5）。
 - 首腿被拒（零成交 + 快照空仓）即删 episode 并允许当日重试，不设冷却（note A.6 #1）。
-  因 order_id 带递增序号，同一 code 的多次重建不会撞 id。
-- `ExitOnlyStrategy` / 带外持仓（无 episode）仍走「按 `exit_rank` 全量卖出」分支；
-  该分支不做分片，也不计入任何 episode 腿。
+  因 order_id 带递增序号、episode_id 跳过已知占用，同一 code 的多次重建不会撞 id。
+- `_reconcile` 认 `abandoned` 关闭后，`max_holdings` 名额当日释放；被关闭 code 若仍在
+  `entry_band` 内会被当日重新开箱（新 `episode_id`），与「不设冷却」一致。
+- 观察者路径新增两个计数器：`duplicate_event_count`（重复投递）、
+  `stale_snapshot_count`（序号更早的晚到快照），均为可观测信号而非静默丢弃。
 - 尚未做：第一门（`tranches=1, exit_tranches=1` 与 v2 主档逐日逐笔等价）、四臂回测、
   `runner.py` 的策略工厂接线、`occupancy` 扇出顺序的端到端验证。本 note 只覆盖
   下单生成器与 C1–C5 契约，不代表四臂已冻结或已验收。
 - 已知缺口：`EpisodeState.note_issue` 只做 bookkeeping，日程纪律由策略层强制；若有人
   绕过 `orders_for` 手工发单，`tranches_issued` 会偏离实际订单流。
+- 已知缺口：carry episode 只有退出腿，`episode_target`/建仓腿恒为 0；若后续要报告
+  carry 的建仓归因，需要另行从历史折带入，本层不推断。
+
