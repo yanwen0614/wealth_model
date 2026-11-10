@@ -1,6 +1,8 @@
 # 第一门真实 F10 重跑：待启动清单
 
-状态：**未启动**（资源门不满足）。本文件只写「资源满足后可直接照抄执行」的命令全文与验收口径。
+状态：**已执行并通过（F10 单折，2026-11-11 06:45–06:50）**。
+真实运行 ``REAL_EXITCODE=0``、``verdict=PASS``、``arm_identity_ok=true``；产物在 ``logs/gate1/``。
+本文件保留「可照抄复跑」的命令全文与验收口径，供复核与后续折复用（复跑会覆盖同名产物）。
 
 > 本文是权威版本（`docs/` 入库）。运行期副本在 `logs/gate1/PENDING_START.md`
 > （`logs/*` 被 gitignore，仅作本地指针，内容与本文件一致）。
@@ -169,6 +171,35 @@ B.3 #4（预算分母）/#5（同日多单现金竞争）逐条说明；若股�
 `trades`/`intents` 上表现为 FAIL。
 
 任一不满足即 FAIL，必须按冻结 note B.3 的 13 条逐条归因，**不得**写成「分批的效应」。
+
+## 6.5 首次执行结果（F10，2026-11-11）
+
+| 项 | A 臂（v2 主档） | B 臂（tranches=1 退化） |
+|---|---|---|
+| config_hash | `05a0fba47490aa7b3771f730269940f51abef387` | `de1b3a8168825fa970a8b3978bbaa9d170ef3636` |
+| annualized_return | 0.09729578268921402 | 0.09729578268921402 |
+| total_return | 0.04953032011599978 | 0.04953032011599978 |
+| n_trades | 162 | 162 |
+
+> 冻结 `backtest.json` 的 `excess=-0.31073235283316825` 是 `annualized_return_declared_periods`
+> 口径（0.098111…）减基准；本表 `annualized_return` 是 engine 口径（125 期，0.097296…），
+> 与 `primary.target.annualized_return_engine` 逐位一致。两者不是同一分母，不可混用。
+
+比对结果（`logs/gate1/verdict.json`）：
+
+- `nav`：126 日、`n_nav_mismatch=0`（另做独立复核：126 日 NAV IEEE-754 位模式全等）；
+- `trades`：162/162，`left_only=0`、`right_only=0`（15 字段多重集）；
+- `intents`：64 个执行日、买 82 / 卖 80、`n_mismatch=0`；
+- `band_equivalence`：`status=pass`、`n_days_checked=126 = n_days_required=126`、`missing_days=[]`；
+- `orders_diagnostic`（诊断、不进门禁）：162/162，预算位模式一致；
+- `baseline_check`：`total_return` 与 `annualized_return_engine` 对冻结产物 0 差异；
+- `arm_identity_ok=true`：A 无工厂、B 工厂为 `batched_degenerate`、B `policy` 与
+  `policy_counters` 均存在（B `buy_order_count=82`、`sell_order_count=70`、
+  `episode_closed_after_flat=70`）。
+
+**过程中两次失败运行均如实记录**：第 1 次 `ArmSpec` 漏传 factory 导致两臂同跑基线
+（空转 PASS，产物改名 `INVALID_run1_*`）；第 2 次 `arm.factory.policy` 取错对象
+（`AttributeError`，无产物）。第 3 次为有效结果。
 
 ## 7. 已知限制（不因本轮准备而改变）
 

@@ -84,4 +84,11 @@ GPU/内存」的窗口。因此：**真实重跑必须由主会话统一排定�
 - **仍存在的限制**：门只在启动前采样，不能阻止启动后外部负载变化；真正的并发保护依赖
   主会话排期。小内存合成夹具（`gate1_fixture.py`）不走真实资源门，它只验证编排与比对原语，
   其输出恒带 `verdict_scope="SMOKE_NOT_GATE"`，**任何 smoke 结果都不得写成第一门 PASS**。
+- **退化臂身份自证是 PASS 的必要条件**：`verdict.json.arm_identity` 要求
+  「A 无工厂 / B 工厂为 `batched_degenerate` / B `policy` 存在 / B `policy_counters` 存在」
+  四项全真，任一不成立即 FAIL。缺了这条，`ArmSpec` 漏传 factory 时两臂会跑同一策略、
+  比对「完全一致」，产出空转 PASS（2026-11-11 首次真实运行即发生，已修）。
+- 首折 F10 已通过（126 日 NAV 逐位一致、162/162 成交一致、B.2 全 126 日 pass、
+  身份自证通过）。结果与复跑命令见 `docs/agent/gate1-f10-pending-start-20261111.md`
+  §6.5；产物在 `logs/gate1/`（不入库）。
 - 本门通过只覆盖单折，不代表十折、跨 fold handoff 或四臂通过。
