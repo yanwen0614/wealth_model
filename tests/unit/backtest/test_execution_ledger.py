@@ -71,9 +71,11 @@ def _trade(*, status: EventStatus = EventStatus.FILLED, side: Side = Side.BUY,
 
 
 def _fill_update(sequence_no: int = 1, fill_id: str = "f1") -> ExecutionUpdate:
-    pre = _state()
-    post = _state(cash=0.0, positions={"AAA": 100})
+    """真实形状的 BUY FILL：现金变化 = -(amount + 三项费用)，持仓 +100。"""
     trade = _trade(fill_id=fill_id)
+    total = trade.amount + trade.commission + trade.stamp_tax + trade.transfer_fee
+    pre = _state(cash=10_000.0)
+    post = _state(cash=10_000.0 - total, positions={"AAA": 100})
     return ExecutionUpdate(
         event_id=f"run:execution:{sequence_no}", sequence_no=sequence_no,
         phase=ExecutionPhase.FILL, trading_date=DAY, episode_id="ep1", order_id="o1",
@@ -302,9 +304,19 @@ def _order_result(order_id: str, status: str = "filled", filled_shares: int = 10
 
 
 def _liquidation_rows(*, order_id: str, code: str, shares: int, fee: float = 5.0,
-                      locked: bool = False):
-    """构造 core ``_liquidate_positions`` 形状的 FILL/TERMINAL 行（无 OrderResult）。"""
+                      locked: bool = False, fill_status: EventStatus = EventStatus.FORCED_EXIT,
+                      fill_reason: ReasonCode | None = ReasonCode.FORCED_EXIT,
+                      trading_date: date = DAY):
+    """构造 core ``_liquidate_positions`` 形状的 FILL/TERMINAL 行（无 OrderResult）。
+
+    严格照 core 命名：``attempt_id = f"{order_id}:attempt:1"``、
+    ``fill_id = f"{order_id}:attempt:1:fill:1"``；FILL 的 ``status``/``reason`` 默认
+    ``forced_exit``（普通 ``filled`` SELL 不能冒充）。
+    """
     from backtest_core.contracts import AccountState
+
+    attempt_id = f"{order_id}:attempt:1"
+    fill_id = f"{attempt_id}:fill:1"
 
     def _held(quantity: int, locked_quantity: int) -> AccountState:
         return AccountState(
@@ -316,7 +328,7 @@ def _liquidation_rows(*, order_id: str, code: str, shares: int, fee: float = 5.0
         return [
             ExecutionUpdate(
                 event_id="run:execution:1", sequence_no=1, phase=ExecutionPhase.TERMINAL,
-                trading_date=DAY, episode_id=None, order_id=order_id, attempt_id=None,
+                trading_date=trading_date, episode_id=None, order_id=order_id, attempt_id=None,
                 fill_id=None, trade=None, pre_state=_held(shares, shares),
                 post_state=_held(shares, shares), cash_delta=0.0, order_status="locked",
                 reason=ReasonCode.LOCKED_POSITION.value),
@@ -324,23 +336,22 @@ def _liquidation_rows(*, order_id: str, code: str, shares: int, fee: float = 5.0
     pre = _held(shares, 0)
     post = _held(0, 0)
     trade = TradeEvent(
-        signal_time=datetime.combine(DAY, time(0), UTC),
-        execution_time=datetime.combine(DAY, time(0, 1), UTC),
+        signal_time=datetime.combine(trading_date, time(0), UTC),
+        execution_time=datetime.combine(trading_date, time(0, 1), UTC),
         instrument_id=code, side=Side.SELL, shares=shares, base_price=10.0,
         execution_price=10.0, amount=shares * 10.0, commission=fee, stamp_tax=0.0,
-        transfer_fee=0.0, slippage_cost=0.0, participation=None,
-        status=EventStatus.FORCED_EXIT, reason=ReasonCode.FORCED_EXIT,
-        order_id=order_id, fill_id=f"{order_id}:fill:1", sequence_no=1)
+        transfer_fee=0.0, slippage_cost=0.0, participation=None, status=fill_status,
+        reason=fill_reason, order_id=order_id, fill_id=fill_id, sequence_no=1)
     return [
         ExecutionUpdate(
             event_id="run:execution:1", sequence_no=1, phase=ExecutionPhase.FILL,
-            trading_date=DAY, episode_id=None, order_id=order_id,
-            attempt_id=f"{order_id}:attempt:1", fill_id=trade.fill_id, trade=trade,
+            trading_date=trading_date, episode_id=None, order_id=order_id,
+            attempt_id=attempt_id, fill_id=fill_id, trade=trade,
             pre_state=pre, post_state=post, cash_delta=post.cash - pre.cash),
         ExecutionUpdate(
             event_id="run:execution:2", sequence_no=2, phase=ExecutionPhase.TERMINAL,
-            trading_date=DAY, episode_id=None, order_id=order_id,
-            attempt_id=f"{order_id}:attempt:1", fill_id=None, trade=None,
+            trading_date=trading_date, episode_id=None, order_id=order_id,
+            attempt_id=attempt_id, fill_id=None, trade=None,
             pre_state=post, post_state=post, cash_delta=0.0, order_status="filled"),
     ]
 
@@ -400,6 +411,15 @@ class TestLedgerOrderAlignment(unittest.TestCase):
         self.assertFalse(verification.ok)
         self.assertTrue(any("fees mismatch" in error for error in verification.errors))
 
+    def test_rejected_order_without_fill_is_legal(self):
+        """无成交时 ``fill_price=None`` 是合法规则：TERMINAL(rejected) 不报错。"""
+        self._write([_snapshot_update(1), _terminal_update(2, "rejected")])
+        verification = verify_ledger(
+            self.path, expected_trades=[_order_result("o1", "rejected")])
+        self.assertTrue(verification.ok, verification.errors)
+        self.assertEqual(verification.order_alignment["aligned"], 1)
+        self.assertEqual(verification.order_alignment["fill_detail_mismatch"], 0)
+
     def test_whitelisted_liquidation_terminal_without_order_result_is_ok(self):
         """系统强平（有 FILL 且确实减仓）允许没有 OrderResult，并计入白名单计数。"""
         order_id = "run:liquidation:2026-03-02:AAA"
@@ -447,6 +467,212 @@ class TestLedgerOrderAlignment(unittest.TestCase):
             order_status="locked", reason=ReasonCode.LOCKED_POSITION.value)])
         verification = verify_ledger(self.path, expected_trades=[])
         self.assertFalse(verification.ok)
+
+    # -- P1-c（巡检反例）：layer-1 必须发现身份/价格错配，不能用层 2 相等代替 --
+
+    def test_exact_inspection_counterexample_identity_and_price_mismatch(self):
+        """巡检原样反例：OrderResult=fees 0，ledger FILL 是 BBB/sell/99。
+
+        修复前该形状返回 ``errors=[]``；现在必须在层 1 报错。
+        """
+        from backtest_core.contracts import OrderIntent, OrderResult, OrderStatus
+
+        order_id = "o1"
+        order_result = OrderResult(
+            order=OrderIntent(instrument_id="AAA", side=Side.BUY, shares=100,
+                              order_id=order_id),
+            status=OrderStatus.FILLED, filled_shares=100, fill_price=10.0, fees=0.0,
+            reason=None)
+        bad_trade = replace(_trade(), instrument_id="BBB", side=Side.SELL,
+                            execution_price=99.0, amount=9_900.0, commission=0.0,
+                            stamp_tax=0.0, transfer_fee=0.0, slippage_cost=0.0)
+        pre = _state(cash=10_000.0, positions={"BBB": 100})
+        post = _state(cash=19_900.0)
+        update = ExecutionUpdate(
+            event_id="run:execution:2", sequence_no=2, phase=ExecutionPhase.FILL,
+            trading_date=DAY, episode_id="ep1", order_id=order_id,
+            attempt_id=f"{order_id}:attempt:1", fill_id="f1", trade=bad_trade,
+            pre_state=pre, post_state=post, cash_delta=post.cash - pre.cash)
+        self._write([_snapshot_update(1), update, _terminal_update(3, "filled")])
+        verification = verify_ledger(self.path, expected_trades=[order_result])
+        self.assertFalse(verification.ok)
+        joined = " ".join(verification.errors)
+        self.assertIn("identity mismatch", joined)
+        self.assertIn("fill price mismatch", joined)
+        self.assertGreaterEqual(verification.order_alignment["fill_detail_mismatch"], 1)
+
+    def test_fill_with_wrong_instrument_or_side_is_an_error(self):
+        """反例：OrderResult 是 AAA/BUY，ledger 的 FILL 却记成 BBB/SELL。"""
+        bad_trade = replace(_trade(), instrument_id="BBB", side=Side.SELL,
+                            shares=100, amount=1_000.0)
+        pre = _state(cash=10_000.0)
+        post = _state(cash=10_000.0 - 1_005.01, positions={"AAA": 100})
+        update = ExecutionUpdate(
+            event_id="run:execution:2", sequence_no=2, phase=ExecutionPhase.FILL,
+            trading_date=DAY, episode_id="ep1", order_id="o1",
+            attempt_id="o1:attempt:1", fill_id="f1", trade=bad_trade,
+            pre_state=pre, post_state=post, cash_delta=post.cash - pre.cash)
+        self._write([_snapshot_update(1), update, _terminal_update(3, "filled")])
+        verification = verify_ledger(
+            self.path, expected_trades=[_order_result("o1", "filled", fees=5.01)])
+        self.assertFalse(verification.ok)
+        self.assertGreaterEqual(verification.order_alignment["fill_detail_mismatch"], 1)
+        joined = " ".join(verification.errors)
+        self.assertIn("identity mismatch", joined)
+        self.assertIn("BBB", joined)
+
+    def test_fill_with_wrong_execution_price_is_an_error(self):
+        """反例：只改成交价（99 而非 10）——层 2 自洽也必须在层 1 失败。"""
+        bad_trade = replace(_trade(), execution_price=99.0, amount=9_900.0,
+                            commission=5.0)
+        pre = _state(cash=10_000.0)
+        post = _state(cash=10_000.0 - 9_905.01, positions={"AAA": 100})
+        update = ExecutionUpdate(
+            event_id="run:execution:2", sequence_no=2, phase=ExecutionPhase.FILL,
+            trading_date=DAY, episode_id="ep1", order_id="o1",
+            attempt_id="o1:attempt:1", fill_id="f1", trade=bad_trade,
+            pre_state=pre, post_state=post, cash_delta=post.cash - pre.cash)
+        self._write([_snapshot_update(1), update, _terminal_update(3, "filled")])
+        verification = verify_ledger(
+            self.path, expected_trades=[_order_result("o1", "filled", fees=5.01)])
+        self.assertFalse(verification.ok)
+        joined = " ".join(verification.errors)
+        self.assertIn("fill price mismatch", joined)
+
+    def test_fill_cash_delta_inconsistent_with_amount_and_fees_is_an_error(self):
+        bad_trade = _trade()
+        pre = _state(cash=10_000.0)
+        post = _state(cash=10_000.0, positions={"AAA": 100})
+        update = ExecutionUpdate(
+            event_id="run:execution:2", sequence_no=2, phase=ExecutionPhase.FILL,
+            trading_date=DAY, episode_id="ep1", order_id="o1",
+            attempt_id="o1:attempt:1", fill_id="f1", trade=bad_trade,
+            pre_state=pre, post_state=post, cash_delta=0.0)
+        self._write([_snapshot_update(1), update, _terminal_update(3, "filled")])
+        verification = verify_ledger(
+            self.path, expected_trades=[_order_result("o1", "filled", fees=5.01)])
+        self.assertFalse(verification.ok)
+        self.assertTrue(any("cash mismatch" in error for error in verification.errors))
+
+    # -- 强平白名单必须严格核对来源 ID 全结构 --
+
+    def test_liquidation_id_with_extra_suffix_is_rejected(self):
+        """巡检反例：``...:AAA:unexpected:suffix`` 不得被当作强平。"""
+        bad_id = "run:liquidation:2026-03-02:AAA:unexpected:suffix"
+        pre = _state(cash=9_000.0, positions={"AAA": 200})
+        post = _state(cash=10_000.0)
+        trade = TradeEvent(
+            signal_time=datetime.combine(DAY, time(0), UTC),
+            execution_time=datetime.combine(DAY, time(0, 1), UTC),
+            instrument_id="AAA", side=Side.SELL, shares=100, base_price=10.0,
+            execution_price=10.0, amount=1_000.0, commission=5.0, stamp_tax=0.0,
+            transfer_fee=0.0, slippage_cost=0.0, participation=None,
+            status=EventStatus.FORCED_EXIT, reason=ReasonCode.FORCED_EXIT,
+            order_id=bad_id, fill_id=f"{bad_id}:attempt:1:fill:1", sequence_no=1)
+        self._write([
+            ExecutionUpdate(
+                event_id="run:execution:1", sequence_no=1, phase=ExecutionPhase.FILL,
+                trading_date=DAY, episode_id=None, order_id=bad_id,
+                attempt_id=f"{bad_id}:attempt:1", fill_id=trade.fill_id, trade=trade,
+                pre_state=pre, post_state=post, cash_delta=post.cash - pre.cash),
+            ExecutionUpdate(
+                event_id="run:execution:2", sequence_no=2, phase=ExecutionPhase.TERMINAL,
+                trading_date=DAY, episode_id=None, order_id=bad_id,
+                attempt_id=f"{bad_id}:attempt:1", fill_id=None, trade=None,
+                pre_state=post, post_state=post, cash_delta=0.0, order_status="filled"),
+        ])
+        verification = verify_ledger(self.path, expected_trades=[])
+        self.assertFalse(verification.ok)
+        self.assertEqual(verification.order_alignment["whitelisted_liquidation"], 0)
+
+    def test_liquidation_id_with_non_iso_date_is_rejected(self):
+        """``not-a-date`` 与 ``2026-1-2`` 都必须拒绝（严格 ISO + 原样回写）。"""
+        for bad_date in ("not-a-date", "2026-1-2"):
+            with self.subTest(bad_date=bad_date):
+                self.path.unlink(missing_ok=True)
+                order_id = f"run:liquidation:{bad_date}:AAA"
+                self._write(_liquidation_rows(order_id=order_id, code="AAA", shares=100))
+                verification = verify_ledger(self.path, expected_trades=[])
+                self.assertFalse(verification.ok)
+                self.assertEqual(verification.order_alignment["whitelisted_liquidation"], 0)
+
+    def test_liquidation_date_must_equal_event_date(self):
+        """来源 id 的日期与事件 ``trading_date`` 不一致 → 拒绝。"""
+        order_id = "run:liquidation:2024-01-02:AAA"
+        self._write(_liquidation_rows(order_id=order_id, code="AAA", shares=100,
+                                      trading_date=DAY))
+        verification = verify_ledger(self.path, expected_trades=[])
+        self.assertFalse(verification.ok)
+        self.assertEqual(verification.order_alignment["whitelisted_liquidation"], 0)
+
+    def test_plain_filled_sell_cannot_impersonate_forced_exit(self):
+        """普通 ``filled`` SELL（status=filled）不能冒充强平。"""
+        order_id = "run:liquidation:2026-03-02:AAA"
+        self._write(_liquidation_rows(order_id=order_id, code="AAA", shares=100,
+                                      fill_status=EventStatus.FILLED,
+                                      fill_reason=None))
+        verification = verify_ledger(self.path, expected_trades=[])
+        self.assertFalse(verification.ok)
+        self.assertEqual(verification.order_alignment["whitelisted_liquidation"], 0)
+
+    def test_liquidation_fill_with_non_core_attempt_or_fill_id_is_rejected(self):
+        """attempt_id/fill_id 不符合 core 命名 → 拒绝（来源必须是 core 生成，不是手抄）。
+
+        ``ExecutionUpdate`` 会校验 ``fill_id`` 与 ``trade.fill_id`` 一致，所以篡改必须
+        同时改两者（模拟手写证据），不能只改其中一个。
+        """
+        order_id = "run:liquidation:2026-03-02:AAA"
+        rows = _liquidation_rows(order_id=order_id, code="AAA", shares=100, trading_date=DAY)
+
+        def _retag(update, *, attempt_id: str, fill_id: str):
+            return replace(update, attempt_id=attempt_id, fill_id=fill_id,
+                           trade=replace(update.trade, fill_id=fill_id))
+
+        variants = [
+            (_retag(rows[0], attempt_id="custom-attempt",
+                    fill_id=f"{order_id}:attempt:1:fill:1"), rows[1]),
+            (_retag(rows[0], attempt_id=f"{order_id}:attempt:1",
+                    fill_id="custom-fill"), rows[1]),
+            (rows[0], replace(rows[1], attempt_id="custom-attempt")),
+        ]
+        for index, updates in enumerate(variants):
+            with self.subTest(index=index):
+                self.path.unlink(missing_ok=True)
+                self._write(updates)
+                verification = verify_ledger(self.path, expected_trades=[])
+                self.assertFalse(verification.ok)
+                self.assertEqual(
+                    verification.order_alignment["whitelisted_liquidation"], 0)
+
+    def test_liquidation_shares_must_match_position_reduction(self):
+        """FILL 的 shares 必须等于 ``pre.positions - post.positions``。"""
+        order_id = "run:liquidation:2026-03-02:AAA"
+        rows = _liquidation_rows(order_id=order_id, code="AAA", shares=100, trading_date=DAY)
+        tampered_trade = replace(rows[0].trade, shares=150,
+                                 amount=150 * rows[0].trade.execution_price)
+        self._write([replace(rows[0], trade=tampered_trade), rows[1]])
+        verification = verify_ledger(self.path, expected_trades=[])
+        self.assertFalse(verification.ok)
+        self.assertEqual(verification.order_alignment["whitelisted_liquidation"], 0)
+
+    def test_liquidation_terminal_must_chain_from_fill_post_state(self):
+        """TERMINAL 的 ``post_state`` 必须等于 FILL 的 ``post_state``。"""
+        order_id = "run:liquidation:2026-03-02:AAA"
+        rows = _liquidation_rows(order_id=order_id, code="AAA", shares=100, trading_date=DAY)
+        broken = replace(rows[1], post_state=_state(positions={"AAA": 100}))
+        self._write([rows[0], broken])
+        verification = verify_ledger(self.path, expected_trades=[])
+        self.assertFalse(verification.ok)
+        self.assertEqual(verification.order_alignment["whitelisted_liquidation"], 0)
+
+    def test_liquidation_locked_with_fill_or_attempt_is_rejected(self):
+        """冻结腿必须无 FILL、``attempt_id is None``。"""
+        order_id = "run:liquidation:2026-03-02:AAA:locked"
+        locked_rows = _liquidation_rows(order_id=order_id, code="AAA", shares=100, locked=True)
+        self._write([replace(locked_rows[0], attempt_id=f"{order_id}:attempt:1")])
+        verification = verify_ledger(self.path, expected_trades=[])
+        self.assertFalse(verification.ok)
+        self.assertEqual(verification.order_alignment["whitelisted_liquidation"], 0)
 
     def test_duplicate_order_result_is_an_error(self):
         self._write([_snapshot_update(1), _fill_update(2, "f1"), _terminal_update(3, "filled")])

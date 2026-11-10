@@ -1,5 +1,8 @@
 """分批买入 / 分批退出的 episode 状态机骨架（v2 口径，纯状态、无预算与资格细节）。
 
+实现依据：docs/agent/note/proposed/feature/2026-11-09-batched-entry-exit-plan.md
+（678 行审定稿，sha256=ad7536b6f9310b4fd093af0b291a0a179802e59c4ee5dbd5e9f2e820794a68b0）
+
 为什么另开文件：``batched_order_strategy.py`` 服务 D0 旧链路（后复权 + force 清算 +
 标签耦合 preds），语义已冻结；v2 主档需要「成交驱动、持仓取自 core、占用并集」的
 新骨架。本模块只定义状态与判定，不读行情、不读模型、不发单，因此可在纯单测里运行。

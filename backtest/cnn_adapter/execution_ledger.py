@@ -1,5 +1,8 @@
 """执行证据骨架：observer 扇出、可重放 ledger、原始 TradeEvent 全字段旁路、两层对账。
 
+实现依据：docs/agent/note/proposed/feature/2026-11-09-batched-entry-exit-plan.md
+（678 行审定稿，sha256=ad7536b6f9310b4fd093af0b291a0a179802e59c4ee5dbd5e9f2e820794a68b0）
+
 为什么需要：core 的 ``ExecutionUpdate`` 是成交事实的唯一权威来源，但 ``trades.parquet``
 （``TRADE_ARROW_SCHEMA``）只有 15 列、**不含** ``order_id``/``episode_id``/``fill_id``；
 而 ``SKIPPED``/``LOCKED``/``ZERO_LOT`` 等未成交事件只存在于 ``result.trades``。因此证据
@@ -35,10 +38,11 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -300,17 +304,56 @@ def _derive_run_id(rows: Sequence[Mapping[str, Any]]) -> str | None:
     return None
 
 
-def _liquidation_code(order_id: str, run_id: str | None) -> tuple[str, bool] | None:
-    """``{run_id}:liquidation:{date}:{code}[:locked]`` → ``(code, is_locked_suffix)``。"""
-    if not run_id:
+# 强平 order_id 的严格尾部：``<YYYY-MM-DD>:<code>[:locked]``，不允许多余后缀。
+_LIQUIDATION_TAIL = re.compile(
+    r"^(?P<date>\d{4}-\d{2}-\d{2}):(?P<code>[^:]+?)(?P<locked>:locked)?$")
+
+
+def _parse_iso_date(value: Any) -> date | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _parse_iso_datetime(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _parse_liquidation_order_id(order_id: Any, run_id: str | None,
+                                trading_date: Any) -> tuple[str, bool] | None:
+    """严格解析强平 ``order_id``：``{run_id}:liquidation:<YYYY-MM-DD>:<code>[:locked]``。
+
+    与「只看前缀」不同，这里要求：
+    - 前缀必须与 ledger 推导出的 ``run_id`` 完全一致；
+    - 尾部必须**恰好**是 ISO 日期 + 代码 + 可选 ``:locked``，任何多余段（如
+      ``:unexpected:suffix``）都拒绝；
+    - 日期必须可被 ``date.fromisoformat`` 解析且能原样回写（拒绝 ``2026-1-2`` 之类）；
+    - 日期必须等于该事件的 ``trading_date``（来源日与事件日一致）。
+    """
+    if not run_id or not isinstance(order_id, str):
         return None
     prefix = f"{run_id}:liquidation:"
     if not order_id.startswith(prefix):
         return None
-    parts = order_id[len(prefix):].split(":")
-    if len(parts) < 2 or not parts[1]:
+    match = _LIQUIDATION_TAIL.match(order_id[len(prefix):])
+    if match is None:
         return None
-    return parts[1], len(parts) >= 3 and parts[2] == "locked"
+    raw_date = match.group("date")
+    parsed_date = _parse_iso_date(raw_date)
+    if parsed_date is None or parsed_date.isoformat() != raw_date:
+        return None
+    event_date = _parse_iso_date(trading_date)
+    if event_date is None or event_date != parsed_date:
+        return None
+    return match.group("code"), match.group("locked") is not None
 
 
 def _position_of(state: Mapping[str, Any] | None, key: str, code: str) -> float:
@@ -329,46 +372,87 @@ def _position_of(state: Mapping[str, Any] | None, key: str, code: str) -> float:
 def _is_whitelisted_liquidation(terminal: Mapping[str, Any],
                                 fills_by_order: Mapping[str, list[dict[str, Any]]],
                                 run_id: str | None) -> bool:
-    """系统强平订单白名单：**必须**核对 FILL 事件与账户状态，不能只看 id 前缀。
+    """系统强平订单白名单：来源 ID 全结构 + 事件日 + 状态 + 数量四重核对。
 
-    core 的 ``_liquidate_positions`` 发 TERMINAL 但不写 ``OrderResult``（`account_runner`），
-    因此这类孤立终态是合法路径。判定：
-    - 可卖部分（``order_status`` 为 filled/partial）：同 ``order_id`` 必须有一条 SELL FILL，
-      且该 FILL 的 ``pre_state.positions[code] > post_state.positions[code]``（确实减仓）；
-    - 冻结部分（``order_status == "locked"``）：``order_id`` 必须带 ``:locked`` 后缀、
-      ``reason == "locked_position"``，且 ``post_state`` 里该标的同时有持仓与冻结数量。
-    其余任何孤立终态一律判错。
+    core 的 ``_liquidate_positions`` 发 TERMINAL 但不写 ``OrderResult``
+    （``account_runner`` 两次 ``_notify_observer``），因此这类孤立终态是合法路径。
+    放行条件（任一不满足即判错）：
+
+    1. **来源**：``order_id`` 严格符合 ``{run_id}:liquidation:<date>:<code>[:locked]``，
+       无多余后缀，且 ``<date>`` 等于该 TERMINAL 的 ``trading_date``；
+    2. **可卖腿**（``order_status ∈ {filled, partial}``）：
+       - 无 ``:locked`` 后缀，``attempt_id == f"{order_id}:attempt:1"``；
+       - 该 ``order_id`` **恰好一条** FILL，且 ``attempt_id``/``fill_id`` 也符合 core
+         命名（``...:attempt:1`` / ``...:attempt:1:fill:1``）；
+       - FILL 的 ``status`` 与 ``reason`` 均为 ``forced_exit``（普通 filled SELL 不能
+         冒充强平），``side=sell``、``instrument_id=code``、``execution_time`` 日期等于
+         强平日；
+       - ``pre_state.positions[code] - post_state.positions[code] == trade.shares``；
+       - TERMINAL 的 ``post_state`` 必须等于该 FILL 的 ``post_state``（状态链不断裂）；
+    3. **冻结腿**（``order_status == "locked"``）：
+       - 必须带 ``:locked`` 后缀，``reason == "locked_position"``，``attempt_id is None``，
+         且**没有**任何 FILL；
+       - ``pre_state``/``post_state`` 的持仓必须相同且为正（core 不卖出冻结仓），
+         且 ``0 < locked[code] <= positions[code]``。
     """
     order_id = terminal.get("order_id")
     if not isinstance(order_id, str):
         return False
-    parsed = _liquidation_code(order_id, run_id)
+    parsed = _parse_liquidation_order_id(order_id, run_id, terminal.get("trading_date"))
     if parsed is None:
         return False
     code, locked_suffix = parsed
     status = _status_value(terminal.get("status"))
+    attempt_id = terminal.get("attempt_id")
+    fills = fills_by_order.get(order_id, ())
+
     if status == "locked":
         if not locked_suffix or terminal.get("reason") != "locked_position":
             return False
-        post = terminal.get("post_state")
-        return (_position_of(post, "positions", code) > 0.0
-                and _position_of(post, "locked", code) > 0.0)
-    if status in ("filled", "partial"):
-        if locked_suffix:
+        if attempt_id is not None or fills:
             return False
-        for fill in fills_by_order.get(order_id, ()):
-            trade = fill.get("trade")
-            if not isinstance(trade, Mapping):
-                continue
-            if _status_value(trade.get("side")) != "sell":
-                continue
-            if str(trade.get("instrument_id")) != code:
-                continue
-            before = _position_of(fill.get("pre_state"), "positions", code)
-            after = _position_of(fill.get("post_state"), "positions", code)
-            if before > after:
-                return True
-        return False
+        held_pre = _position_of(terminal.get("pre_state"), "positions", code)
+        held_post = _position_of(terminal.get("post_state"), "positions", code)
+        locked_post = _position_of(terminal.get("post_state"), "locked", code)
+        return held_pre > 0.0 and held_post == held_pre and 0.0 < locked_post <= held_post
+
+    if status in ("filled", "partial"):
+        if locked_suffix or attempt_id != f"{order_id}:attempt:1":
+            return False
+        if len(fills) != 1:
+            return False
+        fill = fills[0]
+        if fill.get("trading_date") != terminal.get("trading_date"):
+            return False
+        if fill.get("attempt_id") != f"{order_id}:attempt:1":
+            return False
+        if str(fill.get("fill_id")) != f"{order_id}:attempt:1:fill:1":
+            return False
+        trade = fill.get("trade")
+        if not isinstance(trade, Mapping):
+            return False
+        if _status_value(trade.get("status")) != "forced_exit":
+            return False
+        if _status_value(trade.get("reason")) != "forced_exit":
+            return False
+        if _status_value(trade.get("side")) != "sell":
+            return False
+        if str(trade.get("instrument_id")) != code:
+            return False
+        shares = trade.get("shares")
+        if isinstance(shares, bool) or not isinstance(shares, int) or shares <= 0:
+            return False
+        execution_time = _parse_iso_datetime(trade.get("execution_time"))
+        event_date = _parse_iso_date(terminal.get("trading_date"))
+        if execution_time is None or event_date is None or execution_time.date() != event_date:
+            return False
+        held_pre = _position_of(fill.get("pre_state"), "positions", code)
+        held_post = _position_of(fill.get("post_state"), "positions", code)
+        if held_pre - held_post != shares:
+            return False
+        if terminal.get("post_state") != fill.get("post_state"):
+            return False
+        return True
     return False
 
 
@@ -407,6 +491,114 @@ def _fill_totals(fills: Sequence[Mapping[str, Any]]) -> tuple[int, float]:
     return shares, fees
 
 
+def _unique_fills(fills: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """按 ``fill_id`` 去重后的 FILL 行（保持首次出现顺序）。"""
+    seen: set[str] = set()
+    unique: list[Mapping[str, Any]] = []
+    for row in fills:
+        fill_id = row.get("fill_id")
+        if fill_id is None or str(fill_id) in seen:
+            continue
+        seen.add(str(fill_id))
+        unique.append(row)
+    return unique
+
+
+def _order_identity(order_result: Any) -> tuple[str | None, str | None, str | None]:
+    """``OrderResult`` → ``(instrument_id, side, order_id)``（值域与 ledger 同形）。"""
+    order = getattr(order_result, "order", None)
+    if order is None:
+        return None, None, None
+    return (str(getattr(order, "instrument_id", "") or "") or None,
+            _status_value(getattr(order, "side", None)),
+            _order_id_of(order_result))
+
+
+def _verify_fill_details(order_id: str, order_result: Any,
+                         fills: Sequence[Mapping[str, Any]],
+                         errors: list[str], stats: dict[str, int]) -> None:
+    """逐笔核对 FILL 的身份与价格（层 2 相等**不能**替代表征这一层的错配）。
+
+    「同 ``order_id`` 但 ``instrument_id``/``side`` 不同、或价格被改成另一个数」在层 2
+    里可能是自洽的（两边一致地错），只有层 1 能发现——所以这里必须逐笔检查：
+
+    - ``instrument_id`` 与 ``side`` 必须等于该订单自身（``OrderResult.order``）；
+    - 每笔 FILL 的 ``execution_price`` 必须为正且等于 ``OrderResult.fill_price``
+      （多笔部分成交时取最后一笔，与 core 的 ``outcome.fill_price`` 语义一致）；
+    - ``amount`` 必须等于 ``shares × execution_price``（容差 1e-6）；
+    - FILL 的 ``status`` 必须是成交类（``filled``/``forced_exit``），
+      ``reason`` 只能为 ``None``/``forced_exit``；
+    - 买入侧 ``Σ -cash_delta`` 与卖出侧 ``Σ cash_delta`` 必须等于
+      ``amount + commission + stamp_tax + transfer_fee``（滑点已内嵌成交价）。
+    """
+    instrument_id, side, _ = _order_identity(order_result)
+    unique = _unique_fills(fills)
+    cash_total = 0.0
+    amount_total = 0.0
+    fee_total = 0.0
+    last_price: float | None = None
+    for row in unique:
+        trade = row.get("trade")
+        if not isinstance(trade, Mapping):
+            errors.append(f"order_id {order_id!r} FILL without trade payload")
+            stats["fill_detail_mismatch"] += 1
+            continue
+        fill_id = row.get("fill_id")
+        trade_instrument = str(trade.get("instrument_id") or "") or None
+        trade_side = _status_value(trade.get("side"))
+        if trade_instrument != instrument_id or trade_side != side:
+            stats["fill_detail_mismatch"] += 1
+            errors.append(
+                f"order_id {order_id!r} fill {fill_id!r} identity mismatch: "
+                f"ledger=({trade_instrument!r}, {trade_side!r}) "
+                f"OrderResult=({instrument_id!r}, {side!r})")
+        fill_status = _status_value(trade.get("status"))
+        fill_reason = _status_value(trade.get("reason"))
+        if fill_status not in ("filled", "forced_exit") or fill_reason not in (None, "forced_exit"):
+            stats["fill_detail_mismatch"] += 1
+            errors.append(
+                f"order_id {order_id!r} fill {fill_id!r} is not a real fill: "
+                f"status={fill_status!r} reason={fill_reason!r}")
+        price = trade.get("execution_price")
+        if not isinstance(price, (int, float)) or isinstance(price, bool) or not price > 0:
+            stats["fill_detail_mismatch"] += 1
+            errors.append(f"order_id {order_id!r} fill {fill_id!r} has invalid execution_price {price!r}")
+            continue
+        last_price = float(price)
+        shares = trade.get("shares")
+        amount = trade.get("amount")
+        if isinstance(shares, int) and not isinstance(shares, bool) and isinstance(amount, (int, float)):
+            if not math.isclose(float(amount), shares * last_price, rel_tol=1e-9, abs_tol=1e-6):
+                stats["fill_detail_mismatch"] += 1
+                errors.append(
+                    f"order_id {order_id!r} fill {fill_id!r} amount mismatch: "
+                    f"ledger={amount!r} shares×price={shares * last_price!r}")
+            amount_total += float(amount)
+        cash_delta = row.get("cash_delta")
+        if isinstance(cash_delta, (int, float)) and not isinstance(cash_delta, bool):
+            cash_total += -float(cash_delta) if side == "buy" else float(cash_delta)
+        for name in ("commission", "stamp_tax", "transfer_fee"):
+            fee_total += float(trade.get(name, 0.0) or 0.0)
+    expected_price = getattr(order_result, "fill_price", None)
+    if unique and expected_price is not None:
+        if last_price is None or not math.isclose(last_price, float(expected_price),
+                                                 rel_tol=1e-9, abs_tol=1e-6):
+            stats["fill_detail_mismatch"] += 1
+            errors.append(
+                f"order_id {order_id!r} fill price mismatch: ledger={last_price!r} "
+                f"OrderResult={expected_price!r}")
+    elif unique and expected_price is None:
+        stats["fill_detail_mismatch"] += 1
+        errors.append(f"order_id {order_id!r} has FILL events but OrderResult.fill_price is None")
+    if unique:
+        expected_cash = amount_total + fee_total
+        if not math.isclose(cash_total, expected_cash, rel_tol=1e-9, abs_tol=1e-6):
+            stats["cash_mismatch"] += 1
+            errors.append(
+                f"order_id {order_id!r} cash mismatch: ledger={cash_total!r} "
+                f"amount+fees={expected_cash!r}")
+
+
 def _verify_order_alignment(rows: Sequence[Mapping[str, Any]],
                             expected_trades: Sequence[Any]) -> tuple[dict[str, int], list[str]]:
     """层 1：``ledger`` ↔ ``OrderResult`` 一对一核对。
@@ -415,10 +607,12 @@ def _verify_order_alignment(rows: Sequence[Mapping[str, Any]],
     - 有 ``OrderResult`` 的 ``order_id`` 必须**恰好一条**去重 TERMINAL（0 条与 >1 条都错，
       「至多一条」会放过 TERMINAL 全丢）；
     - ``TERMINAL.status`` 必须等于 ``OrderResult.status``；
+    - **逐笔**核对 FILL 的 ``instrument_id`` / ``side`` / ``execution_price`` / ``amount``
+      / ``cash_delta``（见 :func:`_verify_fill_details`）——层 2 相等不能代替这一层；
     - 该订单 ``fill_id`` 去重后的 ``Σ trade.shares`` 必须等于 ``OrderResult.filled_shares``；
     - ``Σ(commission+stamp_tax+transfer_fee+slippage_cost)`` 必须等于 ``OrderResult.fees``；
     - 无 ``order_id`` 的 ``OrderResult`` 计入 ``unalignable`` 并报错；
-    - 无 ``OrderResult`` 的 TERMINAL 只允许系统强平（白名单核对 FILL 与账户状态），
+    - 无 ``OrderResult`` 的 TERMINAL 只允许系统强平（白名单核对来源/事件日/FILL/状态），
       其余一律报错。
     """
     fills_by_order, terminals_by_order = _ledger_order_index(rows)
@@ -433,6 +627,8 @@ def _verify_order_alignment(rows: Sequence[Mapping[str, Any]],
         "status_mismatch": 0,
         "shares_mismatch": 0,
         "fees_mismatch": 0,
+        "fill_detail_mismatch": 0,
+        "cash_mismatch": 0,
     }
     seen_order_ids: set[str] = set()
     for order_result in expected_trades:
@@ -462,7 +658,9 @@ def _verify_order_alignment(rows: Sequence[Mapping[str, Any]],
             errors.append(
                 f"order_id {order_id!r} status mismatch: TERMINAL={terminal_status!r} "
                 f"OrderResult={expected_status!r}")
-        shares, fees = _fill_totals(fills_by_order.get(order_id, ()))
+        own_fills = fills_by_order.get(order_id, ())
+        _verify_fill_details(order_id, order_result, own_fills, errors, stats)
+        shares, fees = _fill_totals(own_fills)
         expected_shares = int(getattr(order_result, "filled_shares", 0))
         if shares != expected_shares:
             stats["shares_mismatch"] += 1
