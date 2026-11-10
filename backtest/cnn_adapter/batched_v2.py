@@ -27,13 +27,20 @@
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
 
+from backtest_core.contracts import OrderIntent, Side
+from backtest_core.contracts.validation import ensure_calendar_date, ensure_tz_aware
+
 __all__ = [
     "BatchedEpisodeBook",
+    "BatchedOrdersStrategy",
+    "BatchedPolicyV2",
     "EpisodeState",
     "HoldState",
     "ZeroRequestDecision",
@@ -101,39 +108,82 @@ class EpisodeState:
     """单只标的从首次买入到清仓的一轮 episode。
 
     字段与设计 note 的 A 节一致；私有字段只做去重与订单→批次映射，不参与对外语义。
+
+    三条独立进度必须分开（不得互相代替）：
+
+    - ``tranches_issued``：发单记账（**不推进任何进度**）。
+    - ``tranches_settled``：建仓腿已收到 TERMINAL 的条数（成交/拒绝/部分成交都算一腿结束，
+      与 note A.6 #2/#3/#4 一致）；它只决定「下一腿是否到点」。
+    - ``tranches_filled`` / ``filled_shares``：**只有 FILL 才推进**，是持仓证据。
+
+    ``tranches_issued > tranches_settled`` 表示有在途腿；在途期间不得再发下一腿
+    （core 无撤单接口，见 note F.3）。
     """
 
     code: str
     episode_id: str
     target_shares: int = 0
+    episode_target: float = 0.0
+    start_index: int = -1
     tranches_issued: int = 0
     tranches_filled: int = 0
+    tranches_settled: int = 0
     filled_shares: int = 0
+    spent_cash: float = 0.0
     exit_started: bool = False
     exit_tranches_done: int = 0
+    exit_leg_a_target: int = 0
+    exit_filled_shares: int = 0
+    exit_leg_a_completed_index: int | None = None
+    exit_trigger_index: int | None = None
+    exit_tranches_issued: int = 0
     abandoned: bool = False
     unfilled_count: int = 0
+    zero_request_reason: str | None = None
     _fill_ids: set[str] = field(default_factory=set, repr=False)
     _filled_tranche_keys: set[str] = field(default_factory=set, repr=False)
+    _settled_tranche_keys: set[str] = field(default_factory=set, repr=False)
     _order_shares: dict[str, int] = field(default_factory=dict, repr=False)
     _tranche_of_order: dict[str, int] = field(default_factory=dict, repr=False)
     _terminal_status: dict[str, str] = field(default_factory=dict, repr=False)
+    _exit_fill_ids: set[str] = field(default_factory=set, repr=False)
+    _exit_filled_tranche_keys: set[str] = field(default_factory=set, repr=False)
+    _exit_tranche_of_order: dict[str, int] = field(default_factory=dict, repr=False)
+    _exit_order_shares: dict[str, int] = field(default_factory=dict, repr=False)
+    _exit_terminal_status: dict[str, str] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.code, str) or not self.code.strip():
             raise ValueError(f"code must be a non-empty string, got {self.code!r}")
         if not isinstance(self.episode_id, str) or not self.episode_id.strip():
             raise ValueError(f"episode_id must be a non-empty string, got {self.episode_id!r}")
-        for name in ("target_shares", "tranches_issued", "tranches_filled", "filled_shares",
-                     "exit_tranches_done", "unfilled_count"):
+        for name in ("target_shares", "tranches_issued", "tranches_filled", "tranches_settled",
+                     "filled_shares", "exit_tranches_done", "exit_leg_a_target",
+                     "exit_filled_shares", "exit_tranches_issued", "unfilled_count"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{name} must be a non-negative int, got {value!r}")
+        spent = getattr(self, "spent_cash")
+        if isinstance(spent, bool) or not isinstance(spent, (int, float)) or spent < 0.0:
+            raise ValueError(f"spent_cash must be a non-negative float, got {spent!r}")
+        target = getattr(self, "episode_target")
+        if isinstance(target, bool) or not isinstance(target, (int, float)) or target < 0.0:
+            raise ValueError(f"episode_target must be a non-negative float, got {target!r}")
+        start = getattr(self, "start_index")
+        if isinstance(start, bool) or not isinstance(start, int):
+            raise ValueError(  # noqa: TRY004
+                f"start_index must be an int, got {start!r}")
 
     # -- 发单（不推进） -------------------------------------------------
 
     def note_issue(self, order_id: str, tranche_index: int) -> None:
-        """登记「已发第 i 批买单」。只记事实，不改 ``tranches_filled``/``filled_shares``。"""
+        """登记「已发第 i 批买单」。只记事实，不改 ``tranches_settled``/``tranches_filled``。
+
+        本方法只做 bookkeeping（含重复 order_id 拒绝），**不校验日程纪律**：
+        「同一时刻只允许一腿在途」「只允许发下一腿」是策略层（``orders_for``）的不变量，
+        由 :class:`BatchedOrdersStrategy` 用 ``tranches_settled`` 强制。放在这里会让
+        手工回放/证据重放无法按顺序补记历史订单。
+        """
         if not isinstance(order_id, str) or not order_id.strip():
             raise ValueError(f"order_id must be a non-empty string, got {order_id!r}")
         if isinstance(tranche_index, bool) or not isinstance(tranche_index, int) or tranche_index < 0:
@@ -149,18 +199,17 @@ class EpisodeState:
 
     # -- 成交（唯一推进点） ---------------------------------------------
 
-    def on_fill(self, fill_id: str, shares: int, *, order_id: str | None = None) -> bool:
-        """记录一笔成交；返回 ``True`` 表示本次是新的推进，``False`` 表示重复投递。
+    def on_fill(self, fill_id: str, shares: int, *, order_id: str | None = None,
+                cash_delta: float | None = None) -> bool:
+        """记录一笔**买入**成交；返回 ``True`` 表示本次是新的推进，``False`` 表示重复投递。
 
-        规则：``filled_shares`` 累加实际成交股数；``tranches_filled`` 统计「至少成交过
-        一次」的**逻辑批次**数。批次键优先取 ``note_issue`` 登记的 tranche 序号——同一
-        逻辑 tranche 的多个 attempt（不同 ``order_id``）只计一次；未登记的订单才退化为
-        按 ``order_id`` 计。
+        规则：``filled_shares`` / ``spent_cash`` 累加实际成交；``tranches_filled`` 统计
+        「至少成交过一次」的**逻辑批次**数。批次键优先取 ``note_issue`` 登记的 tranche
+        序号——同一逻辑 tranche 的多个 attempt（不同 ``order_id``）只计一次；未登记的
+        订单才退化为按 ``order_id`` 计。
 
-        **无 ``order_id`` 是兼容路径**（core 未提供订单 id 的旧调用 / 手工回放），此时
-        按 ``fill_id`` 计批次：每笔成交都算一批推进，``tranches_filled`` 会偏大。
-        新代码不应依赖这条降级口径——核心链路（``run_account_backtest_from_orders``
-        挂 observer）总会给稳定 ``order_id``。
+        ``cash_delta`` 只接受买入侧的实际扣款（负数），用于 ``spent_cash`` 审计；
+        卖出成交必须走 :meth:`on_exit_fill`，不得混入建仓累计。
         """
         if not isinstance(fill_id, str) or not fill_id.strip():
             raise ValueError(f"fill_id must be a non-empty string, got {fill_id!r}")
@@ -168,10 +217,21 @@ class EpisodeState:
             raise ValueError(f"fill shares must be a positive int, got {shares!r}")
         if order_id is not None and (not isinstance(order_id, str) or not order_id.strip()):
             raise ValueError(f"order_id must be a non-empty string or None, got {order_id!r}")
+        if cash_delta is not None:
+            if isinstance(cash_delta, bool) or not isinstance(cash_delta, (int, float)):
+                raise ValueError(f"cash_delta must be a number or None, got {cash_delta!r}")
+            if not math.isfinite(float(cash_delta)):
+                raise ValueError(f"cash_delta must be finite, got {cash_delta!r}")
+            if float(cash_delta) > 0.0:
+                raise ValueError(
+                    f"buy fill cash_delta must be <= 0 (cash outflow), got {cash_delta!r}; "
+                    "sell fills belong to on_exit_fill")
         if fill_id in self._fill_ids:
             return False
         self._fill_ids.add(fill_id)
         self.filled_shares += shares
+        if cash_delta is not None:
+            self.spent_cash += -float(cash_delta)
         if order_id is not None:
             self._order_shares[order_id] = self._order_shares.get(order_id, 0) + shares
             tranche_key = f"tranche:{self._tranche_of_order[order_id]}" \
@@ -184,11 +244,11 @@ class EpisodeState:
         return True
 
     def on_terminal(self, order_id: str, status: str) -> None:
-        """记录订单终态（同状态重复幂等，**不同状态冲突即报错**）。
+        """记录**建仓腿**终态（同状态重复幂等，**不同状态冲突即报错**）。
 
-        未成交终态只累加 ``unfilled_count``，不推进任何 fill 计数。同一订单报出两种
-        不同终态意味着证据链自相矛盾（例如曾判 filled 后又判 rejected），必须显式失败
-        而不是静默覆盖。
+        未成交终态只累加 ``unfilled_count``，不推进任何 fill 计数；但一腿一旦 TERMINAL，
+        该腿即「结束」（note A.6 #2/#3/#4）：首次 TERMINAL 让 ``tranches_settled`` +1，
+        使下一腿日程可以前进。**这不等于「已持有」**——持仓仍只由 FILL 与快照证明。
         """
         if not isinstance(order_id, str) or not order_id.strip():
             raise ValueError(f"order_id must be a non-empty string, got {order_id!r}")
@@ -205,12 +265,96 @@ class EpisodeState:
         self._terminal_status[order_id] = normalized
         if normalized in _UNFILLED_TERMINAL_STATUSES:
             self.unfilled_count += 1
+        tranche = self._tranche_of_order.get(order_id)
+        tranche_key = f"tranche:{tranche}" if tranche is not None else f"order:{order_id}"
+        if tranche_key not in self._settled_tranche_keys and tranche == self.tranches_settled:
+            self._settled_tranche_keys.add(tranche_key)
+            self.tranches_settled += 1
 
     def terminal_status_of(self, order_id: str) -> str | None:
         return self._terminal_status.get(order_id)
 
     def filled_shares_of(self, order_id: str) -> int:
         return self._order_shares.get(order_id, 0)
+
+    # -- 退出腿（同样成交驱动） ------------------------------------------
+
+    def begin_exit(self, *, index: int, held: int, tranches: int, lot_size: int) -> None:
+        """触发退出：``exit_tranches == 1`` 不留下任何状态（逐日重判，note A.6 #6）。
+
+        ``exit_tranches == 2`` 冻结 A 腿目标 ``((held // 2) // lot) * lot``；
+        ``target == 0``（不足两手）时立刻视为 A 腿完成，``leg_a_completed_index`` 保持
+        ``None``，B 腿当日即可发出（note「不足两手」）。
+        """
+        if self.exit_started:
+            return
+        self.exit_started = True
+        self.exit_trigger_index = int(index)
+        if tranches > 1:
+            self.exit_leg_a_target = (int(held) // 2) // int(lot_size) * int(lot_size)
+
+    def note_exit_issue(self, order_id: str, tranche_index: int) -> None:
+        """登记已发退出腿；**不推进** ``exit_filled_shares`` / ``exit_tranches_done``。"""
+        if not isinstance(order_id, str) or not order_id.strip():
+            raise ValueError(f"order_id must be a non-empty string, got {order_id!r}")
+        if isinstance(tranche_index, bool) or not isinstance(tranche_index, int) or tranche_index < 0:
+            raise ValueError(f"tranche_index must be a non-negative int, got {tranche_index!r}")
+        if order_id in self._exit_tranche_of_order:
+            raise ValueError(f"exit order_id {order_id!r} already issued for {self.episode_id!r}")
+        self._exit_tranche_of_order[order_id] = tranche_index
+        if tranche_index + 1 > self.exit_tranches_issued:
+            self.exit_tranches_issued = tranche_index + 1
+
+    def on_exit_fill(self, fill_id: str, shares: int, *, order_id: str | None = None) -> bool:
+        """记录一笔**卖出**成交；只推进退出腿，不触碰建仓累计。"""
+        if not isinstance(fill_id, str) or not fill_id.strip():
+            raise ValueError(f"fill_id must be a non-empty string, got {fill_id!r}")
+        if isinstance(shares, bool) or not isinstance(shares, int) or shares <= 0:
+            raise ValueError(f"fill shares must be a positive int, got {shares!r}")
+        if order_id is not None and (not isinstance(order_id, str) or not order_id.strip()):
+            raise ValueError(f"order_id must be a non-empty string or None, got {order_id!r}")
+        if fill_id in self._exit_fill_ids:
+            return False
+        self._exit_fill_ids.add(fill_id)
+        self.exit_filled_shares += shares
+        if order_id is not None:
+            self._exit_order_shares[order_id] = self._exit_order_shares.get(order_id, 0) + shares
+            tranche_key = f"tranche:{self._exit_tranche_of_order[order_id]}" \
+                if order_id in self._exit_tranche_of_order else f"order:{order_id}"
+        else:
+            tranche_key = f"fill:{fill_id}"
+        if tranche_key not in self._exit_filled_tranche_keys:
+            self._exit_filled_tranche_keys.add(tranche_key)
+            self.exit_tranches_done += 1
+        return True
+
+    def on_exit_terminal(self, order_id: str, status: str) -> None:
+        """退出腿终态：只做幂等与冲突检查，**不推进**任何退出计数。"""
+        if not isinstance(order_id, str) or not order_id.strip():
+            raise ValueError(f"order_id must be a non-empty string, got {order_id!r}")
+        if not isinstance(status, str) or not status.strip():
+            raise ValueError(f"status must be a non-empty string, got {status!r}")
+        normalized = status.strip().lower()
+        previous = self._exit_terminal_status.get(order_id)
+        if previous is not None:
+            if previous != normalized:
+                raise ValueError(
+                    f"exit order_id {order_id!r} already terminal as {previous!r}, "
+                    f"refusing conflicting status {normalized!r}")
+            return
+        self._exit_terminal_status[order_id] = normalized
+
+    @property
+    def exit_leg_a_completed(self) -> bool:
+        """A 腿是否已完成（``target == 0`` 视为当日直接完成，不设完成索引）。"""
+        return self.exit_filled_shares >= self.exit_leg_a_target
+
+    @property
+    def exit_order_ids(self) -> tuple[str, ...]:
+        return tuple(self._exit_tranche_of_order)
+
+    def exit_terminal_status_of(self, order_id: str) -> str | None:
+        return self._exit_terminal_status.get(order_id)
 
     # -- 收尾 -----------------------------------------------------------
 
@@ -227,7 +371,7 @@ class EpisodeState:
         return self.filled_shares >= self.target_shares
 
     def mark_abandoned(self) -> None:
-        """全部批次都已发出且快照确认无持仓时置位；不释放任何名额记账（由调用方决定）。"""
+        """剩余建仓批次被取消时置位（排名掉出买入带 / 全部批次已发出仍无持仓）。"""
         self.abandoned = True
 
 
@@ -376,14 +520,14 @@ class BatchedEpisodeBook:
         return self._order_to_code.get(order_id)
 
     def on_fill(self, *, order_id: str | None, fill_id: str, shares: int,
-                code: str | None = None) -> bool:
-        """按订单分派成交；``order_id`` 未登记时用显式 ``code``，两者皆无则显式失败。"""
+                code: str | None = None, cash_delta: float | None = None) -> bool:
+        """按订单分派**买入**成交；``order_id`` 未登记时用显式 ``code``，两者皆无则显式失败。"""
         resolved = code if code is not None else (
             self._order_to_code.get(order_id) if order_id is not None else None)
         episode = self._episodes.get(resolved) if resolved is not None else None
         if episode is None:
             raise KeyError(f"cannot resolve episode for order {order_id!r} / code {resolved!r}")
-        return episode.on_fill(fill_id, shares, order_id=order_id)
+        return episode.on_fill(fill_id, shares, order_id=order_id, cash_delta=cash_delta)
 
     def on_terminal(self, order_id: str, status: str, *, code: str | None = None) -> None:
         """按订单分派终态；未知订单且无显式 code 时显式失败（不静默丢弃拒绝）。"""
@@ -403,3 +547,551 @@ class BatchedEpisodeBook:
             episode.mark_abandoned()
             return True
         return False
+
+    # -- 退出腿分派 -----------------------------------------------------
+
+    def note_exit_issue(self, code: str, order_id: str, tranche_index: int) -> EpisodeState:
+        """登记退出腿发单；不推进任何退出成交计数。"""
+        episode = self._episodes.get(code)
+        if episode is None:
+            raise KeyError(f"no open episode for {code!r}")
+        episode.note_exit_issue(order_id, tranche_index)
+        self._order_to_code[order_id] = code
+        return episode
+
+    def on_exit_fill(self, *, order_id: str | None, fill_id: str, shares: int,
+                     code: str | None = None) -> bool:
+        """按订单分派**卖出**成交；只推进退出腿，不触碰建仓累计。"""
+        resolved = code if code is not None else (
+            self._order_to_code.get(order_id) if order_id is not None else None)
+        episode = self._episodes.get(resolved) if resolved is not None else None
+        if episode is None:
+            raise KeyError(f"cannot resolve episode for exit order {order_id!r} / code {resolved!r}")
+        return episode.on_exit_fill(fill_id, shares, order_id=order_id)
+
+    def on_exit_terminal(self, order_id: str, status: str, *, code: str | None = None) -> None:
+        resolved = code if code is not None else self._order_to_code.get(order_id)
+        episode = self._episodes.get(resolved) if resolved is not None else None
+        if episode is None:
+            raise KeyError(f"cannot resolve episode for exit order {order_id!r} / code {resolved!r}")
+        episode.on_exit_terminal(order_id, status)
+
+
+# =============================================================================
+# 下单生成器（成交驱动）
+# =============================================================================
+
+_WEIGHT_TABLE: Mapping[tuple[int, str], tuple[float, ...]] = {
+    (1, "equal"): (1.0,),
+    (2, "equal"): (0.5, 0.5),
+    (3, "equal"): (1 / 3, 1 / 3, 1 / 3),
+    (2, "front"): (0.6, 0.4),
+    (3, "front"): (0.5, 0.3, 0.2),
+    (2, "back"): (0.4, 0.6),
+    (3, "back"): (0.2, 0.3, 0.5),
+}
+
+
+def tranche_weights(count: int, mode: str = "equal") -> tuple[float, ...]:
+    """批次权重表；未知组合显式拒绝（不做隐式插值）。"""
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ValueError(f"count must be a positive int, got {count!r}")
+    try:
+        return _WEIGHT_TABLE[(count, mode)]
+    except KeyError as exc:
+        raise ValueError(f"unsupported tranche plan count={count!r} mode={mode!r}") from exc
+
+
+@dataclass(frozen=True)
+class BatchedPolicyV2:
+    """分批政策包（成交驱动版）。
+
+    ``entry_band`` 是**候选带名次上限**（「前 N 名」），冻结 note 的取值是 100：它与
+    v2 候选带同义，**不是槽位数**。本政策**不校验** ``entry_band <= max_holdings``
+    ——那条构造期一刀切属于旧 ``batched_order_strategy.BatchedPolicy``，不是本政策的
+    语义；名额只由 ``max_holdings`` 约束，续建腿的资格复核用 ``rank <= entry_band``。
+
+    ``exit_tranches == 1`` 是退化臂：退出严格逐日重判、无锁存（note A.6 #6）；
+    ``exit_tranches == 2`` 才冻结 A 腿目标并引入 ``leg_a_completed_index`` + ``k_exit``。
+
+    **最低佣金（约 25,000 元成交额被 5 元下限绑定）只是成本归因的分界，不是预算下限**：
+    本类不据此抬高 ``cash_amount``、不新增小单过滤。
+    """
+
+    name: str = "batched_v2"
+    tranches: int = 1
+    interval: int = 3
+    weight_mode: str = "equal"
+    entry_band: int = 100
+    exit_rank: int = 600
+    exit_tranches: int = 1
+    exit_interval: int = 3
+    max_holdings: int = 10
+    cash_reserve: float = 0.0
+    lot_size: int = 100
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("policy name must be non-empty")
+        for label, value in (("tranches", self.tranches), ("interval", self.interval),
+                             ("entry_band", self.entry_band), ("exit_rank", self.exit_rank),
+                             ("exit_tranches", self.exit_tranches),
+                             ("exit_interval", self.exit_interval),
+                             ("max_holdings", self.max_holdings), ("lot_size", self.lot_size)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{label} must be a positive int, got {value!r}")
+        if self.exit_rank < self.entry_band:
+            raise ValueError("exit_rank must be >= entry_band (滞后带不允许为负)")
+        if self.exit_tranches > 2:
+            raise ValueError("exit_tranches supports 1 or 2")
+        if not 0.0 <= float(self.cash_reserve) < 1.0:
+            raise ValueError(f"cash_reserve must be in [0, 1), got {self.cash_reserve!r}")
+        tranche_weights(self.tranches, self.weight_mode)
+
+    @property
+    def weights(self) -> tuple[float, ...]:
+        return tranche_weights(self.tranches, self.weight_mode)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name, "tranches": self.tranches, "interval": self.interval,
+            "weight_mode": self.weight_mode, "weights": list(self.weights),
+            "entry_band": self.entry_band, "exit_rank": self.exit_rank,
+            "exit_tranches": self.exit_tranches, "exit_interval": self.exit_interval,
+            "max_holdings": self.max_holdings, "cash_reserve": self.cash_reserve,
+            "lot_size": self.lot_size,
+        }
+
+
+class BatchedOrdersStrategy:
+    """按名次分批建仓 / 分批退出的 ``OrderStrategy``（**发单不推进，回报才推进**）。
+
+    与旧 ``batched_order_strategy.BatchedOrderStrategy`` 的三处硬差异（旧实现已确认的缺陷）：
+
+    1. 建仓批次日程由 ``tranches_settled``（该腿收到终态）推进，**发单本身不推进**；
+       ``tranches_filled``/``filled_shares`` 只由 FILL 推进 —— ``ISSUED ≠ HELD``。
+    2. 退出分片同样由成交推进（``exit_filled_shares``/``exit_tranches_done``）。
+    3. 不要求 ``entry_band <= max_holdings``；首腿按 ``entry_band`` 候选带，续建腿按
+       ``rank <= entry_band`` 复核（冻结 note A.6 #5），两者都不受槽位数封顶。
+
+    持仓事实一律经 ``AccountView``（``positions[code].shares``）读取；观察者路径的
+    ``AccountState.positions[code]`` 是数值，本类只在 :meth:`on_update` 里把它交给
+    ``BatchedEpisodeBook.on_snapshot``（数值形状是允许的输入），**从不**对策略侧
+    ``AccountView`` 做数值假设（C1 契约）。
+    """
+
+    def __init__(self, prediction_adapter: Any, policy: BatchedPolicyV2, *,
+                 occupancy: Any | None = None,
+                 book: BatchedEpisodeBook | None = None) -> None:
+        if not isinstance(policy, BatchedPolicyV2):
+            raise TypeError(f"policy must be a BatchedPolicyV2, got {type(policy).__name__}")
+        if not hasattr(prediction_adapter, "available_dates") or not hasattr(
+                prediction_adapter, "predictions_for_date"):
+            raise ValueError("prediction_adapter must expose available_dates / predictions_for_date")
+        if occupancy is not None and not hasattr(occupancy, "occupied_codes"):
+            raise ValueError("occupancy must be None or expose occupied_codes")
+        self._adapter = prediction_adapter
+        self._policy = policy
+        self._occupancy = occupancy
+        self._book = book if book is not None else BatchedEpisodeBook()
+        self._signals: tuple[date, ...] = tuple(sorted(prediction_adapter.available_dates))
+        self._index = {day: position for position, day in enumerate(self._signals)}
+        self._rank_cache: dict[date, dict[str, int]] = {}
+        self._episode_cycle: dict[str, int] = {}
+        self._order_seq = 0
+        self._counters: dict[str, int] = {
+            "buy_order_count": 0,
+            "sell_order_count": 0,
+            "cancelled_continuation_count": 0,
+            "episode_deleted_after_reject": 0,
+            "zero_request_waits": 0,
+            "scaled_budget_count": 0,
+            "exit_retry_count": 0,
+        }
+
+    # -- 只读属性 -------------------------------------------------------
+
+    @property
+    def policy(self) -> BatchedPolicyV2:
+        return self._policy
+
+    @property
+    def book(self) -> BatchedEpisodeBook:
+        return self._book
+
+    @property
+    def counters(self) -> dict[str, int]:
+        return dict(self._counters)
+
+    # -- 名次 -----------------------------------------------------------
+
+    def _ranks(self, day: date) -> dict[str, int]:
+        cached = self._rank_cache.get(day)
+        if cached is not None:
+            return cached
+        ranked = sorted(self._adapter.predictions_for_date(day),
+                        key=lambda pred: (-pred.value, pred.instrument_id))
+        ranks = {pred.instrument_id: position for position, pred in enumerate(ranked, 1)}
+        self._rank_cache[day] = ranks
+        return ranks
+
+    # -- 主入口 ---------------------------------------------------------
+
+    def orders_for(self, *, trading_date: date, signal_time: datetime,
+                   account: Any, market: Any) -> tuple[OrderIntent, ...]:
+        """返回当日订单意图；卖单在前（core 也保证先卖后买，这里保持可读顺序）。"""
+        del market  # 不预判价格：成交由 core 裁决（与 target 策略同纪律）
+        ensure_calendar_date(trading_date, "trading_date")
+        ensure_tz_aware(signal_time, "signal_time")
+        if signal_time.date() != trading_date:
+            raise ValueError(f"signal_time {signal_time!r} 与 trading_date {trading_date!r} 不一致")
+        index = self._index.get(trading_date)
+        if index is None:
+            return ()
+        # 策略回调的 account 是 AccountView：持仓事实进 book，成为唯一持仓来源
+        self._book.on_snapshot(account)
+        ranks = self._ranks(trading_date)
+        self._reconcile()
+        sells = self._exit_orders(index, ranks, account)
+        buys = self._entry_orders(index, ranks, account)
+        self._counters["sell_order_count"] += len(sells)
+        self._counters["buy_order_count"] += len(buys)
+        return (*sells, *buys)
+
+    # -- 持仓视图（只走 AccountView） ------------------------------------
+
+    @staticmethod
+    def _held(account: Any, code: str) -> int:
+        """``AccountView.positions[code].shares``；数值条目显式失败（不得走观察者形状）。"""
+        position = account.positions.get(code)
+        if position is None:
+            return 0
+        shares = getattr(position, "shares", None)
+        if shares is None:
+            raise TypeError(
+                "account.positions values must expose .shares (AccountView/PositionSnapshot); "
+                f"got {type(position).__name__} — observer-path AccountState positions are numeric")
+        return max(int(shares), 0)
+
+    @staticmethod
+    def _locked(account: Any, code: str) -> int:
+        locked = getattr(account, "locked", None)
+        if not isinstance(locked, Mapping):
+            return 0
+        return max(int(locked.get(code, 0) or 0), 0)
+
+    def _held_codes(self, account: Any) -> list[str]:
+        return sorted(code for code in account.positions if self._held(account, code) > 0)
+
+    def _next_order_id(self, episode: EpisodeState, side: str, tranche: int) -> str:
+        self._order_seq += 1
+        return f"{episode.episode_id}:{side}:{tranche}:{self._order_seq}"
+
+    # -- 退出 -----------------------------------------------------------
+
+    def _exit_orders(self, index: int, ranks: Mapping[str, int], account: Any) -> list[OrderIntent]:
+        policy = self._policy
+        episode_codes = set(self._book.codes)
+        orders: list[OrderIntent] = []
+        # 无 episode 的持仓（跨折携带 / 送转上市）走同一退出阈值（note B.3 #6）
+        for code in self._held_codes(account):
+            if code in episode_codes:
+                continue
+            if ranks.get(code, 0) > policy.exit_rank:
+                held = self._held(account, code)
+                if held > 0:
+                    orders.append(OrderIntent(instrument_id=code, side=Side.SELL, shares=held))
+        for code in sorted(episode_codes):
+            episode = self._book.episode(code)
+            assert episode is not None
+            held = self._held(account, code)
+            if held <= 0:
+                continue
+            rank = ranks.get(code, 0)
+            if policy.exit_tranches <= 1:
+                # 退化臂：逐日重判、无锁存、请求全部 held（不扣 locked；core 整单拒绝）
+                if rank > policy.exit_rank:
+                    orders.append(OrderIntent(instrument_id=code, side=Side.SELL, shares=held))
+                continue
+            if not episode.exit_started:
+                if rank <= policy.exit_rank:
+                    continue
+                episode.begin_exit(index=index, held=held, tranches=policy.exit_tranches,
+                                   lot_size=policy.lot_size)
+            order = self._exit_tranche_order(episode, index, account, held)
+            if order is not None:
+                orders.append(order)
+        return orders
+
+    def _exit_tranche_order(self, episode: EpisodeState, index: int, account: Any,
+                            held: int) -> OrderIntent | None:
+        policy = self._policy
+        if episode.exit_leg_a_target == 0:
+            # 不足两手：A 腿不存在，当日直接进 B 腿；不设 leg_a_completed_index
+            return self._exit_b_leg_order(episode, index, account, held)
+        if episode.exit_filled_shares >= episode.exit_leg_a_target:
+            if episode.exit_leg_a_completed_index is None:
+                episode.exit_leg_a_completed_index = index
+            return self._exit_b_leg_order(episode, index, account, held)
+        if self._has_inflight_exit(episode):
+            return None
+        remaining = episode.exit_leg_a_target - episode.exit_filled_shares
+        request = (remaining // policy.lot_size) * policy.lot_size
+        request = min(request, max(held - self._locked(account, episode.code), 0))
+        if request <= 0:
+            self._counters["zero_request_waits"] += 1
+            episode.zero_request_reason = self._classify_exit_zero(episode, account)
+            return None
+        if episode.exit_tranches_issued > 0:
+            self._counters["exit_retry_count"] += 1
+        order_id = self._next_order_id(episode, "exit", 0)
+        self._book.note_exit_issue(episode.code, order_id, 0)
+        return OrderIntent(instrument_id=episode.code, side=Side.SELL, shares=request,
+                           episode_id=episode.episode_id, order_id=order_id)
+
+    def _exit_b_leg_order(self, episode: EpisodeState, index: int, account: Any,
+                          held: int) -> OrderIntent | None:
+        policy = self._policy
+        completed = episode.exit_leg_a_completed_index
+        if episode.exit_leg_a_target > 0 and completed is not None:
+            if index < completed + policy.exit_interval:
+                return None
+        if self._has_inflight_exit(episode):
+            return None
+        # B 腿：卖 min(held − locked, 全部剩余)，不再按整手截断（清仓可卖零股由 core 放行）
+        request = max(held - self._locked(account, episode.code), 0)
+        if request <= 0:
+            self._counters["zero_request_waits"] += 1
+            episode.zero_request_reason = self._classify_exit_zero(episode, account)
+            return None
+        order_id = self._next_order_id(episode, "exit", 1)
+        self._book.note_exit_issue(episode.code, order_id, 1)
+        return OrderIntent(instrument_id=episode.code, side=Side.SELL, shares=request,
+                           episode_id=episode.episode_id, order_id=order_id)
+
+    def _has_inflight_exit(self, episode: EpisodeState) -> bool:
+        return any(episode.exit_terminal_status_of(order_id) is None
+                   for order_id in episode.exit_order_ids)
+
+    def _classify_exit_zero(self, episode: EpisodeState, account: Any) -> str:
+        hold = self._book.hold_state(episode.code)
+        lot_zero = self._held(account, episode.code) == 0
+        decision = classify_zero_request(episode, hold, lot_zero=lot_zero)
+        return decision.reason
+
+    # -- 建仓 -----------------------------------------------------------
+
+    def _entry_orders(self, index: int, ranks: Mapping[str, int],
+                      account: Any) -> list[OrderIntent]:
+        policy = self._policy
+        pending: list[tuple[EpisodeState, int]] = []
+        for code in sorted(self._book.codes):
+            episode = self._book.episode(code)
+            assert episode is not None
+            if episode.abandoned or episode.exit_started:
+                continue
+            if episode.tranches_settled >= policy.tranches:
+                continue
+            if episode.tranches_issued > episode.tranches_settled:
+                continue  # 有在途腿：core 无撤单，不得叠发（note F.3）
+            tranche = episode.tranches_settled
+            if tranche == 0:
+                continue  # 首腿只在开仓当日产生（note B.3 #12）
+            rank = ranks.get(code)
+            if rank is None or rank > policy.entry_band:
+                # 资格复核失败：取消尚未产生意图的剩余腿（已排程订单不可撤，note A.6 #5）
+                self._counters["cancelled_continuation_count"] += policy.tranches - tranche
+                episode.mark_abandoned()
+                continue
+            if index < episode.start_index + tranche * policy.interval:
+                continue
+            pending.append((episode, tranche))
+        for episode in self._open_new_episodes(index, ranks, account):
+            pending.append((episode, 0))
+        return self._buy_orders(pending, account)
+
+    def _occupied(self, account: Any) -> set[str]:
+        occupied = set(self._held_codes(account))
+        if self._occupancy is not None:
+            occupied.update(self._occupancy.occupied_codes)
+        occupied.update(self._book.codes)
+        return occupied
+
+    def _open_new_episodes(self, index: int, ranks: Mapping[str, int],
+                           account: Any) -> list[EpisodeState]:
+        policy = self._policy
+        occupied = self._occupied(account)
+        candidates: list[str] = []
+        for code, rank in sorted(ranks.items(), key=lambda item: item[1]):
+            if rank > policy.entry_band:
+                break
+            if len(occupied) >= policy.max_holdings:
+                break
+            if code in occupied:
+                continue
+            candidates.append(code)
+            occupied.add(code)
+        if not candidates:
+            return []
+        usable = float(getattr(account, "available_cash", 0.0)) * (1.0 - policy.cash_reserve)
+        if not math.isfinite(usable) or usable <= 0.0:
+            return []
+        # 冻结开仓日额度：avail / n_new（v2 单笔预算同源，note A.5 #1）
+        episode_target = usable / len(candidates)
+        opened: list[EpisodeState] = []
+        for code in candidates:
+            cycle = self._episode_cycle.get(code, 0)
+            self._episode_cycle[code] = cycle + 1
+            episode = self._book.open_episode(code, episode_id=f"{code}#{cycle}")
+            episode.start_index = index
+            episode.episode_target = episode_target
+            opened.append(episode)
+        return opened
+
+    def _buy_orders(self, pending: Sequence[tuple[EpisodeState, int]],
+                    account: Any) -> list[OrderIntent]:
+        if not pending:
+            return []
+        policy = self._policy
+        weights = policy.weights
+        entries: list[tuple[EpisodeState, int, float]] = []
+        for episode, tranche in pending:
+            leg_target = episode.episode_target * weights[tranche]
+            remaining = max(episode.episode_target - episode.spent_cash, 0.0)
+            amount = min(leg_target, remaining)
+            if amount <= 0.0:
+                episode.zero_request_reason = "budget_exhausted"
+                self._counters["zero_request_waits"] += 1
+                continue
+            entries.append((episode, tranche, amount))
+        if not entries:
+            return []
+        usable = float(getattr(account, "available_cash", 0.0)) * (1.0 - policy.cash_reserve)
+        if not math.isfinite(usable) or usable <= 0.0:
+            for episode, _, _ in entries:
+                episode.zero_request_reason = "no_available_cash"
+            self._counters["zero_request_waits"] += len(entries)
+            return []
+        total = sum(amount for _, _, amount in entries)
+        scale = 1.0
+        if total > usable:
+            scale = usable / total
+            self._counters["scaled_budget_count"] += 1
+        orders: list[OrderIntent] = []
+        for episode, tranche, amount in entries:
+            budget = amount * scale
+            if budget <= 0.0:
+                episode.zero_request_reason = "zero_budget"
+                self._counters["zero_request_waits"] += 1
+                continue
+            order_id = self._next_order_id(episode, "buy", tranche)
+            self._book.note_issue(episode.code, order_id, tranche)
+            orders.append(OrderIntent(instrument_id=episode.code, side=Side.BUY,
+                                      cash_amount=budget, episode_id=episode.episode_id,
+                                      order_id=order_id))
+        return orders
+
+    # -- 收尾 -----------------------------------------------------------
+
+    def _reconcile(self) -> None:
+        """只在**明确证据**下删 episode。
+
+        - 首腿结束（TERMINAL）且**零成交**、快照确认无持仓 → 取消剩余腿并删除
+          （note A.6 #1；不设冷却，code 当日起可重新成为候选）；
+        - 曾成交但快照已无持仓（清仓 / 送转后权益未上市前无持仓）→ 删除
+          （note A.4 #1）；仍在等后续批次或仍有在途订单的不删（A.6 #3/#5）。
+        """
+        for code in list(self._book.codes):
+            episode = self._book.episode(code)
+            assert episode is not None
+            hold = self._book.hold_state(code)
+            if not hold.known:
+                continue
+            if not hold.is_flat:
+                continue
+            if self._has_inflight_exit(episode):
+                continue
+            if episode.tranches_issued > episode.tranches_settled:
+                continue  # 建仓腿在途：等回报，不删
+            if episode.filled_shares == 0:
+                if episode.tranches_settled >= 1:
+                    self._counters["episode_deleted_after_reject"] += 1
+                    self._book.close_episode(code)
+                continue
+            # 曾成交且现已空仓：确认没有后续建仓腿未发时才算结束
+            if episode.tranches_settled >= self._policy.tranches or episode.exit_started:
+                self._book.close_episode(code)
+
+    # -- 观察者入口（成交/终态是唯一推进点） ------------------------------
+
+    def on_update(self, update: Any) -> None:
+        """``ExecutionObserver`` 实现：FILL/TERMINAL 推进状态，其余只刷新快照。
+
+        观察者路径的 ``update.post_state`` 是 ``AccountState``（数值持仓）；这里只把它
+        交给 ``BatchedEpisodeBook.on_snapshot``（数值形状是允许的输入）。策略侧读取
+        持仓仍只经 ``AccountView``（:meth:`_held`）。
+        """
+        from backtest_core.contracts.execution_feedback import ExecutionPhase
+
+        phase = update.phase
+        if phase is ExecutionPhase.FILL:
+            self._apply_fill(update)
+        elif phase is ExecutionPhase.TERMINAL:
+            self._apply_terminal(update)
+        self._book.on_snapshot(update.post_state)
+
+    def _apply_fill(self, update: Any) -> None:
+        trade = update.trade
+        if trade is None:
+            return
+        if update.order_id is not None:
+            code = self._book.code_for_order(update.order_id)
+        else:
+            code = None
+        code = code or trade.instrument_id
+        episode = self._book.episode(code)
+        if episode is None:
+            return
+        fill_id = update.fill_id or f"{code}:{trade.side.value}:{update.sequence_no}"
+        if trade.side is Side.BUY:
+            if update.order_id is None:
+                return  # 建仓腿必须可归因到订单，否则无法判定批次
+            self._book.on_fill(order_id=update.order_id, fill_id=fill_id,
+                               shares=int(trade.shares), code=code,
+                               cash_delta=float(update.cash_delta))
+            return
+        self._book.on_exit_fill(order_id=update.order_id, fill_id=fill_id,
+                                shares=int(trade.shares), code=code)
+        self._mark_exit_leg_a_completed(episode, update.trading_date)
+
+    def _mark_exit_leg_a_completed(self, episode: EpisodeState, trading_date: date) -> None:
+        """A 腿达标索引 = **首次观测到达标的信号日**（note A.6 #9）。
+
+        ``target == 0`` 表示 A 腿不存在，不设索引（当日直接进 B 腿）。填充发生在执行日
+        开盘、当日信号之前，因此取该更新所属交易日的信号索引即「首个满足条件的信号日」。
+        """
+        if not episode.exit_started or episode.exit_leg_a_target <= 0:
+            return
+        if episode.exit_filled_shares < episode.exit_leg_a_target:
+            return
+        if episode.exit_leg_a_completed_index is not None:
+            return
+        index = self._index.get(trading_date)
+        if index is not None:
+            episode.exit_leg_a_completed_index = index
+
+    def _apply_terminal(self, update: Any) -> None:
+        order_id = update.order_id
+        if order_id is None:
+            return
+        code = self._book.code_for_order(order_id)
+        if code is None:
+            return
+        episode = self._book.episode(code)
+        if episode is None:
+            return
+        status = update.order_status or "unknown"
+        if episode.tranche_of(order_id) is not None:
+            self._book.on_terminal(order_id, status, code=code)
+        elif order_id in episode.exit_order_ids:
+            self._book.on_exit_terminal(order_id, status, code=code)
