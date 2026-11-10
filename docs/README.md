@@ -144,6 +144,7 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 |---|---|
 | `proposed/process/2026-11-09-d0-retrain-protocol.md` | 下一代训练协议：起点 2015-07-01 / 10 折 / bs1024 / 两类网格 / R 组不加 mask 的理由 |
 | `implemented/feature/2026-11-09-st-buy-eligibility-filter.md` | ST/退市风险新买入资格：为什么用 10 自然日距离窗口而非永久判定；为何只接策略层 `buy_eligible_lookup`；`是否退市风险警示` 列在本库实为分红除权日 |
+| `implemented/bug-fix/2026-11-10-retract-unverified-beta-attribution.md` | 撤回五条未证实的 beta/风格强断言（标签去均值不改排序、`slope≡beta−1` 恒等、22pp 反例、失败折集合、干净样本起算日），结论降级为待验证假设 |
 
 ### 交接文档（`docs/agent/handoff-*.md`）
 
