@@ -1032,9 +1032,9 @@ def _print_c8(criteria: Mapping[str, Any], *, fold_set: str,
               n_folds_present: int) -> None:
     """打印 §5.2 第 8 条（排名 Spearman）。
 
-    v2 的正式十折均值在有折未定义时为 ``None``：直接 ``f"{None:+.6f}"`` 会抛
-    ``TypeError``，因此这里显式打印 ``undefined``，并把有效折均值单列为诊断值。
-    D0 的均值恒为数值，打印口径保持不变。
+    v2 的正式十折均值在折不齐（缺产物或有折未定义）时为 ``None``：直接
+    ``f"{None:+.6f}"`` 会抛 ``TypeError``，因此这里显式打印 ``undefined``，
+    并把有效折均值单列为诊断值。D0 的均值恒为数值，打印口径保持不变。
     """
     if fold_set == "v2":
         mean = criteria.get("c8_spearman_mean")
@@ -1043,11 +1043,16 @@ def _print_c8(criteria: Mapping[str, Any], *, fold_set: str,
               f"(≥{MIN_RANK_SPEARMAN}, 有效折 {criteria['c8_n_folds_used']}/"
               f"{criteria['c8_required_folds']}, status={criteria['c8_status']}) "
               f"→ {criteria['c8_ok']}")
-        undefined_folds = (criteria.get("c8_detail") or {}).get("undefined_folds") or []
+        detail = criteria.get("c8_detail") or {}
+        undefined_folds = detail.get("undefined_folds") or []
+        missing_folds = criteria.get("c8_missing_folds") or detail.get("missing_folds") or []
         if undefined_folds:
+            print(f"     未定义折（Spearman 无定义，判据不通过）：{undefined_folds}")
+        if missing_folds:
+            print(f"     缺产物折（折不齐，判据不通过）：{missing_folds}")
+        if undefined_folds or missing_folds:
             diagnostic = criteria.get("c8_spearman_mean_valid_folds")
             diagnostic_text = "n/a" if diagnostic is None else f"{diagnostic:+.6f}"
-            print(f"     未定义折（Spearman 无定义，判据不通过）：{undefined_folds}")
             print(f"     [诊断，不作正式均值] {criteria['c8_n_folds_used']} 折均值="
                   f"{diagnostic_text}；正式十折均值=undefined")
         return
@@ -1338,25 +1343,31 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
                                if not np.isfinite(value)]
             c8_n_folds_used = len(finite_sp)
             c8_required_folds = len(ACCEPTANCE_FOLD_NAMES_V2)
-            # 有效折均值只作**诊断**：正式十折均值要求 10 折全部有定义，
-            # 任一折未定义时正式均值即未定义（None），不得用 9 折均值冒充。
+            c8_missing_folds = list(missing)
+            # 有效折均值只作**诊断**：正式十折均值要求 10 折齐备且全部有定义。
+            # 任一折缺产物或 Spearman 未定义时正式均值即未定义（None），
+            # 不得用剩余折均值冒充，也不得把它标成非诊断值。
             valid_fold_mean = float(np.mean(finite_sp)) if finite_sp else None
+            folds_complete = (c8_n_folds_used == c8_required_folds
+                              and not undefined_folds)
             c8_detail = {**c8_meta, "undefined_folds": undefined_folds,
+                         "missing_folds": c8_missing_folds,
                          "required_folds": c8_required_folds}
-            if undefined_folds:
-                spearman_mean = None
-                c8_status = "undefined"
-            else:
+            if folds_complete:
                 spearman_mean = valid_fold_mean
-                if c8_n_folds_used != c8_required_folds:
-                    # 折不齐（缺产物）不得以剩余折的均值宣告通过。
-                    c8_status = "fail"
-                elif (spearman_mean is not None and np.isfinite(spearman_mean)
+                mean_is_diagnostic = False
+                if (spearman_mean is not None and np.isfinite(spearman_mean)
                         and spearman_mean >= MIN_RANK_SPEARMAN):
                     c8_status = "pass"
                 else:
                     c8_status = "fail"
-            c8_ok = bool(c8_status == "pass" and c8_n_folds_used == c8_required_folds)
+            else:
+                spearman_mean = None
+                mean_is_diagnostic = True
+                # 缺折（产物不齐）与未定义折（常数窗口）是两种不同原因，
+                # 状态分别记 "fail" 与 "undefined"，但都不通过。
+                c8_status = "undefined" if undefined_folds else "fail"
+            c8_ok = bool(c8_status == "pass" and folds_complete)
         else:
             c8_method = "cross_fold_mean_inclusive"
             inclusive_values, c8_meta = _cross_fold_mean_inclusive_spearman(fold_ranks)
@@ -1365,11 +1376,14 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
             finite_sp = [value for value in spearman_by_fold.values() if np.isfinite(value)]
             spearman_mean = float(np.mean(finite_sp)) if finite_sp else float("nan")
             valid_fold_mean = spearman_mean
+            mean_is_diagnostic = False
             c8_n_folds_used = len(finite_sp)
             c8_required_folds = None
+            c8_missing_folds = list(missing)
             undefined_folds = [name for name, value in spearman_by_fold.items()
                                if not np.isfinite(value)]
             c8_detail = {**c8_meta, "undefined_folds": undefined_folds,
+                         "missing_folds": c8_missing_folds,
                          "required_folds": c8_required_folds}
             # D0 保持原行为：不强制有效折数齐，只看有限均值是否达阈。
             c8_status = ("pass" if bool(np.isfinite(spearman_mean)
@@ -1394,13 +1408,14 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
             "c8_n_folds_used": c8_n_folds_used,
             # 未定义折清单在 c8_detail 内另有副本；顶层同名字段便于判据消费方直接读取。
             "c8_undefined_folds": undefined_folds,
+            # 缺产物折（折不齐）。与「未定义折」是两种不同原因，均使正式均值为 None。
+            "c8_missing_folds": c8_missing_folds,
             "c8_spearman_by_fold": spearman_by_fold,
             "c8_spearman_mean": spearman_mean,
-            # 有效折均值：v2 有未定义折时它只是**诊断值**（不作为正式十折均值）；
-            # D0 无此区分时与 c8_spearman_mean 同值。
+            # 有效折均值：v2 折不齐（缺产物或未定义折）时它只是**诊断值**，
+            # 不作为正式十折均值；D0 无此区分，与 c8_spearman_mean 同值。
             "c8_spearman_mean_valid_folds": valid_fold_mean,
-            "c8_spearman_mean_is_diagnostic": bool(
-                fold_set == "v2" and spearman_mean is None),
+            "c8_spearman_mean_is_diagnostic": mean_is_diagnostic,
             "c8_ok": c8_ok,
             "c8_status": c8_status,
             "c8_detail": c8_detail,

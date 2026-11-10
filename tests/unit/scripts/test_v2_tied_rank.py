@@ -189,7 +189,15 @@ def _payload(excesses: list[float]) -> dict:
 
 def _write_real_grids(root: Path) -> None:
     """把真实十折形状的 F1..F10 网格写到临时目录（值取自现成 backtest.json）。"""
-    values = {
+    for name, excess in _real_values().items():
+        fold_dir = root / name
+        fold_dir.mkdir(parents=True, exist_ok=True)
+        (fold_dir / "backtest.json").write_text(
+            json.dumps(_payload(excess)), encoding="utf-8")
+
+
+def _real_values() -> dict[str, list[float]]:
+    return {
         "F1": _F1_EXCESS,
         "F2": _F2_EXCESS,
         "F3": [0.016135, 0.016135, 0.018124, 0.062461, 0.062461, 0.062461, 0.092158],
@@ -201,6 +209,9 @@ def _write_real_grids(root: Path) -> None:
         "F9": [0.484521, 0.608456, 0.461511, 0.536972, 0.536972, 0.563448, 0.583365],
         "F10": [-0.310732] * 6 + [-0.314040],
     }
+
+
+def _write_grids(root: Path, values: dict[str, list[float]]) -> None:
     for name, excess in values.items():
         fold_dir = root / name
         fold_dir.mkdir(parents=True, exist_ok=True)
@@ -210,7 +221,7 @@ def _write_real_grids(root: Path) -> None:
 
 class TestSummaryV2AverageRank(unittest.TestCase):
     def test_f8_constant_fold_leaves_mean_undefined(self):
-        """十折真实形状：F8 常数 → 正式均值 None、status undefined、9 折均值仅诊断。"""
+        """十折齐备但 F8 常数 → 正式均值 None、status undefined、9 折均值仅诊断。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write_real_grids(root)
@@ -221,12 +232,82 @@ class TestSummaryV2AverageRank(unittest.TestCase):
         self.assertEqual(target["c8_method"], "leave_one_out_average_rank")
         self.assertIsNone(target["c8_spearman_mean"])
         self.assertEqual(target["c8_n_folds_used"], 9)
+        self.assertEqual(target["c8_required_folds"], 10)
         self.assertEqual(target["c8_detail"]["undefined_folds"], ["F8"])
+        self.assertEqual(target["c8_missing_folds"], [])
         self.assertEqual(target["c8_status"], "undefined")
         self.assertFalse(target["c8_ok"])
         self.assertTrue(target["c8_spearman_mean_is_diagnostic"])
         self.assertTrue(np.isfinite(target["c8_spearman_mean_valid_folds"]))
         self.assertTrue(math.isnan(target["c8_spearman_by_fold"]["F8"]))
+
+    def test_missing_fold_with_all_finite_leaves_mean_undefined(self):
+        """缺 1 折产物、其余 9 折 Spearman 全有限 → 正式均值仍为 None（仅诊断）。"""
+        values = _real_values()
+        values["F8"] = [0.05, 0.10, 0.12, 0.16, 0.20, 0.23, 0.31]  # 去掉常数折
+        values.pop("F10")  # 只落盘 9 折
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_grids(root, values)
+            with contextlib.redirect_stdout(io.StringIO()):
+                summary = summarize(str(root), fold_set="v2",
+                                    neighborhood_band=5, primary_threshold=600)
+        target = summary["criteria"]["target"]
+        self.assertIsNone(target["c8_spearman_mean"])
+        self.assertTrue(np.isfinite(target["c8_spearman_mean_valid_folds"]))
+        self.assertTrue(target["c8_spearman_mean_is_diagnostic"])
+        self.assertEqual(target["c8_status"], "fail")
+        self.assertFalse(target["c8_ok"])
+        self.assertEqual(target["c8_n_folds_used"], 9)
+        self.assertEqual(target["c8_required_folds"], 10)
+        self.assertEqual(target["c8_detail"]["undefined_folds"], [])
+        self.assertEqual(target["c8_missing_folds"], ["F10"])
+        self.assertEqual(target["c8_detail"]["missing_folds"], ["F10"])
+        # 9 折均值与正式均值的关系：正式未定义，诊断值等于有限折均值。
+        finite = [v for v in target["c8_spearman_by_fold"].values() if np.isfinite(v)]
+        self.assertEqual(len(finite), 9)
+        self.assertAlmostEqual(target["c8_spearman_mean_valid_folds"],
+                               float(np.mean(finite)), places=12)
+
+    def test_complete_finite_folds_give_formal_mean(self):
+        """10 折齐备且全有限 → 正式均值有值，不是诊断值。"""
+        values = _real_values()
+        values["F8"] = [0.05, 0.10, 0.12, 0.16, 0.20, 0.23, 0.31]  # 去掉常数折
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_grids(root, values)
+            with contextlib.redirect_stdout(io.StringIO()):
+                summary = summarize(str(root), fold_set="v2",
+                                    neighborhood_band=5, primary_threshold=600)
+        target = summary["criteria"]["target"]
+        self.assertIsNotNone(target["c8_spearman_mean"])
+        self.assertTrue(np.isfinite(target["c8_spearman_mean"]))
+        self.assertFalse(target["c8_spearman_mean_is_diagnostic"])
+        self.assertEqual(target["c8_n_folds_used"], 10)
+        self.assertEqual(target["c8_required_folds"], 10)
+        self.assertEqual(target["c8_detail"]["undefined_folds"], [])
+        self.assertEqual(target["c8_missing_folds"], [])
+        self.assertAlmostEqual(target["c8_spearman_mean"],
+                               target["c8_spearman_mean_valid_folds"], places=12)
+        self.assertEqual(target["c8_status"],
+                         "pass" if target["c8_spearman_mean"] >= 0.5 else "fail")
+
+    def test_print_missing_fold_reports_reason(self):
+        """缺产物折的打印必须给出缺折清单，并展示诊断均值。"""
+        values = _real_values()
+        values["F8"] = [0.05, 0.10, 0.12, 0.16, 0.20, 0.23, 0.31]
+        values.pop("F10")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_grids(root, values)
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                summarize(str(root), fold_set="v2",
+                          neighborhood_band=5, primary_threshold=600)
+        output = buffer.getvalue()
+        self.assertIn("缺产物折（折不齐，判据不通过）：['F10']", output)
+        self.assertIn("正式十折均值=undefined", output)
+        self.assertNotIn("None", output.split("#8")[1].split("#9")[0])
 
     def test_print_does_not_crash_on_undefined_mean(self):
         """c8_spearman_mean=None 时打印必须显示 undefined，不得 TypeError。"""
