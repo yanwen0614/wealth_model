@@ -420,6 +420,97 @@ class TestLedgerOrderAlignment(unittest.TestCase):
         self.assertEqual(verification.order_alignment["aligned"], 1)
         self.assertEqual(verification.order_alignment["fill_detail_mismatch"], 0)
 
+    def _write_sell(self, *, commission: float, cash_delta: float,
+                    execution_price: float = 10.0, shares: int = 100) -> None:
+        """写一条 SELL FILL + TERMINAL，供买卖净现金用例复用。"""
+        amount = shares * execution_price
+        trade = TradeEvent(
+            signal_time=datetime.combine(DAY, time(15), UTC),
+            execution_time=datetime.combine(DAY, time(15, 1), UTC),
+            instrument_id="AAA", side=Side.SELL, shares=shares,
+            base_price=execution_price, execution_price=execution_price, amount=amount,
+            commission=commission, stamp_tax=0.0, transfer_fee=0.0, slippage_cost=0.0,
+            participation=None, status=EventStatus.FILLED, reason=None,
+            episode_id="ep1", order_id="s1", fill_id="f1", sequence_no=1)
+        pre = _state(cash=0.0, positions={"AAA": shares})
+        post = _state(cash=cash_delta, positions={})
+        self._write([
+            _snapshot_update(1),
+            ExecutionUpdate(
+                event_id="run:execution:2", sequence_no=2, phase=ExecutionPhase.FILL,
+                trading_date=DAY, episode_id="ep1", order_id="s1",
+                attempt_id="s1:attempt:1", fill_id="f1", trade=trade,
+                pre_state=pre, post_state=post, cash_delta=cash_delta),
+            ExecutionUpdate(
+                event_id="run:execution:3", sequence_no=3, phase=ExecutionPhase.TERMINAL,
+                trading_date=DAY, episode_id="ep1", order_id="s1",
+                attempt_id="s1:attempt:1", fill_id=None, trade=None,
+                pre_state=post, post_state=post, cash_delta=0.0, order_status="filled"),
+        ])
+
+    def _sell_order_result(self, *, fees: float = 5.0):
+        from backtest_core.contracts import OrderIntent, OrderResult, OrderStatus
+
+        return OrderResult(
+            order=OrderIntent(instrument_id="AAA", side=Side.SELL, shares=1_000,
+                              order_id="s1"),
+            status=OrderStatus.FILLED, filled_shares=100, fill_price=10.0, fees=fees,
+            reason=None)
+
+    def test_sell_with_fees_uses_amount_minus_fees(self):
+        """巡检反例：SELL amount=1000, commission=5 → cash_delta=995（不是 1005）。"""
+        self._write_sell(commission=5.0, cash_delta=995.0)
+        verification = verify_ledger(self.path, expected_trades=[self._sell_order_result()])
+        self.assertTrue(verification.ok, verification.errors)
+        self.assertEqual(verification.order_alignment["cash_mismatch"], 0)
+
+    def test_sell_cash_delta_matching_buy_formula_is_an_error(self):
+        """少扣费用：卖出 cash_delta 记成 amount+fees → 必须报错（不能按买入公式放行）。"""
+        self._write_sell(commission=5.0, cash_delta=1_005.0)
+        verification = verify_ledger(self.path, expected_trades=[self._sell_order_result()])
+        self.assertFalse(verification.ok)
+        self.assertTrue(any("cash mismatch (sell)" in error for error in verification.errors))
+        self.assertIn("amount-fees=995.0", " ".join(verification.errors))
+
+    def test_sell_overcharged_fees_is_an_error(self):
+        """多扣费用：卖出 cash_delta 记成 990 而实际应收 995 → 报错。"""
+        self._write_sell(commission=5.0, cash_delta=990.0)
+        verification = verify_ledger(self.path, expected_trades=[self._sell_order_result()])
+        self.assertFalse(verification.ok)
+        self.assertTrue(any("cash mismatch (sell)" in error for error in verification.errors))
+
+    def test_sell_without_fees_is_exact_amount(self):
+        """卖出零费用：cash_delta 必须恰等于 amount。"""
+        self._write_sell(commission=0.0, cash_delta=1_000.0)
+        verification = verify_ledger(self.path, expected_trades=[
+            self._sell_order_result(fees=0.0)])
+        self.assertTrue(verification.ok, verification.errors)
+
+    def test_buy_with_fees_uses_amount_plus_fees(self):
+        """买入正例回照：cash_delta = -(amount+fees)，费用非零时仍通过。"""
+        self._write([_snapshot_update(1), _fill_update(2, "f1"), _terminal_update(3, "filled")])
+        verification = verify_ledger(
+            self.path, expected_trades=[_order_result("o1", "filled", fees=5.01)])
+        self.assertTrue(verification.ok, verification.errors)
+        self.assertEqual(verification.order_alignment["cash_mismatch"], 0)
+
+    def test_buy_with_overcharged_fees_is_an_error(self):
+        """买入少扣/多扣：cash_delta 与 amount+fees 不符 → 报错。"""
+        bad_trade = _trade(commission=5.0)
+        total = bad_trade.amount + bad_trade.commission + bad_trade.stamp_tax + bad_trade.transfer_fee
+        pre = _state(cash=10_000.0)
+        post = _state(cash=10_000.0 - total + 1.0, positions={"AAA": 100})
+        update = ExecutionUpdate(
+            event_id="run:execution:2", sequence_no=2, phase=ExecutionPhase.FILL,
+            trading_date=DAY, episode_id="ep1", order_id="o1",
+            attempt_id="o1:attempt:1", fill_id="f1", trade=bad_trade,
+            pre_state=pre, post_state=post, cash_delta=post.cash - pre.cash)
+        self._write([_snapshot_update(1), update, _terminal_update(3, "filled")])
+        verification = verify_ledger(
+            self.path, expected_trades=[_order_result("o1", "filled", fees=5.01)])
+        self.assertFalse(verification.ok)
+        self.assertTrue(any("cash mismatch (buy)" in error for error in verification.errors))
+
     def test_whitelisted_liquidation_terminal_without_order_result_is_ok(self):
         """系统强平（有 FILL 且确实减仓）允许没有 OrderResult，并计入白名单计数。"""
         order_id = "run:liquidation:2026-03-02:AAA"

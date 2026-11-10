@@ -528,14 +528,17 @@ def _verify_fill_details(order_id: str, order_result: Any,
     - ``amount`` 必须等于 ``shares × execution_price``（容差 1e-6）；
     - FILL 的 ``status`` 必须是成交类（``filled``/``forced_exit``），
       ``reason`` 只能为 ``None``/``forced_exit``；
-    - 买入侧 ``Σ -cash_delta`` 与卖出侧 ``Σ cash_delta`` 必须等于
-      ``amount + commission + stamp_tax + transfer_fee``（滑点已内嵌成交价）。
+    - 买入侧 ``Σ -cash_delta`` 与卖出侧 ``Σ cash_delta`` 按方向核对净现金：
+      买入 = ``amount + commission + stamp_tax + transfer_fee``，
+      卖出 = ``amount - (commission + stamp_tax + transfer_fee)``。
+      ``slippage_cost`` 已内嵌成交价（``amount = shares × execution_price``），
+      **不**再单独从现金里扣一次；它只用于与 ``OrderResult.fees`` 对账。
     """
     instrument_id, side, _ = _order_identity(order_result)
     unique = _unique_fills(fills)
     cash_total = 0.0
     amount_total = 0.0
-    fee_total = 0.0
+    cash_fee_total = 0.0
     last_price: float | None = None
     for row in unique:
         trade = row.get("trade")
@@ -578,7 +581,7 @@ def _verify_fill_details(order_id: str, order_result: Any,
         if isinstance(cash_delta, (int, float)) and not isinstance(cash_delta, bool):
             cash_total += -float(cash_delta) if side == "buy" else float(cash_delta)
         for name in ("commission", "stamp_tax", "transfer_fee"):
-            fee_total += float(trade.get(name, 0.0) or 0.0)
+            cash_fee_total += float(trade.get(name, 0.0) or 0.0)
     expected_price = getattr(order_result, "fill_price", None)
     if unique and expected_price is not None:
         if last_price is None or not math.isclose(last_price, float(expected_price),
@@ -591,12 +594,17 @@ def _verify_fill_details(order_id: str, order_result: Any,
         stats["fill_detail_mismatch"] += 1
         errors.append(f"order_id {order_id!r} has FILL events but OrderResult.fill_price is None")
     if unique:
-        expected_cash = amount_total + fee_total
+        # core：apply_buy 扣 amount+三项费用；apply_sell 收 amount-三项费用。
+        # slippage_cost 已内嵌 execution_price，不参与现金公式（否则会二次扣减）。
+        expected_cash = (amount_total + cash_fee_total if side == "buy"
+                         else amount_total - cash_fee_total)
         if not math.isclose(cash_total, expected_cash, rel_tol=1e-9, abs_tol=1e-6):
             stats["cash_mismatch"] += 1
+            formula = "amount+fees" if side == "buy" else "amount-fees"
             errors.append(
-                f"order_id {order_id!r} cash mismatch: ledger={cash_total!r} "
-                f"amount+fees={expected_cash!r}")
+                f"order_id {order_id!r} cash mismatch ({side}): ledger={cash_total!r} "
+                f"{formula}={expected_cash!r} (amount={amount_total!r}, "
+                f"cash_fees={cash_fee_total!r})")
 
 
 def _verify_order_alignment(rows: Sequence[Mapping[str, Any]],
@@ -608,7 +616,8 @@ def _verify_order_alignment(rows: Sequence[Mapping[str, Any]],
       「至多一条」会放过 TERMINAL 全丢）；
     - ``TERMINAL.status`` 必须等于 ``OrderResult.status``；
     - **逐笔**核对 FILL 的 ``instrument_id`` / ``side`` / ``execution_price`` / ``amount``
-      / ``cash_delta``（见 :func:`_verify_fill_details`）——层 2 相等不能代替这一层；
+      / 净 ``cash_delta``（见 :func:`_verify_fill_details`）——层 2 相等不能代替这一层；
+      净现金按方向计算：买入 ``amount + 三项费用``，卖出 ``amount - 三项费用``
     - 该订单 ``fill_id`` 去重后的 ``Σ trade.shares`` 必须等于 ``OrderResult.filled_shares``；
     - ``Σ(commission+stamp_tax+transfer_fee+slippage_cost)`` 必须等于 ``OrderResult.fees``；
     - 无 ``order_id`` 的 ``OrderResult`` 计入 ``unalignable`` 并报错；

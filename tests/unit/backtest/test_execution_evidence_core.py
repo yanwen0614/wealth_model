@@ -37,6 +37,7 @@ from backtest_core.testing import SyntheticMarketProvider, build_market, make_ba
 from backtest.cnn_adapter.execution_ledger import (
     ExecutionLedgerObserver,
     compare_trade_events,
+    load_ledger,
     load_raw_trades,
     verify_ledger,
     write_raw_trades,
@@ -203,6 +204,52 @@ class TestCapacityPartial(_EvidenceCoreBase):
         verification = verify_ledger(self.ledger_path, expected_trades=result.order_results)
         self.assertEqual(verification.order_alignment["shares_mismatch"], 0)
         self.assertEqual(verification.order_alignment["fees_mismatch"], 0)
+
+
+class TestBuyThenSellRoundTrip(_EvidenceCoreBase):
+    """真实 core 往返：买入（扣 amount+fees）→ 卖出（收 amount−fees），层 1/2 全过。
+
+    专门覆盖净现金的方向性：core 的 ``apply_sell`` 是 ``amount - 三项费用``，
+    与买入方向相反；只用 BUY 夹具无法发现按买入公式核对卖出产生的假阳性。
+    """
+
+    def test_real_core_buy_then_sell_reconciles_both_sides(self):
+        buy_signal = self.days[5]
+        sell_signal = self.days[10]
+        market = build_market("AAA", trading_days=25, base_amount=100_000_000.0)
+        result = _run(
+            entries={
+                buy_signal: (OrderIntent(instrument_id="AAA", side=Side.BUY, shares=500),),
+                sell_signal: (OrderIntent(instrument_id="AAA", side=Side.SELL, shares=500),),
+            },
+            market=market, ledger_path=self.ledger_path, raw_path=self.raw_path)
+
+        sides = [event.side for event in result.trades]
+        self.assertIn(Side.BUY, sides)
+        self.assertIn(Side.SELL, sides)
+        buy = next(event for event in result.trades if event.side is Side.BUY)
+        sell = next(event for event in result.trades if event.side is Side.SELL)
+        # 卖出有印花税/过户费，费用必须非零才能触发方向性差异
+        self.assertGreater(sell.commission + sell.stamp_tax + sell.transfer_fee, 0.0)
+
+        self._assert_two_layers(result)
+        verification = verify_ledger(self.ledger_path, expected_trades=result.order_results)
+        self.assertEqual(verification.order_alignment["aligned"], 2)
+        self.assertEqual(verification.order_alignment["cash_mismatch"], 0)
+        self.assertEqual(verification.order_alignment["fill_detail_mismatch"], 0)
+
+        # 用 ledger 里的真实 cash_delta 验证方向：买入为负、卖出为正，且等于净额
+        sells = [row for row in load_ledger(self.ledger_path) if row["phase"] == "fill"
+                 and row["trade"]["side"] == "sell"]
+        buys = [row for row in load_ledger(self.ledger_path) if row["phase"] == "fill"
+                and row["trade"]["side"] == "buy"]
+        self.assertEqual(len(sells), 1)
+        self.assertEqual(len(buys), 1)
+        sell_fees = (sell.commission + sell.stamp_tax + sell.transfer_fee)
+        self.assertAlmostEqual(sells[0]["cash_delta"], sell.amount - sell_fees, places=6)
+        self.assertAlmostEqual(buys[0]["cash_delta"],
+                               -(buy.amount + buy.commission + buy.stamp_tax + buy.transfer_fee),
+                               places=6)
 
 
 class TestMixedScenario(_EvidenceCoreBase):
