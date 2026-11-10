@@ -49,3 +49,7 @@
 [2026-10-30 22:17] 工程整理最终轮：文档地图建立、docs/research/review_20261030 重组（q1~q5删）、backtest/cnn_adapter/拆3子包（ca/w1_prefix/validation_2025）、paper_jkx/logs和tree_verify/tree_rebuild删除（共19.5GB）、T18轮转递归扫描修复、14条放弃路线代码删除（b9254bb）、训练数据黑名单机制（排除0只）、Temp md全部迁入仓库、核心HEAD更新至c879dee
 [2026-10-30 23:05] 主区 6 个最后脏文件全部提交：审计脚本标签端点核验 07d1831、三份 20261026 研究文档 a5a7bf2、memory 随同一并入库；工作区清零
 [2026-10-31 00:02] 完成 P0：opencode.db 冷备份（自包含单文件/integrity ok）与 4 个 scaler pkl 异盘+身份 JSON，均落 G:\backups\cnn_full_20261030\
+[2026-11-10 08:34] v2十折训练全部完成，cap选定None（F1 val严格pre-test），分批买入/卖出提案入库（proposed），cap论证中"52窗口/股"错误被纠正为含context约104窗口（265窗gap未闭合），#8 D0/v2分支隔离，连续账户回归修复，新增源码指纹/训练守护/worktree合入规则
+[2026-11-10 17:45] v2 #8 改为平均秩 Spearman + 正式均值仅在十折齐备时存在（fd82a3f / 520a9fd）
+[2026-11-10 17:53] v2 十折判据完成：联合 6/10<8/10 不通过；core 0.1.3 ULP 修复；#8 平均秩 + 正式 null 口径；因果性审计 19 项通过；F10 cap=None 训练恢复；workers 4→2 偏离披露
+[2026-11-11 06:16] 低 beta 标签口径诊断完成：F3/F8/F10 三折 A(excess)/B(absolute)，A 全部 0 ULP 复现 v2，B 未产生符合 H1 的改善模式（F8 −43.12pp、F10 +30.53pp 但未转正），判定与 H1 不一致
