@@ -403,6 +403,12 @@ class BatchedEpisodeBook:
     ``note_issue`` / ``on_fill`` / ``on_terminal`` 是订单级入口（内部先解析
     ``order_id → code`` 再委托给 ``EpisodeState``）；``EpisodeState`` 的同名方法
     是单 episode 入口，两条路径语义一致。
+
+    **身份分配（episode_id / order_id）归 book 所有**，不归策略实例：``next_episode_id``
+    与 ``next_order_id`` 使用 book 级单调计数器 + 只增不减的 ``seen_*`` 历史集合，
+    因此「同一 book 上换一个策略实例」不会重用已关闭 episode 的 id，进而不会重用
+    ``order_id``。唯一性作用域是**单个 book 实例的生命周期**：book 重建（新进程 / 新
+    run）后计数器归零，跨进程唯一需调用方提供 run 级前缀隔离或外部注册。
     """
 
     def __init__(self) -> None:
@@ -410,6 +416,103 @@ class BatchedEpisodeBook:
         self._hold_facts: dict[str, tuple[int, int]] | None = None
         self._seeded_holds: dict[str, HoldState] = {}
         self._order_to_code: dict[str, str] = {}
+        self._episode_cycle: dict[str, int] = {}
+        self._order_seq = 0
+        self._seen_episode_ids: set[str] = set()
+        self._seen_order_ids: set[str] = set()
+
+    # -- 身份分配（book 级，只增不减） ----------------------------------
+
+    @property
+    def seen_episode_ids(self) -> frozenset[str]:
+        """本 book 生命周期内分配/打开过的全部 episode_id（关闭不清除）。"""
+        return frozenset(self._seen_episode_ids)
+
+    @property
+    def seen_order_ids(self) -> frozenset[str]:
+        """本 book 生命周期内登记过的全部 order_id（关闭不清除）。"""
+        return frozenset(self._seen_order_ids)
+
+    @property
+    def order_seq(self) -> int:
+        return self._order_seq
+
+    @property
+    def episode_cycle(self) -> dict[str, int]:
+        return dict(self._episode_cycle)
+
+    def next_episode_id(self, code: str, *, start: int = 1) -> str:
+        """分配本 book 内从未使用过的 ``{code}#{cycle}``；跳过历史占用（含已关闭）。
+
+        ``start`` 只影响该 code 的**首次**分配，之后按 book 内 ``episode_cycle`` 单调
+        递增；已打开/分配过的 id 全部留在 ``seen_episode_ids``（只增不减，关闭 episode
+        也不清除），因此同一 book 上重复分配同一 code 必得到不同 id。分配本身不登记，
+        由 :meth:`open_episode` 记录（分配后未开箱只留一个空洞，不会造成复用）。
+        """
+        if not isinstance(code, str) or not code.strip():
+            raise ValueError(f"code must be a non-empty string, got {code!r}")
+        if isinstance(start, bool) or not isinstance(start, int) or start < 0:
+            raise ValueError(f"start must be a non-negative int, got {start!r}")
+        cycle = self._episode_cycle.get(code, start)
+        while True:
+            candidate = f"{code}#{cycle}"
+            cycle += 1
+            if candidate not in self._seen_episode_ids:
+                self._episode_cycle[code] = cycle
+                return candidate
+
+    def next_order_id(self, episode_id: str, side: str, tranche: int) -> str:
+        """分配 book 级唯一 ``{episode_id}:{side}:{tranche}:{seq}``。
+
+        计数器在 book 上，跨策略实例单调；``seen_order_ids`` 兜底拒绝任何重复（例如
+        外部手工登记过的同串 id）。
+        """
+        if not isinstance(episode_id, str) or not episode_id.strip():
+            raise ValueError(f"episode_id must be a non-empty string, got {episode_id!r}")
+        if not isinstance(side, str) or not side.strip():
+            raise ValueError(f"side must be a non-empty string, got {side!r}")
+        if isinstance(tranche, bool) or not isinstance(tranche, int) or tranche < 0:
+            raise ValueError(f"tranche must be a non-negative int, got {tranche!r}")
+        self._order_seq += 1
+        order_id = f"{episode_id}:{side}:{tranche}:{self._order_seq}"
+        while order_id in self._seen_order_ids:
+            self._order_seq += 1
+            order_id = f"{episode_id}:{side}:{tranche}:{self._order_seq}"
+        return order_id
+
+    def seed_identities(self, *, episode_ids: Sequence[str] = (),
+                        order_ids: Sequence[str] = (), order_seq: int | None = None,
+                        episode_cycle: Mapping[str, int] | None = None) -> None:
+        """把已用身份登记进新建 book（反序列化 / 续用场景）。
+
+        本类不做序列化；book 被重建时调用方必须用本方法把上一段生命周期里已用过的
+        ``episode_id`` / ``order_id`` 交回来，否则计数器从零开始会与历史撞号。
+        **跨进程唯一仍不由本类保证**：重建时必须同时给 run 级前缀或外部订单注册，
+        本方法只保证「重建 book 不与调用方声明的历史冲突」。
+
+        只能在 ``open_episode`` 之前调用；已打开 episode 时显式失败。
+        """
+        if self._episodes:
+            raise ValueError("seed_identities must be called before any episode is open")
+        for episode_id in episode_ids:
+            if not isinstance(episode_id, str) or not episode_id.strip():
+                raise ValueError(f"episode_id must be a non-empty string, got {episode_id!r}")
+            self._seen_episode_ids.add(episode_id)
+        for order_id in order_ids:
+            if not isinstance(order_id, str) or not order_id.strip():
+                raise ValueError(f"order_id must be a non-empty string, got {order_id!r}")
+            self._seen_order_ids.add(order_id)
+        if order_seq is not None:
+            if isinstance(order_seq, bool) or not isinstance(order_seq, int) or order_seq < 0:
+                raise ValueError(f"order_seq must be a non-negative int, got {order_seq!r}")
+            self._order_seq = max(self._order_seq, order_seq)
+        if episode_cycle is not None:
+            for code, cycle in episode_cycle.items():
+                if not isinstance(code, str) or not code.strip():
+                    raise ValueError(f"episode_cycle code must be a non-empty string, got {code!r}")
+                if isinstance(cycle, bool) or not isinstance(cycle, int) or cycle < 0:
+                    raise ValueError(f"episode_cycle[{code!r}] must be a non-negative int, got {cycle!r}")
+                self._episode_cycle[code] = max(self._episode_cycle.get(code, 0), cycle)
 
     # -- episode 生命周期 ----------------------------------------------
 
@@ -417,6 +520,10 @@ class BatchedEpisodeBook:
                      target_shares: int = 0,
                      initial_hold: HoldState | None = None) -> EpisodeState:
         """开一个 episode。
+
+        ``episode_id`` 缺省由 :meth:`next_episode_id` 分配（``{code}#1`` 起）；显式传入
+        的 id 若在本 book 已被用过（含已关闭 episode）则显式失败——id 复用会让
+        ``order_id`` 跟着复用，破坏层 1 对账。
 
         ``initial_hold``（可选）显式声明冷启动当天的已知持仓事实：跨折携带 / 连续账户
         首日无法从 observer 拿到「上一次快照」时，用它表达「已知起点」而不必等到第一
@@ -436,7 +543,17 @@ class BatchedEpisodeBook:
             if not initial_hold.known:
                 raise ValueError("initial_hold must be a known state (known=False carries no information)")
             self._seeded_holds[code] = initial_hold
-        resolved_id = episode_id if episode_id is not None else f"{code}#1"
+        if episode_id is None:
+            resolved_id = self.next_episode_id(code)
+        else:
+            if not isinstance(episode_id, str) or not episode_id.strip():
+                raise ValueError(f"episode_id must be a non-empty string, got {episode_id!r}")
+            if episode_id in self._seen_episode_ids:
+                raise ValueError(
+                    f"episode_id {episode_id!r} already used in this book; "
+                    "reuse would also reuse order_id space")
+            resolved_id = episode_id
+        self._seen_episode_ids.add(resolved_id)
         episode = EpisodeState(code=code, episode_id=resolved_id, target_shares=target_shares)
         self._episodes[code] = episode
         return episode
@@ -509,13 +626,27 @@ class BatchedEpisodeBook:
     # -- 按 order_id 分派（供 observer 消费 ExecutionUpdate） -------------
 
     def note_issue(self, code: str, order_id: str, tranche_index: int) -> EpisodeState:
-        """登记发单并建立 ``order_id → code`` 映射；不推进任何成交计数。"""
+        """登记发单并建立 ``order_id → code`` 映射；不推进任何成交计数。
+
+        book 级拒绝重复 ``order_id``（含已关闭 episode 的历史 id）：层 1 对账按
+        ``(order_id, side, instrument_id)`` 唯一化，跨实例复用会把两笔订单并成一笔。
+        """
         episode = self._episodes.get(code)
         if episode is None:
             raise KeyError(f"no open episode for {code!r}")
+        self._claim_order_id(order_id)
         episode.note_issue(order_id, tranche_index)
         self._order_to_code[order_id] = code
         return episode
+
+    def _claim_order_id(self, order_id: str) -> None:
+        if not isinstance(order_id, str) or not order_id.strip():
+            raise ValueError(f"order_id must be a non-empty string, got {order_id!r}")
+        if order_id in self._seen_order_ids:
+            raise ValueError(
+                f"order_id {order_id!r} already used in this book "
+                f"(code {self._order_to_code.get(order_id)!r})")
+        self._seen_order_ids.add(order_id)
 
     def code_for_order(self, order_id: str) -> str | None:
         return self._order_to_code.get(order_id)
@@ -552,10 +683,15 @@ class BatchedEpisodeBook:
     # -- 退出腿分派 -----------------------------------------------------
 
     def note_exit_issue(self, code: str, order_id: str, tranche_index: int) -> EpisodeState:
-        """登记退出腿发单；不推进任何退出成交计数。"""
+        """登记退出腿发单；不推进任何退出成交计数。
+
+        与 :meth:`note_issue` 共用 book 级 ``seen_order_ids``：建仓腿与退出腿的
+        ``order_id`` 不得互相撞车。
+        """
         episode = self._episodes.get(code)
         if episode is None:
             raise KeyError(f"no open episode for {code!r}")
+        self._claim_order_id(order_id)
         episode.note_exit_issue(order_id, tranche_index)
         self._order_to_code[order_id] = code
         return episode
@@ -698,8 +834,6 @@ class BatchedOrdersStrategy:
         self._signals: tuple[date, ...] = tuple(sorted(prediction_adapter.available_dates))
         self._index = {day: position for position, day in enumerate(self._signals)}
         self._rank_cache: dict[date, dict[str, int]] = {}
-        self._episode_cycle: dict[str, int] = {}
-        self._order_seq = 0
         self._seen_events: set[tuple[str, int]] = set()
         self._last_snapshot_seq = 0
         self._counters: dict[str, int] = {
@@ -729,6 +863,16 @@ class BatchedOrdersStrategy:
     @property
     def counters(self) -> dict[str, int]:
         return dict(self._counters)
+
+    @property
+    def _order_seq(self) -> int:
+        """book 级 order 计数器的只读视图（身份状态不在实例上）。"""
+        return self._book.order_seq
+
+    @property
+    def _episode_cycle(self) -> dict[str, int]:
+        """book 级 episode 轮次表的只读视图（身份状态不在实例上）。"""
+        return self._book.episode_cycle
 
     # -- 名次 -----------------------------------------------------------
 
@@ -791,17 +935,12 @@ class BatchedOrdersStrategy:
         return sorted(code for code in account.positions if self._held(account, code) > 0)
 
     def _next_order_id(self, episode: EpisodeState, side: str, tranche: int) -> str:
-        self._order_seq += 1
-        return f"{episode.episode_id}:{side}:{tranche}:{self._order_seq}"
+        """委托 book 级单调计数器：跨策略实例共享同一 book 时也不重复。"""
+        return self._book.next_order_id(episode.episode_id, side, tranche)
 
     def _next_episode_id(self, code: str) -> str:
-        """每轮 episode 用递增序号；跳过已被占用（含外部 seed）的 id，避免 id 复用。"""
-        while True:
-            cycle = self._episode_cycle.get(code, 0)
-            self._episode_cycle[code] = cycle + 1
-            candidate = f"{code}#{cycle}"
-            if not any(episode.episode_id == candidate for episode in self._book.episodes):
-                return candidate
+        """委托 book 级历史集合：跳过**所有**已用 id（含已关闭 episode），不复用。"""
+        return self._book.next_episode_id(code, start=0)
 
     # -- 退出 -----------------------------------------------------------
 
@@ -817,8 +956,6 @@ class BatchedOrdersStrategy:
         for code in self._held_codes(account):
             if self._book.episode(code) is not None:
                 continue
-            cycle = self._episode_cycle.get(code, 0)
-            self._episode_cycle[code] = cycle + 1
             episode = self._book.open_episode(code, episode_id=self._next_episode_id(code))
             episode.carry = True
             episode.start_index = -1
@@ -967,8 +1104,6 @@ class BatchedOrdersStrategy:
         episode_target = usable / len(candidates)
         opened: list[EpisodeState] = []
         for code in candidates:
-            cycle = self._episode_cycle.get(code, 0)
-            self._episode_cycle[code] = cycle + 1
             episode = self._book.open_episode(code, episode_id=self._next_episode_id(code))
             episode.start_index = index
             episode.episode_target = episode_target

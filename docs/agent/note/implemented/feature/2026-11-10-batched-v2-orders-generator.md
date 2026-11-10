@@ -90,8 +90,9 @@ C1–C5 不以替身断言通过：C1 用真实引擎同时捕获策略侧 `Acco
 无 episode 但账户有持仓（跨折携带 / 送转上市）时，`orders_for` 先为该 code 建立
 `carry=True` 的 episode（`tranches_issued=0`，不产生任何建仓腿），再走与普通持仓完全
 相同的退出判定。这样 `exit_tranches=2` 在 carry 场景同样生效（1500 → A 腿 700），
-不会静默降级为整仓 1500。carry episode 的 `episode_id` 也走递增序号，不复用已关闭
-episode 的 id。
+不会静默降级为整仓 1500。carry episode 的 `episode_id` 由 book 级分配器给出，不复用
+已关闭 episode 的 id（见
+`implemented/bug-fix/2026-11-10-batched-order-id-cross-instance.md`）。
 
 ## Alternatives considered
 
@@ -113,7 +114,9 @@ episode 的 id。
 - `tranches_issued > tranches_settled` 成为「有在途腿」的唯一判据，`abandoned` 也不再
   由「全部批次已发出」单独置位，而由「续建腿资格复核失败」置位（note A.6 #5）。
 - 首腿被拒（零成交 + 快照空仓）即删 episode 并允许当日重试，不设冷却（note A.6 #1）。
-  因 order_id 带递增序号、episode_id 跳过已知占用，同一 code 的多次重建不会撞 id。
+  身份由 book 级分配器保证不复用（`episode_id` 与 `order_id` 同属一个账本），因此同一
+  code 的多次重建、以及「同一 book 上换策略实例」都不会撞 id；作用域与跨进程边界见
+  `implemented/bug-fix/2026-11-10-batched-order-id-cross-instance.md`。
 - `_reconcile` 认 `abandoned` 关闭后，`max_holdings` 名额当日释放；被关闭 code 若仍在
   `entry_band` 内会被当日重新开箱（新 `episode_id`），与「不设冷却」一致。
 - 观察者路径新增两个计数器：`duplicate_event_count`（重复投递）、

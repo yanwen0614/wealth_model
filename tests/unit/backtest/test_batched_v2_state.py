@@ -560,5 +560,64 @@ class TestBookLifecycle(unittest.TestCase):
             book.on_snapshot(object())
 
 
+class TestIdentityAllocation(unittest.TestCase):
+    """身份原语归 book：episode_id / order_id 在 book 生命周期内只增不复用。"""
+
+    def test_episode_id_not_reused_after_close(self):
+        book = BatchedEpisodeBook()
+        first = book.open_episode("AAA")
+        self.assertEqual(first.episode_id, "AAA#1")
+        book.close_episode("AAA")
+        second = book.open_episode("AAA")
+        self.assertEqual(second.episode_id, "AAA#2")
+        self.assertNotEqual(second.episode_id, first.episode_id)
+        self.assertEqual(book.seen_episode_ids, {"AAA#1", "AAA#2"})
+
+    def test_explicit_episode_id_reuse_rejected(self):
+        book = BatchedEpisodeBook()
+        book.open_episode("AAA", episode_id="AAA#1")
+        book.close_episode("AAA")
+        with self.assertRaisesRegex(ValueError, "already used in this book"):
+            book.open_episode("AAA", episode_id="AAA#1")
+
+    def test_seen_order_ids_survive_close(self):
+        book = BatchedEpisodeBook()
+        book.open_episode("AAA")
+        book.note_issue("AAA", "o1", 0)
+        book.close_episode("AAA")
+        self.assertIn("o1", book.seen_order_ids)
+        book.open_episode("AAA")
+        with self.assertRaisesRegex(ValueError, "already used in this book"):
+            book.note_issue("AAA", "o1", 0)
+
+    def test_order_id_counter_is_monotonic_across_episodes(self):
+        book = BatchedEpisodeBook()
+        first = book.open_episode("AAA")
+        o1 = book.next_order_id(first.episode_id, "buy", 0)
+        book.note_issue("AAA", o1, 0)
+        book.close_episode("AAA")
+        second = book.open_episode("AAA")
+        o2 = book.next_order_id(second.episode_id, "buy", 0)
+        self.assertNotEqual(o1, o2)
+        self.assertGreater(book.order_seq, 1)
+
+    def test_seed_identities_blocks_rebuilt_book_from_reusing_history(self):
+        """book 重建时必须能声明历史 id，否则计数器归零会与上一段生命周期撞号。"""
+        book = BatchedEpisodeBook()
+        book.seed_identities(episode_ids=["AAA#1"], order_ids=["AAA#1:buy:0:1"],
+                            order_seq=1, episode_cycle={"AAA": 1})
+        episode = book.open_episode("AAA")
+        self.assertEqual(episode.episode_id, "AAA#2")
+        order_id = book.next_order_id(episode.episode_id, "buy", 0)
+        self.assertEqual(order_id, "AAA#2:buy:0:2")
+        self.assertNotIn(order_id, book.seen_order_ids)
+
+    def test_seed_identities_rejected_after_episode_open(self):
+        book = BatchedEpisodeBook()
+        book.open_episode("AAA")
+        with self.assertRaisesRegex(ValueError, "before any episode is open"):
+            book.seed_identities(episode_ids=["BBB#1"])
+
+
 if __name__ == "__main__":
     unittest.main()

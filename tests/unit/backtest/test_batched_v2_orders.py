@@ -721,5 +721,88 @@ class TestEventIdempotence(unittest.TestCase):
             strategy.on_update(conflicting)
 
 
+class TestCrossInstanceIdentity(unittest.TestCase):
+    """跨策略实例共享同一 book（跨折 carry 接口）时身份不得复用。
+
+    根因：``episode_cycle`` / ``order_seq`` 曾是实例级状态，新实例全重置，而
+    ``_next_episode_id`` 只看仍打开的 episode，于是关闭过的 id 会被重新生成，
+    ``order_id``（``episode_id + seq`` 组合）随之撞号，破坏层 1 对账。
+    """
+
+    @staticmethod
+    def _reject(strategy: BatchedOrdersStrategy, order_id: str, *, day: date) -> None:
+        strategy.on_update(_update(phase=ExecutionPhase.TERMINAL, order_id=order_id,
+                                   trading_date=day, status="rejected"))
+
+    def test_new_strategy_on_same_book_does_not_reuse_order_id(self):
+        adapter = _FixedAdapter({"AAA": 3.0})
+        policy = BatchedPolicyV2(tranches=1, entry_band=1, exit_rank=600, max_holdings=1)
+        s1 = BatchedOrdersStrategy(adapter, policy)
+        first = _orders(s1, day=DAYS[0], account=_AccountView({}))
+        self.assertEqual(len(first), 1)
+        first_id = first[0].order_id
+        self._reject(s1, first_id, day=DAYS[0])
+        # 首腿零成交 + 平仓快照 → episode 关闭（当日重试路径的真实形态）
+        s1.book.on_snapshot(_state(positions={}))
+        s1._reconcile(_AccountView({}))
+        self.assertIsNone(s1.book.episode("AAA"))
+
+        s2 = BatchedOrdersStrategy(adapter, policy, book=s1.book)
+        second = _orders(s2, day=DAYS[0], account=_AccountView({}))
+        self.assertEqual(len(second), 1)
+        second_id = second[0].order_id
+        self.assertNotEqual(second_id, first_id, "COLLISION")
+        self.assertNotEqual(second[0].episode_id, first[0].episode_id)
+        self.assertEqual(s2.book.seen_episode_ids,
+                         {first[0].episode_id, second[0].episode_id})
+
+    def test_episode_id_not_reused_across_instances(self):
+        adapter = _FixedAdapter({"AAA": 3.0})
+        policy = BatchedPolicyV2(tranches=1, entry_band=1, exit_rank=600, max_holdings=1)
+        s1 = BatchedOrdersStrategy(adapter, policy)
+        first = _orders(s1, day=DAYS[0], account=_AccountView({}))
+        first_episode_id = s1.book.episode("AAA").episode_id
+        self._reject(s1, first[0].order_id, day=DAYS[0])
+        s1.book.on_snapshot(_state(positions={}))
+        s1._reconcile(_AccountView({}))
+
+        s2 = BatchedOrdersStrategy(adapter, policy, book=s1.book)
+        _orders(s2, day=DAYS[0], account=_AccountView({}))
+        second_episode_id = s2.book.episode("AAA").episode_id
+        self.assertNotEqual(second_episode_id, first_episode_id)
+
+    def test_repeated_open_close_cycles_inside_one_strategy_stay_unique(self):
+        adapter = _FixedAdapter({"AAA": 3.0})
+        policy = BatchedPolicyV2(tranches=1, entry_band=1, exit_rank=600, max_holdings=1)
+        strategy = BatchedOrdersStrategy(adapter, policy)
+        seen: list[str] = []
+        for _ in range(3):
+            orders = _orders(strategy, day=DAYS[0], account=_AccountView({}))
+            self.assertEqual(len(orders), 1)
+            seen.append(orders[0].order_id)
+            self._reject(strategy, orders[0].order_id, day=DAYS[0])
+            strategy.book.on_snapshot(_state(positions={}))
+            strategy._reconcile(_AccountView({}))
+            self.assertIsNone(strategy.book.episode("AAA"))
+        self.assertEqual(len(set(seen)), 3)
+        self.assertEqual(len(strategy.book.seen_order_ids), 3)
+
+    def test_closed_episode_history_blocks_id_reuse(self):
+        """book 上已记录的历史 id 即使 episode 关闭也不被复用（只增不减）。"""
+        adapter = _FixedAdapter({"AAA": 3.0})
+        policy = BatchedPolicyV2(tranches=1, entry_band=1, exit_rank=600, max_holdings=1)
+        book = BatchedEpisodeBook()
+        episode = book.open_episode("AAA", episode_id="AAA#1")
+        book.note_issue("AAA", "AAA#1:buy:0:1", 0)
+        book.close_episode("AAA")
+        self.assertEqual(book.seen_episode_ids, {"AAA#1"})
+        self.assertIn("AAA#1:buy:0:1", book.seen_order_ids)
+        strategy = BatchedOrdersStrategy(adapter, policy, book=book)
+        orders = _orders(strategy, day=DAYS[0], account=_AccountView({}))
+        self.assertEqual(len(orders), 1)
+        self.assertNotEqual(orders[0].episode_id, episode.episode_id)
+        self.assertNotEqual(orders[0].order_id, "AAA#1:buy:0:1")
+
+
 if __name__ == "__main__":
     unittest.main()
