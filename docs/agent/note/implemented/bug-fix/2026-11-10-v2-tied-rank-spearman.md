@@ -40,12 +40,15 @@ v2 路径专用平均秩 Spearman，D0 与 `data/labels.py` 不动。
   保持序位秩，使 D0 全部数值与冻结产物逐位一致。
 - `c8_method` 在 v2 记为 `leave_one_out_average_rank`；D0 仍为
   `cross_fold_mean_inclusive`，`_cross_fold_mean_inclusive_spearman` 未改动。
-- 未定义折处理：`c8_spearman_mean` 记 `null`（正式十折均值未定义），有效折均值
-  单列到 `c8_spearman_mean_valid_folds` 并标 `c8_spearman_mean_is_diagnostic=true`；
-  `c8_status="undefined"`、`c8_ok=false`、`c8_undefined_folds=["F8"]`。
-  不用 0 填充 F8，也不用 9 折均值冒充十折均值。
+- **正式均值的唯一条件是十折齐备且全部有定义**（`c8_n_folds_used == 10` 且
+  `undefined_folds` 为空）。条件不满足时 `c8_spearman_mean=null`，有效折均值
+  单列到 `c8_spearman_mean_valid_folds` 并标 `c8_spearman_mean_is_diagnostic=true`。
+  两种不齐原因分别披露：`c8_undefined_folds`（常数窗口，`status="undefined"`）与
+  `c8_missing_folds`（缺产物，`status="fail"`）；两者 `c8_ok` 均为 `false`。
+  不用 0 填充缺折/未定义折，也不用 9 折均值冒充十折均值。
 - 打印抽成 `_print_c8`：v2 的 `c8_spearman_mean=None` 时打印 `undefined`
-  而非 `f"{None:+.6f}"`（原写法会 `TypeError`）；D0 分支保持原输出。
+  而非 `f"{None:+.6f}"`（原写法会 `TypeError`），并逐项列出未定义折/缺产物折；
+  D0 分支保持原输出。
 
 ## Alternatives considered
 
@@ -59,6 +62,10 @@ v2 路径专用平均秩 Spearman，D0 与 `data/labels.py` 不动。
   相关性是无定义；填充会让 `c8_spearman_mean` 变成一个虚假的数值。
 - **用 9 折均值直接作为 `c8_spearman_mean`**：被否决。预注册 §5.2.1 明确分母固定
   为 10 折且不得静默缩小；9 折均值只作诊断另列。
+- **只在 `undefined_folds` 非空时置 `mean=None`**：被否决。缺产物（只有 9 折落盘）
+  时 `undefined_folds` 为空，旧写法会把 9 折均值当正式值并标成非诊断，与
+  「正式十折均值要求 10 折齐备」自相矛盾。现按 `c8_n_folds_used == required` 且
+  无未定义折统一判定，缺折原因另立 `c8_missing_folds`。
 - **保留 `c8_method="leave_one_out"` 不改名**：被否决。秩口径变了却沿用同名会让
   新旧产物无法区分，下游读 summary 时无法判断是否含并列修正。
 
@@ -79,3 +86,6 @@ v2 路径专用平均秩 Spearman，D0 与 `data/labels.py` 不动。
   out-root 重算双向断言。
 - 平均秩语义由 `tests/unit/scripts/test_v2_tied_rank.py` 覆盖：反例 0.8660254、
   置换不变性、常数 → NaN、无并列时与 `rank_ic` 一致、真实 F1/F2 网格与 F8 常数窗口。
+- 正式均值的齐备条件同样由该文件覆盖四种组合：缺产物折（`status="fail"`）、
+  十折齐备全有限（正例）、十折齐备含常数折（`status="undefined"`）、D0 分支
+  （数值均值、`is_diagnostic=false`）。

@@ -273,7 +273,7 @@ class TestSummaryV2(unittest.TestCase):
         self.assertFalse(target["c8_ok"])
 
     def test_v2_incomplete_fold_count_fails_even_if_mean_high(self):
-        """有效折数 9 < 10 时即使均值 ≥0.5 也判不通过。"""
+        """有效折数 9 < 10 时即使 9 折均值 ≥0.5 也判不通过，且正式均值未定义。"""
         values_by_fold = {name: _monotone_values(index)
                           for index, name in enumerate(self._NAMES[:9])}
         with tempfile.TemporaryDirectory() as tmp:
@@ -283,7 +283,11 @@ class TestSummaryV2(unittest.TestCase):
         target = summary["criteria"]["target"]
         self.assertEqual(target["c8_required_folds"], 10)
         self.assertEqual(target["c8_n_folds_used"], 9)
-        self.assertAlmostEqual(target["c8_spearman_mean"], 1.0, places=12)
+        # 折不齐时正式十折均值未定义，9 折均值只作诊断值。
+        self.assertIsNone(target["c8_spearman_mean"])
+        self.assertAlmostEqual(target["c8_spearman_mean_valid_folds"], 1.0, places=12)
+        self.assertTrue(target["c8_spearman_mean_is_diagnostic"])
+        self.assertEqual(target["c8_status"], "fail")
         self.assertFalse(target["c8_ok"])
 
 
