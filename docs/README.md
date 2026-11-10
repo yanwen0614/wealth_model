@@ -21,6 +21,8 @@
 |---|---|
 | `FINAL_STATUS_20261108.md` | **当前项目状态的单一入口**：验收目标逐条对照、§5 十条判据当前值、已尝试且未晋级的策略变体清单、关键诊断数据事实、未修复缺陷、研究局限与产物索引；不重跑实验、不复述历史过程 |
 | `walkforward_v2_results_20261110.md` | **v2 十折完整日历回测结果（backtest-core 0.1.3）**：**账面代理口径**联合通过 6/10，未达预注册 8/10（F3/F6 收益为负，F8/F10 跑输基准）；#2/#4 已确认不满足（分母与阈值明确、已复算），#5/#6 满足（账面超额），**#1 税后与 #3 并集口径未测量**，#7–#10 待测；0.1.2 vs 0.1.3 仅 `backtest.json` 全字段层可比（F1–F9 字节相同、F10 新增），逐日 NAV 与逐笔成交未落盘；F1 未桥接残差 −1,152.89 未归因 |
+| `beta_labelmode_diag_prereg_20261110.md` | **低 beta 假设诊断预注册（label_mode: excess → absolute）**：事后选折（F3/F8/F10）的开发期诊断，非干净 OOS；H1 充要条件（F8/F10 `Δexcess` 均 >0 且均转正、F3 让出 ≤3.0pp）与 H0 对立假设；判定只用 `primary.target`，rolling 仅辅助；先复现 A 组（excess）与 v2 逐位一致，再跑 B 组；与 `walkforward_prereg_v2_20261109.md` 相互独立且不改其结论 |
+| `beta_labelmode_diag_results_20261111.md` | **低 beta 诊断结果：H1 不成立**：`Δexcess` F3 −3.32pp / F8 −43.12pp / F10 +30.53pp，F8/F10 超额均未转正 → 联合通过 A 0/3、B 0/3（联合门 = 年化≥0 且超额>0；n=3，禁止拼成 x/10）；A 组基线复现全部 0 ULP（年化/超额/逐 epoch/preds SHA256），B 组 preds 全不同证明处理生效；**机制未验证**：无逐日 NAV，处理效应在 F10 为正、F8 为负方向不一致，不得写「学到市场方向」或「beta 是根因」；gitignored 产物已归档至 `D:\code\cnn_evidence\beta_diag_20261111\` |
 | `NEXT_EXPERIMENT_PLAN.md` | **后续执行计划（待实施）**：先验收因果数据与真实账户，再做防御股票池×风格残差四组对照，条件触发仓位、训练及稳健性实验；明确产物、晋级和停止条件 |
 | `head_diagnosis_20261108.md` | **G 阶段前置诊断（先不训练）**：由冻结 checkpoint 补做 8 个 val 窗前向推理；头部(1–10) 10 日相对 11–30 为 −0.16pp（4/8 折）、相对 31–100 为 +0.05pp（5/8 折），均未达预注册门槛（≥6/8 且 ≥0.50pp）；实际持仓入场 rank 全 ≤10、持有中位数 18.5 日、退出后该股 5/10/20 日持续跑输市场 → `decision = no_training_contrast_supported` |
 | `par_value_filter_20261108.md` | **面值退市风险过滤（PV）八折与连续账户**：新策略风控代理（非执行缺陷修复）；冻结 20 个市场交易日中 ≥15 天收盘 <1 元 → 禁止新买入；不可判定分放行/禁止两种政策单列；八折联合通过四组均 5/8（未提升，`promoted=None`）；连续账户 endpoints raw +33.25% / PV_allow +45.64% / PV_deny +67.16% / PV_ownrows +51.05%，同窗沪深300 −4.64%；归零陈旧 mark 后 +6.57%/+24.78%/+67.16%/+41.48%；含三只退市股公告事实核对（仅 000982 为面值退市，002089/600766 买入时已在整理期） |
@@ -145,6 +147,7 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 | `proposed/process/2026-11-09-d0-retrain-protocol.md` | 下一代训练协议：起点 2015-07-01 / 10 折 / bs1024 / 两类网格 / R 组不加 mask 的理由 |
 | `implemented/feature/2026-11-09-st-buy-eligibility-filter.md` | ST/退市风险新买入资格：为什么用 10 自然日距离窗口而非永久判定；为何只接策略层 `buy_eligible_lookup`；`是否退市风险警示` 列在本库实为分红除权日 |
 | `implemented/bug-fix/2026-11-10-retract-unverified-beta-attribution.md` | 撤回五条未证实的 beta/风格强断言（标签去均值不改排序、`slope≡beta−1` 恒等、22pp 反例、失败折集合、干净样本起算日），结论降级为待验证假设 |
+| `implemented/process/2026-11-10-beta-labelmode-diagnostic-scope.md` | 低 beta 诊断实验的范围与隔离：为什么只取事后选中的 F3/F8/F10、为什么先复现 excess 基线、产物与 v2 主档/冻结预注册如何隔离；无中介证据时只写处理效应 |
 
 ### 交接文档（`docs/agent/handoff-*.md`）
 
