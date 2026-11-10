@@ -73,9 +73,10 @@
 # tmux 会话（起始目录是主目录，命令内显式 Set-Location）
 tmux new-session -d -s gate1 -c "D:\code\cnn_wt_batch"
 tmux send-keys -t gate1 "Set-Location D:\code\cnn_wt_batch" Enter
-tmux send-keys -t gate1 "$env:PYTHONPATH='.'" Enter
-tmux send-keys -t gate1 "$env:PYTHONIOENCODING='utf-8'" Enter
-```
+
+# 环境变量：Payload 用外层单引号，避免 pwsh 先展开 $env:*（双引号会发错内容）
+tmux send-keys -t gate1 '$env:PYTHONPATH="."' Enter
+tmux send-keys -t gate1 '$env:PYTHONIOENCODING="utf-8"' Enter
 
 # 启动前先跑一次 dry-run 复查资源门（应输出 resource_gate_satisfied: true）
 tmux send-keys -t gate1 "D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe -m scripts.research.gate1_run --fold F10 --preds D:\code\cnn_full_20260905\cnn\logs\walkforward_v2_fullcalendar\F10\preds.npz --out-root logs\gate1 --frozen-backtest D:\code\cnn_full_20260905\cnn\logs\walkforward_v2_core013_fullcalendar_bt\F10\backtest.json --dry-run" Enter
