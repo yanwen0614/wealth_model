@@ -502,9 +502,12 @@ def _run_arm(*, arm: ArmSpec, common: Mapping[str, Any], out_dir: Path,
     kwargs = dict(common)
     extra_observers: list[Any] = []
     delegate: _DelegateObserver | None = None
+    built_factory: Any | None = None
     if arm.factory is not None:
         delegate = _DelegateObserver()
-        kwargs["strategy_factory"] = arm.factory(delegate)
+        # ``arm.factory`` 是构造器，``.policy`` 在它返回的工厂对象上（不是构造器本身）
+        built_factory = arm.factory(delegate)
+        kwargs["strategy_factory"] = built_factory
         extra_observers.append(delegate)
     if extra_observers:
         kwargs["extra_observers"] = extra_observers
@@ -533,7 +536,8 @@ def _run_arm(*, arm: ArmSpec, common: Mapping[str, Any], out_dir: Path,
     payload = {
         "arm": arm.name,
         "strategy_factory": "batched_degenerate" if arm.factory is not None else None,
-        "policy": None if arm.factory is None else arm.factory.policy.as_dict(),
+        "policy": (None if built_factory is None
+                   else built_factory.policy.as_dict()),
         "policy_counters": policy_counters,
         "config_hash": outcome.config_hash,
         "data_fingerprint": outcome.data_fingerprint,
@@ -835,7 +839,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "period_id": context.period_id,
         **fee_kwargs(args.fee_mode),
     }
-    arms = (ArmSpec(name="A_baseline_v2"), ArmSpec(name="B_degenerate_tranches1"))
+    arms = (ArmSpec(name="A_baseline_v2"),
+            ArmSpec(name="B_degenerate_tranches1", factory=_batched_factory))
     run_payload: dict[str, Any] = {}
     for arm in arms:
         print(f"[gate1] 运行 {arm.name} ...", flush=True)
@@ -846,6 +851,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(f"[gate1] {arm.name}: annual={run_payload[arm.name]['account_evaluation'].get('annualized_return')!r} "
               f"trades={run_payload[arm.name]['n_trades']}", flush=True)
+
+    # 退化臂身份自证：B 臂必须真的注入了 BatchedOrdersStrategy，否则两臂都在跑基线，
+    # 比对会「自证相同」——这是空转 PASS。任何一项不成立即 pass 无效。
+    arm_identity = {
+        "A_factory_is_none": run_payload["A_baseline_v2"]["strategy_factory"] is None,
+        "B_factory_is_batched": run_payload["B_degenerate_tranches1"]["strategy_factory"]
+        == "batched_degenerate",
+        "B_policy_present": run_payload["B_degenerate_tranches1"]["policy"] is not None,
+        "B_counters_present": run_payload["B_degenerate_tranches1"]["policy_counters"] is not None,
+    }
+    arm_identity_ok = all(arm_identity.values())
+    if not arm_identity_ok:
+        print(f"[gate1] 退化臂身份校验失败，PASS 无效：{arm_identity}", file=sys.stderr, flush=True)
 
     comparison = _compare(out_root, arm_a="A_baseline_v2", arm_b="B_degenerate_tranches1",
                           ranking=_ranking_closure(cache),
@@ -863,12 +881,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         "skip_reason": gate_decision["skip_reason"],
         "skip_free_memory_gb": gate_decision["free_memory_gb"],
         "resource_gate_decision": gate_decision,
-        "verdict": ("PASS" if comparison["ok"] and (baseline is None or baseline["ok"])
+        "arm_identity": arm_identity,
+        "arm_identity_ok": arm_identity_ok,
+        # 三条硬性前置，缺一不可：比对一致、基线可复现、**B 臂确实是退化策略**。
+        # 少了第三条，两臂同跑基线也会「一致」，那是空转 PASS。
+        "verdict": ("PASS"
+                    if comparison["ok"] and arm_identity_ok
+                    and (baseline is None or baseline["ok"])
                     else "FAIL"),
     }
     _write_json(out_root / "verdict.json", payload)
     print(json.dumps({"verdict": payload["verdict"], "comparison_ok": comparison["ok"],
-                      "baseline_ok": None if baseline is None else baseline["ok"]},
+                      "baseline_ok": None if baseline is None else baseline["ok"],
+                      "arm_identity_ok": arm_identity_ok},
                      ensure_ascii=False, indent=2))
     return 0 if payload["verdict"] == "PASS" else 1
 

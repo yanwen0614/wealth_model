@@ -742,5 +742,59 @@ class CompareGateIntegrationTest(unittest.TestCase):
         self.assertTrue(payload["ok"])
 
 
+class ArmWiringTest(unittest.TestCase):
+    """B 臂必须真的注入退化工厂，否则两臂同跑基线会「自证相同」。"""
+
+    def test_batched_factory_builds_batched_strategy(self) -> None:
+        from scripts.research import gate1_run
+        delegate = gate1_run._DelegateObserver()
+        factory = gate1_run._batched_factory(delegate)
+        self.assertTrue(callable(factory))
+        policy = factory.policy.as_dict()
+        self.assertEqual(policy["tranches"], 1)
+        self.assertEqual(policy["exit_tranches"], 1)
+        self.assertEqual(policy["entry_band"], gate1_run.PRIMARY_ENTRY_BAND)
+        self.assertEqual(policy["exit_rank"], gate1_run.PRIMARY_EXIT_RANK)
+
+    def test_arm_specs_declare_b_factory(self) -> None:
+        """回归：构造两臂时 B 必须带 factory（曾经漏传导致空转 PASS）。"""
+        import inspect
+        source = inspect.getsource(
+            __import__("scripts.research.gate1_run", fromlist=["main"]).main)
+        self.assertIn('ArmSpec(name="B_degenerate_tranches1", factory=_batched_factory)',
+                      source)
+        self.assertIn('ArmSpec(name="A_baseline_v2")', source)
+
+    def test_identity_flags_require_batched_b(self) -> None:
+        good_a = {"strategy_factory": None}
+        good_b = {"strategy_factory": "batched_degenerate", "policy": {"tranches": 1},
+                  "policy_counters": {"strategy_counters": {}}}
+        bad_b = {"strategy_factory": None, "policy": None, "policy_counters": None}
+        # 直接复算 run 层同一判据
+        def flags(a, b):
+            return {
+                "A_factory_is_none": a["strategy_factory"] is None,
+                "B_factory_is_batched": b["strategy_factory"] == "batched_degenerate",
+                "B_policy_present": b["policy"] is not None,
+                "B_counters_present": b["policy_counters"] is not None,
+            }
+        self.assertTrue(all(flags(good_a, good_b).values()))
+        # 复现本次空转事故：两臂都没工厂 → 身份校验必须失败
+        self.assertFalse(all(flags(good_a, bad_b).values()))
+
+
+class FactoryPolicyAccessTest(unittest.TestCase):
+    """``arm.factory`` 是构造器，``.policy`` 只在它返回的对象上（曾直接取构造器属性报错）。"""
+
+    def test_constructor_has_no_policy_but_returned_factory_has_it(self) -> None:
+        from scripts.research import gate1_run
+        delegate = gate1_run._DelegateObserver()
+        constructor = gate1_run._batched_factory
+        self.assertFalse(hasattr(constructor, "policy"))
+        built = constructor(delegate)
+        self.assertTrue(hasattr(built, "policy"))
+        self.assertEqual(built.policy.tranches, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
