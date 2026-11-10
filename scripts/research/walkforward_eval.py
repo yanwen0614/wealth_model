@@ -870,6 +870,56 @@ def _spearman(values: list[float], other: list[float]) -> float:
     return rank_ic(np.asarray(values, dtype=np.float64), np.asarray(other, dtype=np.float64))
 
 
+def _average_rank(values: np.ndarray) -> np.ndarray:
+    """平均秩（并列取平均名次），与 ``scipy.stats.rankdata(method='average')`` 等价。
+
+    名次从 1 开始。输入必须是有限值（调用方先过滤 NaN/Inf）：本函数不定义
+    缺失值语义，NaN 会被 ``np.unique`` 当作互不相等的独立值。
+    """
+    x = np.asarray(values, dtype=np.float64)
+    if x.ndim != 1:
+        raise ValueError("平均秩只接受一维输入")
+    order = np.argsort(x, kind="mergesort")
+    positional = np.empty(x.size, dtype=np.float64)
+    positional[order] = np.arange(1, x.size + 1, dtype=np.float64)
+    if x.size == 0:
+        return positional
+    _, inverse, counts = np.unique(x, return_inverse=True, return_counts=True)
+    sums = np.zeros(counts.size, dtype=np.float64)
+    np.add.at(sums, inverse, positional)
+    return (sums / counts)[inverse]
+
+
+def _spearman_average_rank(a: np.ndarray, b: np.ndarray) -> float:
+    """标准 Spearman：先取平均秩，再算 Pearson。
+
+    与 ``data.labels.rank_ic`` 的差异只在并列值：``rank_ic`` 用序位秩
+    （``argsort(argsort(x))``）会把同值拆成不同名次，结果依赖枚举顺序；
+    这里并列取平均名次，因此对参数枚举顺序置换不变。
+
+    常数输入（秩全同、分母为 0）返回 ``NaN``，不用 0 兜底——0 会被误读为
+    「无相关性」，而常量窗口的 Spearman 是未定义的。
+    """
+    x = np.asarray(a, dtype=np.float64)
+    y = np.asarray(b, dtype=np.float64)
+    if x.ndim != 1 or y.ndim != 1:
+        raise ValueError("Spearman 只接受一维输入")
+    if x.size != y.size:
+        raise ValueError("Spearman 两窗口长度必须一致")
+    if x.size == 0:
+        return float("nan")
+    if not np.isfinite(x).all() or not np.isfinite(y).all():
+        raise ValueError("Spearman 输入含 NaN/Inf：调用方必须先过滤非有限值")
+    xr = _average_rank(x)
+    yr = _average_rank(y)
+    xr -= xr.mean()
+    yr -= yr.mean()
+    denom = float(np.sqrt((xr ** 2).sum() * (yr ** 2).sum()))
+    if not np.isfinite(denom) or denom <= 0.0:
+        return float("nan")
+    return float((xr * yr).sum() / denom)
+
+
 def _cross_fold_mean_inclusive_spearman(
     fold_values: list[list[float]], *, min_params: int = 3,
 ) -> tuple[dict[int, float], dict[str, Any]]:
@@ -915,6 +965,7 @@ def _cross_fold_mean_inclusive_spearman(
 
 def _leave_one_out_spearman(
     fold_values: list[list[float]], *, min_params: int = 3, min_distinct: int = 2,
+    average_rank: bool = True,
 ) -> tuple[list[float], dict[str, Any]]:
     """v2 留一法：逐折计算「本折排序 vs 其余折留一均值排序」的 Spearman。
 
@@ -924,6 +975,9 @@ def _leave_one_out_spearman(
     - 单折、本折有效参数 < ``min_params``、或窗口 A/B 取值少于 ``min_distinct``
       个不同值（Spearman 在常数序列上未定义）时该折返回 NaN，并把原因写入
       ``meta["undefined_reasons"]``。
+    - 秩相关用**平均秩** Spearman（``_spearman_average_rank``）：阈值网格大量并列
+      （同一退出阈值在同一折常给出相同超额），序位秩会把并列拆成不同名次并让结果
+      依赖参数枚举顺序。D0 冻结口径不受影响，仍走 ``_spearman``（序位秩）。
 
     手工累加有限值而不直接用 ``np.nanmean``，以避免全 NaN 列触发 RuntimeWarning。
     """
@@ -959,13 +1013,51 @@ def _leave_one_out_spearman(
             if len(set(window_a)) < min_distinct or len(set(window_b)) < min_distinct:
                 undefined[k] = "constant_window"
                 continue
-            results[k] = _spearman(window_a, window_b)
+            if average_rank:
+                results[k] = _spearman_average_rank(
+                    np.asarray(window_a, dtype=np.float64),
+                    np.asarray(window_b, dtype=np.float64))
+            else:
+                results[k] = _spearman(window_a, window_b)
     return results, {
         "n_folds": n_folds,
         "skipped_params": [int(i) for i in np.flatnonzero(skip)],
         "n_params_used_by_fold": used,
         "undefined_reasons": undefined,
+        "rank_method": "average" if average_rank else "ordinal",
     }
+
+
+def _print_c8(criteria: Mapping[str, Any], *, fold_set: str,
+              n_folds_present: int) -> None:
+    """打印 §5.2 第 8 条（排名 Spearman）。
+
+    v2 的正式十折均值在有折未定义时为 ``None``：直接 ``f"{None:+.6f}"`` 会抛
+    ``TypeError``，因此这里显式打印 ``undefined``，并把有效折均值单列为诊断值。
+    D0 的均值恒为数值，打印口径保持不变。
+    """
+    if fold_set == "v2":
+        mean = criteria.get("c8_spearman_mean")
+        mean_text = "undefined" if mean is None else f"{mean:+.6f}"
+        print(f"  #8 排名 Spearman 均值（留一法，平均秩）: {mean_text} "
+              f"(≥{MIN_RANK_SPEARMAN}, 有效折 {criteria['c8_n_folds_used']}/"
+              f"{criteria['c8_required_folds']}, status={criteria['c8_status']}) "
+              f"→ {criteria['c8_ok']}")
+        undefined_folds = (criteria.get("c8_detail") or {}).get("undefined_folds") or []
+        if undefined_folds:
+            diagnostic = criteria.get("c8_spearman_mean_valid_folds")
+            diagnostic_text = "n/a" if diagnostic is None else f"{diagnostic:+.6f}"
+            print(f"     未定义折（Spearman 无定义，判据不通过）：{undefined_folds}")
+            print(f"     [诊断，不作正式均值] {criteria['c8_n_folds_used']} 折均值="
+                  f"{diagnostic_text}；正式十折均值=undefined")
+        return
+    print(f"  #8 排名 Spearman 均值（跨折均值含本折）: "
+          f"{criteria['c8_spearman_mean']:+.6f} "
+          f"(≥{MIN_RANK_SPEARMAN}, 有效折 {criteria['c8_n_folds_used']}/"
+          f"{n_folds_present}) → {criteria['c8_ok']}")
+    loo = criteria.get("c8_loo_diagnostic") or {}
+    if loo:
+        print(f"     [诊断，不参与判据] 留一法均值: {loo['spearman_mean']:+.6f}")
 
 
 def _execution_gate(payloads: Mapping[str, dict]) -> dict:
@@ -1217,9 +1309,11 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
         #   （``np.nanmean(fold_ranks, axis=0)``），逐折算 Spearman 后取算术
         #   平均，与冻结 summary.json 的 0.391641 逐位一致。判据语义、分母
         #   （8 折）与 ``c8_ok`` 均保持原样。
-        # - v2：**留一法** —— 窗口 B = 其余折同参数算术平均（不含本折），
+        # - v2：**留一法 + 平均秩** —— 窗口 B = 其余折同参数算术平均（不含本折），
         #   逐折算 Spearman 后对 10 折取算术平均，要求 ≥ 0.5 且有效折数必须
         #   等于 10（某折 Spearman 未定义即判不通过，不把未定义折当噪声）。
+        #   秩取平均名次（阈值网格并列极多，序位秩会随枚举顺序变化）；
+        #   有未定义折时正式均值记 None（undefined），有效折均值只作诊断另列。
         # #8 < 0.5 只表示该判据未满足，不得据此把档位差异定性为噪声。
         if mode == "target":
             if payloads[list(payloads)[0]].get("thresholds"):
@@ -1236,26 +1330,32 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
             fold_ranks.append([by_key.get(item, float("nan")) for item in param_keys])
         fold_names = list(payloads)
         if fold_set == "v2":
-            c8_method = "leave_one_out"
+            c8_method = "leave_one_out_average_rank"
             spearman_values, c8_meta = _leave_one_out_spearman(fold_ranks)
             spearman_by_fold = dict(zip(fold_names, spearman_values))
             finite_sp = [value for value in spearman_by_fold.values() if np.isfinite(value)]
             undefined_folds = [name for name, value in spearman_by_fold.items()
                                if not np.isfinite(value)]
-            spearman_mean = float(np.mean(finite_sp)) if finite_sp else float("nan")
             c8_n_folds_used = len(finite_sp)
             c8_required_folds = len(ACCEPTANCE_FOLD_NAMES_V2)
+            # 有效折均值只作**诊断**：正式十折均值要求 10 折全部有定义，
+            # 任一折未定义时正式均值即未定义（None），不得用 9 折均值冒充。
+            valid_fold_mean = float(np.mean(finite_sp)) if finite_sp else None
             c8_detail = {**c8_meta, "undefined_folds": undefined_folds,
                          "required_folds": c8_required_folds}
             if undefined_folds:
+                spearman_mean = None
                 c8_status = "undefined"
-            elif c8_n_folds_used != c8_required_folds:
-                # 折不齐（缺产物或未定义折）不得以剩余折的均值宣告通过。
-                c8_status = "fail"
-            elif np.isfinite(spearman_mean) and spearman_mean >= MIN_RANK_SPEARMAN:
-                c8_status = "pass"
             else:
-                c8_status = "fail"
+                spearman_mean = valid_fold_mean
+                if c8_n_folds_used != c8_required_folds:
+                    # 折不齐（缺产物）不得以剩余折的均值宣告通过。
+                    c8_status = "fail"
+                elif (spearman_mean is not None and np.isfinite(spearman_mean)
+                        and spearman_mean >= MIN_RANK_SPEARMAN):
+                    c8_status = "pass"
+                else:
+                    c8_status = "fail"
             c8_ok = bool(c8_status == "pass" and c8_n_folds_used == c8_required_folds)
         else:
             c8_method = "cross_fold_mean_inclusive"
@@ -1264,6 +1364,7 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
                                 for k, name in enumerate(fold_names)}
             finite_sp = [value for value in spearman_by_fold.values() if np.isfinite(value)]
             spearman_mean = float(np.mean(finite_sp)) if finite_sp else float("nan")
+            valid_fold_mean = spearman_mean
             c8_n_folds_used = len(finite_sp)
             c8_required_folds = None
             undefined_folds = [name for name, value in spearman_by_fold.items()
@@ -1291,8 +1392,15 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
             "c8_method": c8_method,
             "c8_required_folds": c8_required_folds,
             "c8_n_folds_used": c8_n_folds_used,
+            # 未定义折清单在 c8_detail 内另有副本；顶层同名字段便于判据消费方直接读取。
+            "c8_undefined_folds": undefined_folds,
             "c8_spearman_by_fold": spearman_by_fold,
             "c8_spearman_mean": spearman_mean,
+            # 有效折均值：v2 有未定义折时它只是**诊断值**（不作为正式十折均值）；
+            # D0 无此区分时与 c8_spearman_mean 同值。
+            "c8_spearman_mean_valid_folds": valid_fold_mean,
+            "c8_spearman_mean_is_diagnostic": bool(
+                fold_set == "v2" and spearman_mean is None),
             "c8_ok": c8_ok,
             "c8_status": c8_status,
             "c8_detail": c8_detail,
@@ -1303,7 +1411,9 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
         }
         if fold_set == "d0":
             # D0 的留一法只作为诊断另立字段，不进入 c8_ok / c8_spearman_mean。
-            loo_values, loo_meta = _leave_one_out_spearman(fold_ranks)
+            # 该字段保持序位秩（average_rank=False），使 D0 全部数值与冻结产物一致：
+            # 平均秩只用于 v2 判据，不回写 D0 口径。
+            loo_values, loo_meta = _leave_one_out_spearman(fold_ranks, average_rank=False)
             summary["criteria"][mode]["c8_loo_diagnostic"] = {
                 "c8_method": "leave_one_out",
                 "not_used_for_judgement": True,
@@ -1342,21 +1452,7 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
               f"→ {c['c5_ok']}")
         print(f"  #6 剔除最佳折后平均超额: {c['c6_mean_excess_drop_best']:+.4f} → {c['c6_ok']}")
         print(f"  #7 邻域全正: {c['c7_neighborhood_all_same_sign']}")
-        if fold_set == "v2":
-            print(f"  #8 排名 Spearman 均值（留一法）: {c['c8_spearman_mean']:+.6f} "
-                  f"(≥{MIN_RANK_SPEARMAN}, 有效折 {c['c8_n_folds_used']}/"
-                  f"{c['c8_required_folds']}, status={c['c8_status']}) "
-                  f"→ {c['c8_ok']}")
-            if c["c8_detail"]["undefined_folds"]:
-                print(f"     未定义折（Spearman 无定义，判据不通过）："
-                      f"{c['c8_detail']['undefined_folds']}")
-        else:
-            print(f"  #8 排名 Spearman 均值（跨折均值含本折）: {c['c8_spearman_mean']:+.6f} "
-                  f"(≥{MIN_RANK_SPEARMAN}, 有效折 {c['c8_n_folds_used']}/{len(payloads)}) "
-                  f"→ {c['c8_ok']}")
-            loo = c.get("c8_loo_diagnostic") or {}
-            if loo:
-                print(f"     [诊断，不参与判据] 留一法均值: {loo['spearman_mean']:+.6f}")
+        _print_c8(c, fold_set=fold_set, n_folds_present=len(payloads))
         print(f"  #9 平台极差最大: {c['c9_plateau_range_max']:.4f} "
               f"(≤{NEIGHBORHOOD_MAX_EXCESS_RANGE}) → {c['c9_plateau_range_ok']}")
     if missing:
