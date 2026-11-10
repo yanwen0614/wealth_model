@@ -222,7 +222,7 @@ class TestSummaryV2(unittest.TestCase):
             _write_folds(root, values_by_fold)
             summary = summarize(str(root), fold_set="v2")
         target = summary["criteria"]["target"]
-        self.assertEqual(target["c8_method"], "leave_one_out")
+        self.assertEqual(target["c8_method"], "leave_one_out_average_rank")
         self.assertEqual(target["c8_required_folds"], 10)
         self.assertEqual(target["c8_n_folds_used"], 10)
         self.assertAlmostEqual(target["c8_spearman_mean"], 1.0, places=12)

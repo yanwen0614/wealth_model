@@ -1391,6 +1391,9 @@ def run_summary(*, bt_root: Path = DEFAULT_BT_ROOT,
         if item["kind"] == "per_fold" and isinstance(item["detail"], dict):
             passed_folds = [name for name, flag in item["detail"].items() if flag]
             detail = f"{len(passed_folds)}/{len(item['detail'])} 折"
+        elif item["detail"] is None:
+            # #8 在有效折不齐时正式均值为 None（undefined），不得打印成 "None"。
+            detail = "undefined"
         else:
             detail = item["detail"]
         print(f"  #{item['id']:<2} [{mark}] {item['name']}：{detail}")
