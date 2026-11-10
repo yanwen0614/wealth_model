@@ -44,6 +44,7 @@
 |---|---|
 | `walkforward_prereg_20261101.md` | **滚动验证预注册协议**（验收唯一判据来源）：折划分 F1–F10、§5 十条判据、§8 分批策略族、§6 输出物清单（`benchmark.declared`/`benchmark.actual`、`excess_align`、`period_summary.json`）；跑之前冻结、跑之后不得改 |
 | `walkforward_prereg_v2_20261109.md` | **下一代滚动验证预注册（v2）**：10 折全验收（test 2020-10~2025-09）、train_start=2015-07-01、bs1024/lr1.2e-3、cap 选择规则（只用 F1 val，F10 仅可行性诊断）、§5 十条判据（#4=8/10、#7 仅局部带、#8 留一法）、两类网格、独立 `logs/walkforward_v2*` 产物；与 D0 属不同协议，指标不可混用。cap 已定选 `None`，10 折训练进行中 |
+| `grid1_stability_prereg_20261111.md` | **网格 1（§6.2 模型层参 + 训练随机数）预注册**：最低集 = F1/F10 两个端点 × seed{123,2024}（4 次训练，seed=42 引用冻结 v2）、模型层参扰动取 `dropout 0.3→0.5`、判定为 `sign_match`/`magnitude_band`/`classification` 三标签 + 计数分解、硬预算 12 次训练或 24 h；跑前冻结 |
 | `causality_audit_20261101.md` | 因果性与特征泄漏审计（验收条件第 2 条）：dataset 管线三条不变量 + 17 项探针实测（无泄漏）；§5 记录已发现并修复的**财务 PIT 前视偏差**（quant `a47e233`，影响 42.8% 股票、旧 8 折作废） |
 | `neighborhood_validation_20261031.md` | 2025 参数邻域验证实测：`target` 高原全正但单点排名不稳、`rolling` 全负；复现脚本在 `scripts/research/`（数据为旧 F60，仅历史参照） |
 | `data_boundary_20261101.md` | 训练数据可用边界实测（PIT 版）：数据止于 2026-09-30、可算标签日 2026-09-14、F10 test 窗 114/125 交易日、13 个财务列非空率 85–99% |
@@ -144,6 +145,7 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 |---|---|
 | `proposed/process/2026-11-09-d0-retrain-protocol.md` | 下一代训练协议：起点 2015-07-01 / 10 折 / bs1024 / 两类网格 / R 组不加 mask 的理由 |
 | `implemented/feature/2026-11-09-st-buy-eligibility-filter.md` | ST/退市风险新买入资格：为什么用 10 自然日距离窗口而非永久判定；为何只接策略层 `buy_eligible_lookup`；`是否退市风险警示` 列在本库实为分红除权日 |
+| `implemented/process/2026-11-11-grid1-stability-variant-selection.md` | 网格 1 变体选择与预算：F1 为何不可被失败折替代、模型扰动为何选 `dropout` 而非 `d_model`/`layers`、耗时为何按 76–135 min 区间估、判定为何改三标签计数分解 |
 
 ### 交接文档（`docs/agent/handoff-*.md`）
 
