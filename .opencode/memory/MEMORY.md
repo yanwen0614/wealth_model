@@ -83,7 +83,7 @@
   - 基准累计 **−14.3479%**（下跌半年）。税后年化同 −27.5734%（gross_div=0）。
   - **#1 ❌ / #2 ❌ / #3 ✅**。
   - **与 expanding F3 对照**：expanding 年化 −20.97% / **超额 +6.25pp**（跑赢基准但绝对亏损）；half_year 超额 **−0.36pp**（连基准都没跑赢）。方向：half_year 在此折**更差**。
-  - **当前 half_year 进度：通过 4/5（F1✅ F2✅ F3❌ F4✅ F5✅）**。
+  - **当前 half_year 进度：通过 4/7（F1✅ F2✅ F3❌ F4✅ F5✅ F6❌ F7❌；按账面代理口径，非正式判据）**。
 - **F4 通过（2026-11-12 01:57:55 全链路完成，台账 train/infer/bt 三行均 exit=0，bt pid=11812）**：
   - 窗口：train `2021-04-01~2021-09-30`（恰半年）、val `2021-10-01~2022-03-31`、test `2022-04-01~2022-09-30`（periods=123），`train_protocol=half_year`。
   - 年化 **+16.0297%**、累计 +7.8495%、**超额 +36.5557pp**、Sharpe 0.5408、最大回撤 24.7137%、peak_holdings=10。
@@ -104,12 +104,32 @@
   - 训练规模：`n_train=465,234`、`n_val=508,591`、`best_epoch=1`、`best_score(val RankIC)=0.063129236`。
   - **与 expanding 同 test 窗对照**（`logs/walkforward_v2_core013_fullcalendar_bt/F5`，基准同为 +8.8684%）：expanding 年化 **+25.2204%** / 超额 **+6.1839pp** / 累计 +11.5904%；差值 half_year **年化 +75.89pp**、**超额 +75.89pp**、累计 +29.00pp。
   - 训练规模对照：expanding `n_train=5,196,520`（half_year 为其 1:11.17）、`best_score=0.08033582`（`best_epoch=2`）；`n_val` 两侧同为 508,591。
+- **F6 失败（2026-11-12 02:56:56 全链路完成，台账 train/infer/bt 三行均 exit=0：train 02:16:25→02:24:55 pid=22324、infer 02:24:55→02:28:55 pid=12300、bt 02:28:55→02:56:56 pid=3672）**：
+  - 窗口：train `2022-04-01~2022-09-30`（恰半年）、val `2022-10-01~2023-03-31`、test `2023-04-01~2023-09-30`（实际 2023-04-03~2023-09-28，periods=122），`train_protocol=half_year`。
+  - 年化 **−24.2084%**、累计 −13.0413%、**超额 −5.6989pp**、Sharpe −1.6409、最大回撤 15.8114%、peak_holdings=10、threshold=600。
+  - 基准 `declared` 累计 **−9.8043%**（年化 −18.5096%）。
+  - 税后年化 **−24.5089%**（税 0.1740pp = 20%×gross_div 8,698.70/nav_baseline 1,000,000；after_total −13.2153%）。
+  - `account_semantics`：`nav_baseline=1,000,000`、`nav=869,586.924612`、`withheld_cash_dividends_paid=0.0`；期末 cash 182.92 元、未实现市值 869,404.00；`fee_mode=historical`（`trade_fees=6,528.5754` 已扣）、`stale_mark_count=0`、`delisted_or_suspended_count=0`；门禁 `st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`。
+  - **账面判定（非正式判据）**：账面年化≥0 否 / 账面超额>0 否 / positions峰值≤10 是；正式 #1 与正式 #3 **均未测**。
+  - 训练规模：`n_train=508,591`、`n_val=505,310`、`best_epoch=1`、`best_score(val RankIC)=0.08853517`。
+  - **与 expanding 同 test 窗对照**（`logs/walkforward_v2_core013_fullcalendar_bt/F6`，基准累计同为 −9.8043%）：expanding 年化 **−12.1706%** / 超额 **+6.3390pp** / 累计 −6.3329%；差值 half_year **年化 −12.04pp**、**超额 −12.04pp**、累计 −6.71pp。
+  - 训练规模对照：expanding `n_train=5,753,756`（half_year 为其 1:11.31）、`best_score=0.14962768`（`best_epoch=3`）；`n_val` 两侧同为 505,310。
+- **F7 失败（2026-11-12 03:14:26 全链路完成，台账 train/infer/bt 三行均 exit=0：train 02:56:56→03:05:26 pid=19948、infer 03:05:26→03:09:26 pid=20484、bt 03:09:26→03:14:26 pid=11664）**：
+  - 窗口：train `2022-10-01~2023-03-31`（恰半年）、val `2023-04-01~2023-09-30`、test `2023-10-01~2024-03-31`（实际 2023-10-09~2024-03-29，periods=117），`train_protocol=half_year`。
+  - 年化 **−45.5783%**、累计 −25.4833%、**超额 −37.4893pp**、Sharpe −1.3809、最大回撤 45.1593%、peak_holdings=10、threshold=600。
+  - 基准 `declared` 累计 **−3.9960%**（年化 −8.0890%）。
+  - 税后年化 **−45.5783%**（`gross_cash_dividends_paid=0` → 税 0；after_total = total_return）。
+  - `account_semantics`：`nav_baseline=1,000,000`、`nav=745,166.51011`、`withheld_cash_dividends_paid=0.0`；期末 cash 349.51 元、未实现市值 744,817.00；`fee_mode=historical`（`trade_fees=2,465.4899` 已扣）、`stale_mark_count=0`、`delisted_or_suspended_count=0`；门禁 `st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`。
+  - **账面判定（非正式判据）**：账面年化≥0 否 / 账面超额>0 否 / positions峰值≤10 是；正式 #1 与正式 #3 **均未测**。
+  - 训练规模：`n_train=505,310`、`n_val=539,868`、`best_epoch=1`、`best_score(val RankIC)=0.10808794`。
+  - **与 expanding 同 test 窗对照**（`logs/walkforward_v2_core013_fullcalendar_bt/F7`，基准累计同为 −3.9960%）：expanding 年化 **+13.6383%** / 超额 **+21.7273pp** / 累计 +6.3762%；差值 half_year **年化 −59.22pp**、**超额 −59.22pp**、累计 −31.86pp。
+  - 训练规模对照：expanding `n_train=6,309,509`（half_year 为其 1:12.49）、`best_score=0.15224667`（`best_epoch=9`）；`n_val` 两侧同为 539,868。
 - **协议身份 fail-open 收口已合入 main（`6b62362` merge `feat/ident-guard` @ `9349949`）**：
   - 反例 1：显式 `train_protocol` 分支新增**三字段交叉校验**（`train_window.start/end` 必须等于 `fold.train_start/train_end`），错配 raise。
   - 反例 2：`is_known_historical_expanding_path` 由 `startswith("walkforward")` 收紧为 `LEGACY_EXPANDING_ROOTS` **14 项白名单精确匹配**（实测覆盖全部真实 expanding 根，两个 `walkforward_v2_halfyear*` 正确排除）；`legacy_expanding_root=True` 不再单独生效。
   - 真实产物回归：166 项、**修复前后同为 8 项 raise 且是同一批**（7 个 `seed_robust*` + `logs/relative/run_20261026_100509/run_identity.json`）；这 8 项本来就没有任何协议字段（`train_protocol=None`、`fold` 为字符串或 None），fail-closed 正确，**非误杀**。
   - main 上 `test_protocol_identity` **44 项 OK**。
-- **待办**：F5 全链路已完成（`best_epoch=1`、`best_score=0.06312924`、`n_train=465,234`），当前 F6 训练进行中，F7–F10 未开始（逐折串行）；十折完成后必须确认 `summary.json` 的 `missing_folds == []` 才可引用 `c4_pass_folds`（十折未齐时该字段分母只数已有折，比例会显得偏高）。
+- **待办**：F6/F7 全链路均已完成（各折 `best_epoch=1`）；截至 2026-11-12 03:32 台账显示 F8 的 `train` 与 `infer` 已完成（均 `exit=0`，03:25:57 / 03:30:27），F8 的 `bt` 进行中，F9–F10 未开始（逐折串行）；十折完成后必须确认 `summary.json` 的 `missing_folds == []` 才可引用 `c4_pass_folds`（十折未齐时该字段分母只数已有折，比例会显得偏高）。
 
 ### 验收判据口径
 - **D0（8折）**：分母F1–F8，`MIN_PASS_FOLDS=7`（7/8）。
