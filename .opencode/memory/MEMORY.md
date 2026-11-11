@@ -40,7 +40,7 @@
 - **C1–C5契约测试已全部实现**，core小夹具+真实策略调用正反例。过程中修复了三类缺口：episode生命周期双向判断、重复事件幂等性、carry持仓分段退出。
 - **第一门（退化逐日逐笔复现）**：F10单折B臂vsA臂已通过，126天NAV逐日一致、162笔成交15字段多重集一致、候选证据完整覆盖（06:28启动，已验证PASS）。
 - **身份原语已修复**：跨策略实例order_id碰撞（`5e19f06`）；跨fold过渡/四臂实验未做。
-- **各修复均合入worktree `feat/batched-skeleton`**，未合入main。
+- **代码已在main**（`21ed2b1`合入`feat/batched-skeleton`），但**未新增实验门通过**——第一门仅限于F10单折，不构成完整策略验收。
 - **证据对账**：层1 ledger↔OrderResult按`(order_id,side,instrument_id)`双向比对（含身份/价格/费用校验，系统强平白名单严格正则+FORCED_EXIT状态）；层2 raw TradeEvent↔parquet按15字段`Counter`多重集对账（不依赖order_id）。
 
 ### 运行纪律（2026-11-09确立）
@@ -50,6 +50,7 @@
 - **并行写隔离**：所有编码任务在独立worktree执行，主工作区只做只读核实与合并。
 - **退出码铁律**（2026-11-11）：不得从日志文本推断成功。退出码只能来自持有子进程对象的启动器（`Start-Process -PassThru` → `$p.ExitCode`）；等待方只读台账、禁止补写0；等待超时 → `unknown` → 停链，不进入下游。
 - **资源门守护脚本**：`scripts/research/gate1_run.py` 内存未知/GPU未知→fail-closed；连续采样只降低瞬时误判，不构成并发保护；真实重跑由主执行统一排期。
+- **删除worktree前必须归档gitignored产物**（beta已归档487MB；E和grid18因未归档而永久丢失）。
 
 ### 低 beta 标签口径诊断（2026-11-11 完成，H1 不成立）
 - 独立 worktree `feat/beta-diag`，已合入 main（`d272abe`）。预注册 `docs/research/beta_labelmode_diag_prereg_20261110.md`，结果 `docs/research/beta_labelmode_diag_results_20261111.md`。
@@ -62,6 +63,22 @@
 
 ### RankIC口径边界（2026-11-11核实）
 - `label_mode` 不影响 v2 val RankIC 的理论可比性：同一日去截面均值是常数移位，不改变秩。但 float32 舍入可能新建/合并并列，`rank_ic` 是序位秩，并列集合变化会改变 IC 数值。报告不得笼统称「因标签不同不可比」，须写明函数口径相同、样本数相同但 float32 舍入可能产生 ULP 级差异。
+
+### 跨seed选股重合度（2026-11-11，信号层描述）
+- 从preds直接计算（不训练、不回测），完整日历逐日直接计数集合交集。
+- F10三对seed日均重合0.0079/0.0952/0.2698只（每天换掉9.73~9.99只，126天中97~125天完全无交集）。
+- F1两seed日均重合2.0678只（换7.93只）。
+- **这是信号层描述，不涉及账户路径；候选top-10≠真实持仓或成交；IC与重合度不能互相推出。** 
+- 初版计算有方法错误（先按true_ret过滤排名池+平均J反解），已在文档中作废声明。
+
+### 代码指纹漂移现状（2026-11-11）
+- 当前main相对v2冻结指纹（`git_head=10c57e7`、`git_dirty=true`）有3个文件内容级漂移：
+  - `walkforward_train.py`：`--label_mode`和`--d_model/layers/dropout`（默认值不变，excess路径由0ULP复现验证）
+  - `walkforward_eval.py`：#8平均秩与缺折语义（仅影响统计口径，不改变回测数值）
+  - `v2_pipeline.py`：连续账户`--fold-set v2`修复
+- 快照内`walkforward_eval.py`的hash不对应任何已提交blob（快照时该文件为未提交修改态，内容不可复原）。
+- **不主张当前main能逐位复现v2产物，也不主张漂移无害。**
+- 完整声明见`walkforward_v2_results_20261110.md §8.1`。
 
 ## 关键数据事实
 
@@ -144,17 +161,46 @@ core 0.1.2下F10因`release_pending_cash`浮点ULP崩溃（无产物），0.1.3�
 - **网格启动器guard缺陷**（[2026-11-11]）：`tmux has-session`按stdout判会话（空字符串`[bool]''=False`失效），GPU探测按`[int]''=0`当空闲。修复：按真实退出码判断+fail-closed。
 - **E组PIT缺陷误判**（[2026-11-11]）：上游quant仓已修复股本PIT缺陷（消息可知日口径），E组任务从"重修复"改为"验证产物口径"。
 - **fixed_nav实验统计单位混用**、**seed123完整日历已补齐**、**PV报告§6归因错误**、**D0 raw与E B0 NAV串组**、**B0权重漂移报告口径缺陷**、**600766价格断点猜测** — 全部[2026-11-08]巡检收口
-- **送转权益浮点**、**require_labels因果性**、**送转权益占名额**、**账户语义**、**交易状态门禁**、**回测引擎三线修复**、**股本/财务因子PIT前视**、**RollingIcGate前视**、**walkforward基准口径**
 
-## 未修复的缺陷
-- **税务完整性**：`dividend_tax_status="pretax"`（完整税后资金流参与预算/整手执行未测）
-- **稀疏状态表未通过门禁**：缺行不能推断为非ST，ST过滤器不可实现
-- **行业PIT前视**：申万2021版新增行业被回溯
-- **退市股陈旧估值与不可执行性**
-- **`realized_pnl`成本时点**：送转除权日=卖出日时重复结转（仅影响归因）
-- **买入费用未计入`cost`的归因影响**：桥接已单列，不影响NAV
-- **F1归因残差−1,152.89未桥接**：`realized_pnl`已扣卖出三费，加回全部`trade_fees`属重复计算；残差列明即可，不给确定贡献率
-- **回测产物不含逐日 NAV**：`backtest.json` 只有聚合指标，无法直接算 beta 中介/暴露，需重跑导出
+## 尚未复现/已验证但未关闭的发现
+### 参数稳定性（网格1，4/6完成，2026-11-11）
+- **冻结分类**（预注册规则：符号+10pp幅度带）：`stable_same_sign=0, drifted_same_sign=3, sign_flipped=1`
+- 覆盖2个折（F1/F10）、3个种子（42/123/2024），n=4变体：
+  - S10-123（F10, seed=123）：`sign_flipped`，Δ=+58.01pp（−31.07→+26.94）
+  - S10-2024（F10, seed=2024）：`drifted_same_sign`，Δ=+11.16pp
+  - S01-123（F1, seed=123）：`drifted_same_sign`，Δ=+30.82pp
+  - S01-2024（F1, seed=2024）：`drifted_same_sign`，Δ=−10.74pp
+- 端点range：F1=41.56pp（3 seed）、F10=58.01pp（3 seed）
+- 剩余：M10-D50（F10, dropout 0.5）、M01-D50（F1, dropout 0.5）
+- **不构成"seed是主导因素/策略不稳健"结论**——仅描述性冻结分类；候选top-10≠实际持仓；n=4不推总体。
+
+### E组信号层诊断（2026-11-11）
+- **E1（UD防御过滤）**：信号层无差异/混合。被过滤股票超额收益更高（折均+0.591pp vs 保留−0.157pp，9/10折），设计假设不被支持。**账户层未测。**
+- **E2（残差化）**：描述性负向——IC折均0.0885→0.0529/0.0653，9/10折IC下降。F3为正（ΔIC_d=+0.0105）。**不含统计检验或机制结论。**
+- **E3（组合）**：未测。
+- 三份E诊断文档的复现依赖（tmp/脚本）**随worktree清理已丢失，未归档**。数值表为当时有效记录。
+- E1/E2均为信号层诊断，**不替代账户层回测晋级判定**。
+
+### 跨seed选股重合度（2026-11-11，信号层）
+- 见Architecture & Decisions §跨seed选股重合度。文档已作废初版错误值（true_ret筛选+平均J反解）。
+
+## 未修复的缺陷/待办
+- **v2正式验收未通过**：账面代理联合6/10<8/10；固定现有交易路径补扣非负税≤6/10；完整税后资金流参与预算未测，不变性不承诺。
+- **#10因果性**：审计文档已覆盖19项代码路径但未正式宣告（需等完整日历产物就位后运行`v2_pipeline summary`）。
+- **分批四臂**：第二门（四臂同口径）、第三门（占用并集≤10）、第四门（成本单列）未做；跨fold状态交接未做。代码已合入main（`21ed2b1`）但仅F10单折通过。
+- **网格1**：4/6完成（需M10-D50+M01-D50完成§6.2完整覆盖）。
+- **E组**：E1/E2信号层诊断完成（均无改善迹象），E3未测；原始诊断脚本/证据已丢失。
+- **ST过滤器**：已实现但默认关闭，不进v2主档。独立诊断臂、独立目录。`是否退市风险警示`列实测99.78%匹配分红除权日（三只真实退市股该列恒0），已默认关闭。
+- **证据清理教训**：2026-11-11合并E和grid18 worktree时，tmp/下gitignored产物（E诊断JSON/market cache/30+脚本）未归档即删除，永久丢失。beta 487MB归档正确，seed_overlap 27文件归档正确。**后续删除worktree前必须归档gitignored产物。**
+- **代码指纹不一致**：当前main相对v2冻结指纹有3文件漂移，walkforward_eval.py快照内容不可复原。不主张当前main能逐位复现v2产物。
+- **workers偏离**：预注册4→实际2（16GB内存限制）。结果报告须按workers=2书写。
+- **cap选择**：F1 val RankIC选参（None=0.106013胜出）；F10仅算力/样本量诊断。声明为开发期决策。
+- **不改候选顺序、不增加补位带策略**（仍有效）。
+
+## 已排除的改进路径（均为描述性/信号层）
+- **改标签（absolute）**：H1不成立，F8−43pp/F10+30pp方向相反。
+- **E1（UD防御过滤）**：信号层无差异/混合，过滤方向与设计假设相反。
+- **E2（规模+流动性残差化）**：信号层描述性负向（9/10折IC下降）。
 
 ## 因果性审计范围（2026-11-09）
 - `docs/research/causality_audit_v2_20261109.md`：19项检查（A1–A3/B4–B7/C8–C11/D12–D14/E15–E16/F17–F19）全部通过代码路径/探针层面。
@@ -165,39 +211,37 @@ core 0.1.2下F10因`release_pending_cash`浮点ULP崩溃（无产物），0.1.3�
 - backtest-core全量 unittest：**725 tests OK**（0.1.3）；ruff/pyright 0
 - `tests/unit/backtest`仍有`test_prefix_attestor`/`test_prefix_ledger_verifier`两项SHA pin不符（**故意保留，禁止修绿**）
 
-### 18 点交易参数网格（2026-11-11，只读汇总）
+### 18 点交易参数网格（更新 2026-11-11）
 - `walkforward_v2_core013_fullcalendar_bt/*/backtest.json` 的 `grid.target` 每折 18 点（`target_size ∈ {60,80,100,120,150,200}` × `sell_buffer ∈ {0,200,500}`），十折共 180 点，134 点 `excess>0`。
 - 逐折正点数：F1/F2/F4/F5/F7/F9 = 18/18；F6 = 16/18；F3 = 8/18；F8 = 2/18；F10 = 0/18。
 - F1 虽 18/18 全正但极差 202.69pp —— 「全正」不能推出「收益相近」。
 - 正点数只描述符号分布、极差只描述离散程度，二者都不构成定性判定；本文档不给「稳健/敏感/结构性」归类。
-- 18 点与既有 7 点邻域带（`target_size=100`，threshold 590~610）只在 `(100,500)=600` 一点相交，两者都含 threshold 维度、步长不同。
+- **18 点与既有 7 点邻域带（`target_size=100`，threshold 590~610）只在 `(100,500)=600` 一点相交**，两者都含 threshold 维度、步长不同。
+- `target_size` 同时决定买入带宽和退出阈值和（见Architecture §主档行为），**无法从该网格分离两效应**。
 
-## 待办与已知缺口
-- **v2正式验收未通过**：账面代理联合6/10<8/10；固定现有交易路径补扣非负税≤6/10；完整税后资金流参与预算未测，不变性不承诺。
-- **#10因果性**：审计文档已覆盖19项代码路径但未正式宣告（需等完整日历产物就位后运行`v2_pipeline summary`）。
-- **分批骨架**：worktree `feat/batched-skeleton`，C1–C5已实现、第一门（F10退化）已PASS；第二门（四臂同口径）、第三门（占用并集≤10）、第四门（成本单列）未做；跨fold状态交接未做。未合入main。
-- **网格1（模型参数稳定性）**：S10-123（F10, seed=123）训练中（1/6项），预注册 `2aadb5d`+`8328033`。
-- **E组（规模+流动性残差化）**：前置可行性分析中（验证产物PIT口径而非修复），尚未冻结。
-- **ST过滤器**：已实现但默认关闭，不进v2主档。独立诊断臂、独立目录。`是否退市风险警示`列实测99.78%匹配分红除权日（三只真实退市股该列恒0），已默认关闭。
-- **workers偏离**：预注册4→实际2（16GB内存限制），不影响梯度/更新次数，但吞吐降低。结果报告须按workers=2书写。
-- **cap选择**：F1 val RankIC选参（None=0.106013胜出）；F10仅算力/样本量诊断（F10 val=F9 test）。声明为开发期决策、跨窗泛化未验证。
-- **不改候选顺序、不增加补位带策略**（仍有效）。
+## 文档归档/证据状态（2026-11-11更新）
+| 实验 | 归档状态 |
+|---|---|
+| beta标签诊断 | ✅ `D:\code\cnn_evidence\beta_diag_20261111\`，99文件/487MB，SHA256双向校验0不符 |
+| seed_overlap | ✅ `D:\code\cnn_evidence\seed_overlap_20261111\`，27文件/92,682B，SHA256双向校验0不符；MANIFEST明确标示归档快照≠最终稿 |
+| **E组** | ❌ **已丢失**（随worktree清理丢失，未归档）。三份文档保留数值表与结论，但逐日JSON明细、market cache脚本、30+诊断脚本不可复原。不重建冒充原件。 |
+| **grid18** | ❌ 分析脚本已丢失；输入数据（冻结backtest.json）未丢失，可重算。 |
+| 文档死链 | ✅ 40处未声明死链→0（12份md，+60/−17，2026-11-11 `ffe5371`）|
 
-### 特征mask的精确覆盖
-- `g9_observed_mask`源列18列=N12+G6，R组0/16命中。G组6列与N组前6列逐位相同（实测8,619,962行），实际只有12个独立缺失模式。所有组缺失由`data/transform_kernel.py:61`填0。维持现状。
+## 文档状态（2026-11-11，治理后）
 
-## 文档状态（2026-11-11）
 | 文档 | 路径 | 状态 |
 |---|---|---|
-| v2结果报告 | `docs/research/walkforward_v2_results_20261110.md` | 258行，已定稿 |
-| 因果性审计 | `docs/research/causality_audit_v2_20261109.md` | 360行，已入库 |
-| v2预注册 | `docs/research/walkforward_prereg_v2_20261109.md` | 已冻结 |
-| 分批设计提案 | `docs/agent/note/proposed/feature/2026-11-09-batched-entry-exit-plan.md` | 678行最终稿 |
-| D0事故记录 | `docs/agent/incident-d0-summary-overwrite-20261109.md` | 已入库 |
-| ST过滤器Agent Note | `docs/agent/note/implemented/feature/2026-11-09-st-buy-eligibility-filter.md` | 已入库 |
-| 并列秩Bug Note | `docs/agent/note/implemented/bug-fix/2026-11-10-v2-tied-rank-spearman.md` | 已入库 |
-| beta诊断预注册 | `docs/research/beta_labelmode_diag_prereg_20261110.md` | v1.2，333→~350行 |
-| beta诊断结果 | `docs/research/beta_labelmode_diag_results_20261111.md` | 已定稿，H1不成立 |
-| beta诊断范围Note | `docs/agent/note/implemented/process/2026-11-10-beta-labelmode-diagnostic-scope.md` | 已入库 |
-| 分批orders实现Note | `docs/agent/note/implemented/feature/2026-11-10-batched-v2-orders-generator.md` | 93行，已入库 |
-| v2结果报告README | `docs/README.md` | 导航链接已补齐 |
+| v2结果报告（含§8.1指纹漂移、§9后续实验） | `docs/research/walkforward_v2_results_20261110.md` | 602行，已合main（`26bd282`、`ffe5371`、`113aaee`）|
+| 18点参数网格 | `docs/research/grid18_param_stability_20261111.md` | 392行，已合main（`81a58aa`）|
+| E2残差化信号诊断 | `docs/research/e_residual_signal_diagnostic_20261111.md` | 515行，已合main（`733fffb`）；证据可用声明已补 |
+| E1防御过滤信号诊断 | `docs/research/e1_defensive_filter_signal_diagnostic_20261111.md` | 473行，已合main；证据可用声明+构造恒等说明已补 |
+| E可行性 | `docs/research/e_residual_feasibility_20261111.md` | 464行，已合main |
+| 跨seed选股重合度 | `docs/research/seed_top10_overlap_20261111.md` | 181行，已合main（`258c34b`）；初版错误值已作废 |
+| FINAL_STATUS | `docs/research/FINAL_STATUS_20261108.md` | 已补§10.1–10.7状态更新 |
+| 因果性审计 | `docs/research/causality_audit_v2_20261109.md` | 未改 |
+| v2预注册 | `docs/research/walkforward_prereg_v2_20261109.md` | 未改 |
+| beta诊断预注册/结果 | `docs/research/beta_labelmode_diag_prereg_20261110.md` / `_results_20261111.md` | 已合main；预注册v1.2 |
+| 网格1预注册 | `docs/research/grid1_stability_prereg_20261111.md` | 147行，已合main（`349db85`）|
+| 分批设计提案 | `docs/agent/note/proposed/feature/2026-11-09-batched-entry-exit-plan.md` | 678行最终稿，已合main（`bfafe65`）|
+| 各类Agent Note | `docs/agent/note/` | 多条，已合main；导航已补全 |
