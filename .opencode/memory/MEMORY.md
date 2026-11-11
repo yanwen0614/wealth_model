@@ -104,6 +104,7 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 - **`Get-Process -Id <launcher>` 的 CPU=0 不等于卡死（2026-11-11 实证）**：`.venv\Scripts\python.exe` 是 launcher 外壳（rss≈4MB、cpu=0），真实工作进程是其派生的 uv python 子进程（rss 1.1GB、cpu 490s）。判活须扫全部 python 进程并用 cmdline 匹配。
 - 资源门 fail-closed；真实重跑由主执行统一排期。
 - **删除worktree前必须归档gitignored产物**。
+- **模型权重不是「可再生＝可丢弃」（2026-11-11 巡检确立）**：`best_model.pth` 必须**优先纳入归档**（SHA+字节数+variant/fold/seed/overrides/best_epoch 映射）。**「有重跑命令」不证明能逐位复原 checkpoint**——当前 main 相对 v2 指纹有 3 文件漂移、CUDA/硬件非确定性未排除；且网格 1 六项扰动已表明「重训差异本身是重要变量」（同 seed42 同 F1，仅 dropout 0.3→0.5 即把 excess 从 +123.67pp 打到 −21.17pp）。若未复制，必须保留源模型并在 MANIFEST 写明「**未归档但源模型保留、重训逐位可恢复未验证**」，**清理前必须先复制**。不得写「可再生等同可丢弃」。
 
 ### 低 beta 标签口径诊断（H1 不成立）
 - 已合main（`d272abe`）。Δexcess = F3 −3.32pp / F8 −43.12pp / F10 +30.53pp；F8/F10 的 excess_absolute 均未转正；联合 A=0/3、B=0/3。
@@ -271,7 +272,7 @@ F3:  D0 -0.3218%  top1% -0.6259%
 - **网格1**：5/6完成，缺 M01-D50。
 - **E组**：E3未测；原始脚本已丢失。
 - **ST过滤器**：已实现但默认关闭。
-- **证据清理教训**：删除worktree前必须归档gitignored产物。
+- **证据清理教训**：删除worktree前必须归档gitignored产物；est_model.pth 属必要原始交付，**不得当可再生删除**（见运行纪律）。
 - **代码指纹**：3文件内容级漂移，`walkforward_eval.py`快照不可复原。
 - **workers偏离**：预注册4→实际2。
 - **不改候选顺序、不增加补位带策略**（仍有效）。
