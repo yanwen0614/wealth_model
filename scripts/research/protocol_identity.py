@@ -167,11 +167,82 @@ def _check_protocol_consistency(protocol: str, fold_payload: Mapping[str, Any] |
     return protocol
 
 
+def _locate_relative_identity(candidate: Path, source: str) -> Path | None:
+    """定位内嵌的 ``source_run_identity``：绝对路径直接判存在。
+
+    相对路径是写盘时的 cwd 语义，直接按 cwd 命中不稳定（多 worktree 下 cwd 可能有
+    同名的另一份训练产物）。这里改为沿产物自身的祖先目录链由近及远查找，使校验
+    不依赖调用方 cwd；都找不到则返回 ``None``（无法核验，不是不一致）。
+    """
+    if candidate.is_absolute():
+        return candidate if candidate.is_file() else None
+    artifact = Path(source)
+    for ancestor in (artifact.parent, *artifact.parent.parents):
+        resolved = ancestor / candidate
+        if resolved.is_file():
+            return resolved
+    return None
+
+
+def _verify_source_identity_sha(nested: Mapping[str, Any], *, source: str) -> None:
+    """若内嵌身份指向的 ``run_identity.json`` 可读，则校验其 sha256。
+
+    找不到源文件时无法核验，此时只把 ``source_run_identity_sha256`` 当作证据字段，
+    不做任何弱化推断。
+    """
+    identity_path = nested.get("source_run_identity")
+    recorded_sha = nested.get("source_run_identity_sha256")
+    if not isinstance(identity_path, str) or not identity_path:
+        return
+    if not isinstance(recorded_sha, str) or not recorded_sha:
+        return
+    located = _locate_relative_identity(Path(identity_path), source)
+    if located is None:
+        return
+    actual = _sha256_file(located)
+    if actual != recorded_sha:
+        raise ValueError(
+            f"产物身份自相矛盾：{source} 的 train_identity.source_run_identity "
+            f"哈希不符（{located} 实际 sha256={actual}，记录 {recorded_sha}）")
+
+
+def _resolve_train_identity_block(nested: Mapping[str, Any],
+                                  fold_set_hint: str | None, *,
+                                  source: str) -> ArtifactIdentity | None:
+    """用内嵌 ``train_identity`` 做权威溯源；信息不足时返回 ``None``。
+
+    ``train_identity`` 的 ``fold`` 是完整折窗对象（不是推理层的折名字符串），
+    因此既能用显式 ``train_protocol``，也能在缺字段时按窗口反推。
+
+    若内嵌 ``source_run_identity`` 指向的文件**当前可读**，则顺带核对
+    ``source_run_identity_sha256``（不一致 raise）；文件不可达时只作证据字段，
+    不做弱化推断。
+    """
+    _verify_source_identity_sha(nested, source=source)
+    fold_set = nested.get("fold_set") or fold_set_hint
+    fold_payload = nested.get("fold")
+    if not isinstance(fold_payload, Mapping):
+        fold_payload = None
+    explicit = nested.get(PROTOCOL_FIELD)
+    if explicit is not None:
+        protocol = _normalize_protocol(str(explicit))
+        _check_protocol_consistency(protocol, fold_payload, fold_set, source=source)
+        return ArtifactIdentity(protocol, f"train_identity.{PROTOCOL_FIELD}", source)
+    if fold_payload is not None:
+        protocol = _protocol_from_fold_window(fold_payload, fold_set, source=source)
+        return ArtifactIdentity(protocol, "train_identity.fold 窗口反推", source)
+    return None
+
+
 def identity_protocol(payload: Mapping[str, Any],
                       fold_set_hint: str | None = None, *,
                       source: str = "<payload>",
                       legacy_expanding_root: bool = False) -> ArtifactIdentity:
-    """从一份产物 payload 判定训练协议（权威优先级：显式字段 > 窗口反推）。
+    """从一份产物 payload 判定训练协议（权威：内嵌身份 > 显式字段 > 窗口反推）。
+
+    ``fold`` 在推理层是折名字符串（如 ``"F1"``），在训练/回测层是完整折窗对象；
+    字符串折名没有窗口可核，**不构成**溯源失败——此时只要求显式协议字段或内嵌
+    ``train_identity`` 给出身份。
 
     ``fold_set_hint`` 用于 payload 自身没有 ``fold_set`` 的历史产物。
     ``legacy_expanding_root`` 表示该产物位于已知历史 expanding 根（由调用方按目录
@@ -180,13 +251,30 @@ def identity_protocol(payload: Mapping[str, Any],
     的显式兼容凭据。
     """
     fold_set = payload.get("fold_set") or fold_set_hint
-    fold_payload = payload.get("fold")
-    if fold_payload is not None and not isinstance(fold_payload, Mapping):
-        raise ValueError(f"无法溯源训练协议：{source} 的 fold 不是对象")
+    raw_fold = payload.get("fold")
+    fold_payload = raw_fold if isinstance(raw_fold, Mapping) else None
     explicit = payload.get(PROTOCOL_FIELD)
+
+    nested = payload.get("train_identity")
+    if isinstance(nested, Mapping):
+        nested_identity = _resolve_train_identity_block(nested, fold_set, source=source)
+        if nested_identity is not None:
+            if explicit is not None:
+                top_protocol = _normalize_protocol(str(explicit))
+                if top_protocol != nested_identity.protocol:
+                    raise ValueError(
+                        f"产物身份自相矛盾：{source} 顶层 {PROTOCOL_FIELD}="
+                        f"{top_protocol!r}，但 train_identity 记录 "
+                        f"{nested_identity.protocol!r}（依据：{nested_identity.evidence}）")
+            if fold_payload is not None:
+                _check_protocol_consistency(nested_identity.protocol, fold_payload,
+                                            fold_set, source=source)
+            return nested_identity
+
     if explicit is not None:
         protocol = _normalize_protocol(str(explicit))
-        _check_protocol_consistency(protocol, fold_payload, fold_set, source=source)
+        if fold_payload is not None:
+            _check_protocol_consistency(protocol, fold_payload, fold_set, source=source)
         return ArtifactIdentity(protocol, f"显式 {PROTOCOL_FIELD}", source)
     if fold_payload is not None:
         protocol = _protocol_from_fold_window(fold_payload, fold_set, source=source)
@@ -196,8 +284,9 @@ def identity_protocol(payload: Mapping[str, Any],
             DEFAULT_PROTOCOL,
             "已知历史 expanding 根 + 产物无协议字段与折窗", source)
     raise ValueError(
-        f"无法溯源训练协议：{source} 既无 {PROTOCOL_FIELD} 字段，也无 fold 窗口，"
-        f"且不在已知历史 expanding 根下；拒绝按默认 {DEFAULT_PROTOCOL} 解释")
+        f"无法溯源训练协议：{source} 既无 {PROTOCOL_FIELD} 字段（含 train_identity），"
+        f"也无 fold 窗口，且不在已知历史 expanding 根下；"
+        f"拒绝按默认 {DEFAULT_PROTOCOL} 解释")
 
 
 def is_known_historical_expanding_path(path: str | Path) -> bool:
@@ -337,7 +426,9 @@ def assert_preds_meta_protocol(meta_path: str | Path,
     payload = _read_json_object(path)
     if payload is None:
         return
-    if payload.get(PROTOCOL_FIELD) is not None or isinstance(payload.get("fold"), Mapping):
+    if (payload.get(PROTOCOL_FIELD) is not None
+            or isinstance(payload.get("fold"), Mapping)
+            or isinstance(payload.get("train_identity"), Mapping)):
         _assert_identity_matches(path, requested, fold_set, None)
         return
     fold_name = payload.get("fold") if isinstance(payload.get("fold"), str) else None
