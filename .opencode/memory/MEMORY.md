@@ -25,6 +25,14 @@
 - **`half_year` 协议本身已实现**（`walkforward_folds.py` L65 `TRAIN_PROTOCOLS=("expanding","half_year")`，`half_year_train_start(train_end, months=6)`），只是 v2 折集不接受它。
 - **后果**：**主结论 6/10 出自 expanding 协议**，与 objective 要求的半年训练协议不同。若严格按 objective 解读，当前**没有**在 v2 十折 × half_year 上的结果；D0 的 5/8 是 half_year 但目前只有 8 折（half_year × v2 十折未跑）。
 - **不得**把 v2 的 6/10 当作「满足半年训练验收标准」的结果。
+- **进行中（2026-11-11 19:25，未完成）**：worktree D:\code\cnn_wt_halfyear（分支 eat/v2-halfyear-protocol，基线 c920614）已改 6 个脚本（+394/−109），**尚未 commit、未测试、未 dry-run**。**不得**宣告「协议已可跑」。
+- **该改动必须满足的验收点（巡检提出，待验证）**：
+  1. **新协议产物目录身份拒绝混入 expanding**（独立 out-root，且不得复用/写入 logs/walkforward_v2*）。
+  2. **同名 F1 跨协议路径校验**（同一折名在 expanding vs half_year 下不得互相覆盖或误读）。
+  3. **缺身份 fail-closed**（若 
+un_identity.json 缺 	rain_protocol 或与目录不符 → 报错而非静默继续）。
+  4. **旧默认 xpanding 兼容**（old_set=d0、old_set=v2+xpanding 行为零漂移）。
+
 
 ### 验收判据口径
 - **D0（8折）**：分母F1–F8，`MIN_PASS_FOLDS=7`（7/8）。
