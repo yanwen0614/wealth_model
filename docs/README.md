@@ -20,7 +20,7 @@
 | 文件 | 内容 |
 |---|---|
 | `FINAL_STATUS_20261108.md` | **当前项目状态的单一入口**：验收目标逐条对照、§5 十条判据当前值、已尝试且未晋级的策略变体清单、关键诊断数据事实、未修复缺陷、研究局限与产物索引；不重跑实验、不复述历史过程 |
-| `walkforward_v2_results_20261110.md` | **v2 十折完整日历回测结果（backtest-core 0.1.3）**：**账面代理口径**联合通过 6/10，未达预注册 8/10（F3/F6 收益为负，F8/F10 跑输基准）；#2/#4 已确认不满足（分母与阈值明确、已复算），#5/#6 满足（账面超额），**#1 税后与 #3 并集口径未测量**，#7–#10 待测；0.1.2 vs 0.1.3 仅 `backtest.json` 全字段层可比（F1–F9 字节相同、F10 新增），逐日 NAV 与逐笔成交未落盘；F1 未桥接残差 −1,152.89 未归因 |
+| `walkforward_v2_results_20261110.md` | **v2 十折完整日历回测结果（backtest-core 0.1.3）**：**账面代理口径**联合通过 6/10，未达预注册 8/10（F3/F6 收益为负，F8/F10 跑输基准）；#2/#4 已确认不满足（分母与阈值明确、已复算），#5/#6 满足（账面超额），**#1 税后与 #3 并集口径未测量**，#7–#10 待测；0.1.2 vs 0.1.3 仅 `backtest.json` 全字段层可比（F1–F9 字节相同、F10 新增），逐日 NAV 与逐笔成交未落盘；F1 未桥接残差 −1,152.89 未归因。**§9（2026-11-11 补充）**登记后续实验数值：18 点网格（134/180）、网格 1（换 seed）3/6（`stable_same_sign=0`）、第一门 F10 单折 PASS、E 组三份诊断、beta 诊断 H1 不成立；**不改变 §1–§8 任何判定** |
 | `beta_labelmode_diag_prereg_20261110.md` | **低 beta 假设诊断预注册（label_mode: excess → absolute）**：事后选折（F3/F8/F10）的开发期诊断，非干净 OOS；H1 充要条件（F8/F10 `Δexcess` 均 >0 且均转正、F3 让出 ≤3.0pp）与 H0 对立假设；判定只用 `primary.target`，rolling 仅辅助；先复现 A 组（excess）与 v2 逐位一致，再跑 B 组；与 `walkforward_prereg_v2_20261109.md` 相互独立且不改其结论 |
 | `beta_labelmode_diag_results_20261111.md` | **低 beta 诊断结果：H1 不成立**：`Δexcess` F3 −3.32pp / F8 −43.12pp / F10 +30.53pp，F8/F10 超额均未转正 → 联合通过 A 0/3、B 0/3（联合门 = 年化≥0 且超额>0；n=3，禁止拼成 x/10）；A 组基线复现全部 0 ULP（年化/超额/逐 epoch/preds SHA256），B 组 preds 全不同证明处理生效；**机制未验证**：无逐日 NAV，处理效应在 F10 为正、F8 为负方向不一致，不得写「学到市场方向」或「beta 是根因」；gitignored 产物已归档至 `D:\code\cnn_evidence\beta_diag_20261111\` |
 | `NEXT_EXPERIMENT_PLAN.md` | **后续执行计划（待实施）**：先验收因果数据与真实账户，再做防御股票池×风格残差四组对照，条件触发仓位、训练及稳健性实验；明确产物、晋级和停止条件 |
@@ -35,6 +35,8 @@
 | `e_group_results_20261107.md` | **E 组四组对照结论（B0/E1/E2/E3 × F1–F8）**：主口径 `actual` 预算分母；联合通过折数 B0 5/8、E1 2/8、E2 4/8、E3 4/8；连续账户 B0 +36.42%、E1 +31.91%、E2 +126.20%、E3 +76.97%（同窗沪深300 −4.64%；B0/E2 期末 2025-09-30 含 17.81%/11.58% 退市股陈旧 mark，归零后 +12.12%/+100.01%）；`promoted_group=None`，四组均未晋级；含日度暴露三分拆、账户级现金流桥接、F1 的 E1≡B0 自然结果实证与不能下的结论 |
 | `industry_pit_audit_20261105.md` | **行业数据 PIT 审查（E 工作包前置）**：31 个申万一级行业可用性；实证 2021 版新增行业（煤炭/石油石化/环保/美容护理）被回溯至 1999 年且未在改版日剔除 → 行业 PIT 门禁未通过，E 改走「规模+流动性残差」(C 分支)。**注：其 §6.1 关于 `TOT_SHARE` PIT 缺陷的描述已被上游 `quant@b6f19b2` 修复，判定以实测产物对账为准（见 `e_residual_feasibility_20261111.md`）** |
 | `e_residual_feasibility_20261111.md` | **E 组（规模+流动性残差）前置可行性**：`TOT_SHARE` 生产产物与修复后「消息可知日」口径 **9,753,626 行逐位一致（差异 0）**，PIT 门禁通过；5 项最小双时间反例全 PASS；raw kline 5,215/5,215 可用、E 窗坏价 0；v2 十折 U0 覆盖率 99.41%（排除 100% 因 `TOT_SHARE` 首条记录前为 NaN）。**未启动**：3 项阻塞 = 流动性协变量实现用当日 `amount` 而非设计文本的 20 日中位数（UD 门槛 2.10% 翻转）、`raw_market` 缓存起点 2021-08 截断 F1、pool_cache 缺 F9/F10 |
+| `e_residual_signal_diagnostic_20261111.md` | **E2（规模+流动性残差化）信号层预诊断**：同一份 v2 十折预测，只换排序键。**描述性负向**：IC 折均 0.0885 → 0.0529（当日 `amount`）/ 0.0653（20 日中位数），10 折里 9 折低于 B0（唯一例外 F3：ΔIC +0.0105 / +0.0169）；top-10 超额折均 −0.78pp / −0.93pp（折级 6/10 与 5/10 为正）；候选替换日均 J=0.1909（平均交集 2.90 / 替换 7.10 只）。不含统计检验与机制结论，据此**暂缓 E2 账户层回测**；**未评估账户层**（持仓约束/现金/费用/退出规则） |
+| `e1_defensive_filter_signal_diagnostic_20261111.md` | **E1（UD 防御买入集合过滤）信号层诊断**：排序键不变、只收窄新买入可选集合。结论**「无差异/混合」**：UD 子集 IC 折均 0.0842 vs U0 全集 0.0885（Δ −0.0043、3/10 折为正、日级 46.2% 为正）；top-10 超额折均 −0.28pp、日中位 0.00pp、3/10 折为正；J 折均 0.685（交集 7.59 / 替换 2.41 只）。**过滤方向与防御预期相反**：被 UD 排除的股票 `true_ret` 折均 +0.591pp 高于保留 −0.157pp（9/10 折同向，全池均值口径，非选股增量）；**账户层未评估**，E1 未晋级 |
 | `EXPERIMENTS_OVERVIEW.md` | **全部实验与尝试的单一入口**：四代数据演进（3 个真泄漏修复）、10 折滚动验证、5 类策略族结果、Null B 置换检验、§5 判据、亏损归因、8 条已证伪清单、文件索引 |
 | `walkforward_review_20261104.md` | **当前滚动实验结果与独立审查**：区分F60/PIT/T1，T1主参数6/8、稳定性未通过、F7训练证据缺口、实际策略置换与协议偏差 |
 | `f1_execution_attribution_20261106.md` | **F1 单折执行路径归因**：固定同一份预测，A/B/C（+D/E/H 正交格）分离价格基准/费用/清算三轴；结论 F1 的 10.34pp 超额变化来自模型/数据（+19.04pp），执行链是 −8.69pp 拖累；价格轴差异全部来自整手/`zero_lot` 而非复权会计 |
@@ -48,7 +50,7 @@
 |---|---|
 | `walkforward_prereg_20261101.md` | **滚动验证预注册协议**（验收唯一判据来源）：折划分 F1–F10、§5 十条判据、§8 分批策略族、§6 输出物清单（`benchmark.declared`/`benchmark.actual`、`excess_align`、`period_summary.json`）；跑之前冻结、跑之后不得改 |
 | `walkforward_prereg_v2_20261109.md` | **下一代滚动验证预注册（v2）**：10 折全验收（test 2020-10~2025-09）、train_start=2015-07-01、bs1024/lr1.2e-3、cap 选择规则（只用 F1 val，F10 仅可行性诊断）、§5 十条判据（#4=8/10、#7 仅局部带、#8 留一法）、两类网格、独立 `logs/walkforward_v2*` 产物；与 D0 属不同协议，指标不可混用。cap 已定选 `None`，10 折训练进行中 |
-| `grid1_stability_prereg_20261111.md` | **网格 1（§6.2 模型层参 + 训练随机数）预注册**：最低集 = F1/F10 两个端点 × seed{123,2024}（4 次训练，seed=42 引用冻结 v2）、模型层参扰动取 `dropout 0.3→0.5`、判定为 `sign_match`/`magnitude_band`/`classification` 三标签 + 计数分解、硬预算 12 次训练或 24 h；跑前冻结 |
+| `grid1_stability_prereg_20261111.md` | **网格 1（§6.2 模型层参 + 训练随机数）预注册**：最低集 = F1/F10 两个端点 × seed{123,2024}（4 次训练，seed=42 引用冻结 v2）、模型层参扰动取 `dropout 0.3→0.5`、判定为 `sign_match`/`magnitude_band`/`classification` 三标签 + 计数分解、硬预算 12 次训练或 24 h；跑前冻结。**进度：已完成 3/6**（S10-123、S10-2024、S01-123），`S01-2024` 训练中，`M10-D50`/`M01-D50` 未跑 |
 | `causality_audit_20261101.md` | 因果性与特征泄漏审计（验收条件第 2 条）：dataset 管线三条不变量 + 17 项探针实测（无泄漏）；§5 记录已发现并修复的**财务 PIT 前视偏差**（quant `a47e233`，影响 42.8% 股票、旧 8 折作废） |
 | `neighborhood_validation_20261031.md` | 2025 参数邻域验证实测：`target` 高原全正但单点排名不稳、`rolling` 全负；复现脚本在 `scripts/research/`（数据为旧 F60，仅历史参照） |
 | `data_boundary_20261101.md` | 训练数据可用边界实测（PIT 版）：数据止于 2026-09-30、可算标签日 2026-09-14、F10 test 窗 114/125 交易日、13 个财务列非空率 85–99% |
@@ -152,6 +154,9 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 | `implemented/bug-fix/2026-11-10-retract-unverified-beta-attribution.md` | 撤回五条未证实的 beta/风格强断言（标签去均值不改排序、`slope≡beta−1` 恒等、22pp 反例、失败折集合、干净样本起算日），结论降级为待验证假设 |
 | `implemented/process/2026-11-10-beta-labelmode-diagnostic-scope.md` | 低 beta 诊断实验的范围与隔离：为什么只取事后选中的 F3/F8/F10、为什么先复现 excess 基线、产物与 v2 主档/冻结预注册如何隔离；无中介证据时只写处理效应 |
 | `implemented/process/2026-11-11-grid1-stability-variant-selection.md` | 网格 1 变体选择与预算：F1 为何不可被失败折替代、模型扰动为何选 `dropout` 而非 `d_model`/`layers`、耗时为何按 76–135 min 区间估、判定为何改三标签计数分解 |
+| `implemented/process/2026-11-11-gate1-resource-gate.md` | 第一门资源门的决策理由：为何内存要连续 3 次采样取最小值、为何 GPU 判据不看 `utilization_pct`、为何未知一律 fail-closed（`--allow-unknown-gpu` 已删除）、为何连续采样不构成并发保护 |
+| `implemented/feature/2026-11-10-batched-v2-orders-generator.md` | 分批 orders 生成器：状态机为何由成交回报驱动、幂等键如何设计、carry 持仓与 episode 生命周期如何收口 |
+| `implemented/bug-fix/2026-11-10-batched-order-id-cross-instance.md` | 分批 order_id 跨策略实例碰撞：为何 `_next_episode_id` 只查当前打开的 episode 不够、cycle_counter 如何进入身份原语 |
 
 ### 交接文档（`docs/agent/handoff-*.md`）
 
@@ -161,6 +166,8 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 |---|---|
 | `handoff-cnn-experiment-20261031.md` | **开工必读**：三个仓 / 数据资产 / 历史坑 / 红线 / 测试基线 |
 | `handoff-cnn-d0-strategy-20261108.md` | **D0 策略现状与下一步**：验收对照、协议偏离、18 点网格结构、cap 推导、执行机制事实、10 项缺口清单 |
+| `gate1-f10-pending-start-20261111.md` | **第一门真实 F10 重跑的权威执行清单**：资源门三条件（未知一律拒绝）、可照抄的 pwsh 命令全文、产物路径、通过判据、首次执行结果（F10 PASS，2026-11-11 06:45–06:50）与已知限制（只覆盖单折） |
+| `incident-d0-summary-overwrite-20261109.md` | D0 `summary.json` 覆盖事故：原始字节哈希不可复原、重建结果与写保护 |
 | `handoff-cnn-engineering-consolidation-20261030.md`、`handoff-3070-training.md` | 工程整理与 3070 训练环境（历史） |
 
 当前状态的**单一入口**仍是 `research/FINAL_STATUS_20261108.md`；交接文档只承载「下一个人需要知道什么」。
