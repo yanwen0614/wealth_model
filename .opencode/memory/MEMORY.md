@@ -29,8 +29,8 @@
 - **该改动必须满足的验收点（巡检提出，待验证）**：
   1. **新协议产物目录身份拒绝混入 expanding**（独立 out-root，且不得复用/写入 logs/walkforward_v2*）。
   2. **同名 F1 跨协议路径校验**（同一折名在 expanding vs half_year 下不得互相覆盖或误读）。
-  3. **缺身份 fail-closed**（若 
-un_identity.json 缺 	rain_protocol 或与目录不符 → 报错而非静默继续）。
+  3. **缺身份 fail-closed**（若 `run_identity.json` 缺 `train_protocol` 或与目录不符 → 报错而非静默继续）。
+     - **2026-11-11 实测：`9a2f135` 该点未闭合**。`v2_pipeline._resolve_protocol(None)` 静默回落 `expanding`；所有协议函数 `train_protocol` 默认 `expanding` 且**只从命令行来、从不读产物身份回验**。实测误表示：half_year 产物 F1 真实 `train_start=2019-10-01`，下游漏传参数时解析成 `2015-07-01` 且不报错。已派增量修复。
   4. **旧默认 xpanding 兼容**（old_set=d0、old_set=v2+xpanding 行为零漂移）。
 
 
