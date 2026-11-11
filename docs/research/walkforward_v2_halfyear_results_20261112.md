@@ -155,7 +155,7 @@
 
 同时注意字段语义：`c7_neighborhood_all_same_sign` 是「带内每点超额**符号与主参数一致**」，
 **不是**「邻域内超额全为正」。打印行 `#7 邻域全正` 是脚本文案，判定逻辑见
-`walkforward_eval.py:1259-1276`（`consistent = all(sign == (primary_excess > 0.0) for sign in signs)`）。
+`walkforward_eval.py:1307`（`consistent = all(sign == (primary_excess > 0.0) for sign in signs)`；笛卡尔邻域分支）。
 
 target 口径 #8 粗网格诊断的逐折 Spearman（留一法 + 平均秩，`c8_method="leave_one_out_average_rank"`，
 输入为 18 个 `(target_size, sell_buffer)` 点）：
