@@ -19,7 +19,10 @@
 - `fee_mode="historical"`：**交易成本已实际扣除**。逐折 `trade_fees` 如下——
   F1 6464.41 / F2 6137.36 / F3 5490.53 / F4 5084.86 / F5 12227.20 /
   F6 12704.99 / F7 4357.73 / F8 2207.41 / F9 7090.68 / F10 6752.88（单位：元）。
-- 缺口只剩**股息红利税**：十折 `withheld_cash_dividends_paid` 全为 `0.0`，`dividend_tax_status="pretax"`。
+- **账面已扣项仅到交易费用（佣金/印花税/过户费/滑点）为止**：十折 `withheld_cash_dividends_paid` 全为 `0.0`，
+  `dividend_tax_status="pretax"`、`dividend_tax_policy_implemented = none`。
+  这说明**已实现现金流中未发生股息红利税扣缴**；**不**据此断言「账面与真实税后之间只差这一个字段」——
+  扣税会改变可用现金、进而改变整手取整与后续买入路径，该路径效应本文未重跑（见 §5）。
 - 逐折 `gross_cash_dividends_paid`：F1 0.00 / F2 9828.10 / F3 0.00 / F4 0.00 / F5 0.00 /
   F6 17421.50 / F7 0.00 / F8 11714.16 / F9 895.00 / F10 20437.80（元）。
 
