@@ -129,7 +129,7 @@
   - 基准 `declared` 累计 **+11.7422%**（年化 +24.6361%）。
   - 税后年化 **+36.1488%**（税 0.1533pp = 20%×gross_div 7,665.48/nav_baseline 1,000,000；after_total +16.8317%）。
   - `account_semantics`：`nav_baseline=1,000,000`、`nav=1,169,850.186976`、`withheld_cash_dividends_paid=0.0`；期末 cash 56.19 元、未实现市值 1,169,794.00；`fee_mode=historical`（`trade_fees=8,035.693024` 已扣）；`st_filter={"enabled": false}`；门禁 `st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`。
-  - **`stale_mark_count=1`（已完成 half_year 八折中唯一非 0；F1–F7 实测均为 0）**：`stale_marks` 唯一项 `002089.SZ`，`price_used=0.24`、`price_date=2024-04-17`、`days_stale=112`（结算缓冲段 2024-10-08~10-10 同项 `days_stale=115`），市值 114,240.00 元（占 NAV 9.77%），期末该持仓 `valuation_status="stale_mark"`；同一项也计入 `delisted_or_suspended_count=1`（`reason="price_fallback"`）、`missing_marks=[]`。该股 `end_state.positions` 为 476,000 股 @ 0.24 = 114,240 元（`cost=0.21`）。**未对该项成因作解释**；它改变的是期末估值取值方式，账面代理判定（年化/超额）由账面 NAV 口径给出。
+  - **`stale_mark_count=1`（已完成 half_year 九折中唯一非 0；F1–F7 与 F9 实测均为 0）**：`stale_marks` 唯一项 `002089.SZ`，`price_used=0.24`、`price_date=2024-04-17`、`days_stale=112`（结算缓冲段 2024-10-08~10-10 同项 `days_stale=115`），市值 114,240.00 元（占 NAV 9.77%），期末该持仓 `valuation_status="stale_mark"`；同一项也计入 `delisted_or_suspended_count=1`（`reason="price_fallback"`）、`missing_marks=[]`。该股 `end_state.positions` 为 476,000 股 @ 0.24 = 114,240 元（`cost=0.21`）。**未对该项成因作解释**；它改变的是期末估值取值方式，账面代理判定（年化/超额）由账面 NAV 口径给出。
   - **退市股陈旧估值（重要，条件性通过）**：`002089.SZ`（新海宜，已退市）476,000 股 @ 0.24 = **114,240 元 = 期末 NAV 的 9.7654%**（`nav_baseline=1,000,000`、`nav=1,169,850.1870`、`periods=122`）。若该持仓按**归零**计（不可变现）：
     - 累计：`total_return` **+16.9850% → +5.5610%**（仍 ≥0，**#1 不翻**）；累计超额 +5.2428pp → **−6.1812pp**。
     - 年化：**+36.5034% → +11.3325%**（仍 >0，**#1 不翻**）；**年化超额 +11.8673pp → −13.3037pp**。
@@ -139,7 +139,7 @@
   - 训练规模：`n_train=539,868`、`n_val=531,390`、`best_epoch=3`、`best_score(val RankIC)=0.08670484`、`epochs_run=8`。
   - **与 expanding 同 test 窗对照**（`logs/walkforward_v2_core013_fullcalendar_bt/F8`，基准累计同为 +11.7422%、年化同为 +24.6361%）：expanding 年化 **+14.2040%** / 超额 **−10.4321pp** / 累计 +6.9249% / Sharpe 0.5806 / 最大回撤 18.1564%；差值 half_year **年化 +22.30pp**、**超额 +22.30pp**、累计 +10.06pp。
   - 训练规模对照：expanding `n_train=6,901,827`（half_year 为其 1:12.78）、`best_score=0.12976629`（`best_epoch=8`）；`n_val` 两侧同为 531,390。
-  - **对照口径补充**：expanding F8 自身也有 `stale_mark_count=3` / `delisted_or_suspended_count=3`（`002089.SZ` 112 天、`002435.SZ` 63 天、`000971.SZ` 81 天，实测）。两臂都含退市/无后续行情标的，**该折跨协议对照不是干净的可执行比较**；「唯一非 0」只在 **half_year 已完成八折内**成立。
+  - **对照口径补充**：expanding F8 自身也有 `stale_mark_count=3` / `delisted_or_suspended_count=3`（`002089.SZ` 112 天、`002435.SZ` 63 天、`000971.SZ` 81 天，实测）。两臂都含退市/无后续行情标的，**该折跨协议对照不是干净的可执行比较**；「唯一非 0」只在 **half_year 已完成九折内**成立。
 - **F9 通过（2026-11-12 04:22:58 全链路完成，台账 train/infer/bt 三行均 exit=0：train 03:50:57→04:10:27 pid=3120、infer 04:10:27→04:14:27 pid=19660、bt 04:14:27→04:22:58 pid=12572）**：
   - 窗口：train `2023-10-01~2024-03-31`（恰半年）、val `2024-04-01~2024-09-30`、test `2024-10-01~2025-03-31`（`test_window_actual` 2024-10-08~2025-03-31，`n_days=118`、`n_periods=117`），`train_protocol=half_year`。
   - 年化 **+20.5803%**、累计 +9.4699%、**超额 +37.6749pp**、Sharpe 0.9551、最大回撤 13.1346%、peak_holdings=10、threshold=600、`turnover=6.9684`、`fill_audit.filled=150`/`illegal_fills=0`。
