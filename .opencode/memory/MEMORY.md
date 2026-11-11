@@ -9,6 +9,15 @@
 - 2026-01~08为烧样本，干净考试起算日为2026-10-01后。
 - 基准已核实：`walkforward_eval.py` `DEFAULT_BENCHMARK="000300.SH"`（沪深300）。
 
+### `true_ret` 是 EXCESS 标签（2026-11-11 实测确认，重要）
+- `preds.npz` 的 `true_ret` **不是**原始前向收益，而是 `label_mode="excess"` 的**截面超额**（当日已扣截面均值）。
+- 代码证据：`walkforward_eval.py:239-241`「`label_mode != "absolute"`（预注册用 `excess`）：`true_ret` 已扣当日截面均值，原始 open-open 自证必然失败」；`_excess_truth_by_code` 重算「raw_h − 当日截面均值」。
+- 实测验证：十折逐日截面均值 ≈ **1e-5 量级**（F8 +0.000034、F10 +0.000029、F1 +0.000083），确证去均值。
+- **后果**：
+  - 任何把 `true_ret` 当绝对收益的分析（等权全市场收益、市场结构、绝对涨跌）**全部无效**。
+  - decile/top-10/IC 等**相对**指标不受影响（但它们都是 excess 刻度，不是绝对收益）。
+  - 标签 NaN **不等于**停牌/退市，只表示该 code-day 无可用标签。
+
 ### 验收判据口径
 - **D0（8折）**：分母F1–F8，`MIN_PASS_FOLDS=7`（7/8）。
 - **v2（10折）**：分母10折，`MIN_PASS_FOLDS=8`（8/10）。两套不可换算。
@@ -20,6 +29,7 @@
 - 年化期数统一`len(nav)-1`；策略侧不用engine `annualized_return`。
 - **推理模式`require_labels=False`下实际窗=声明窗**。
 - **连续账户用`benchmark_strategy_span`（同起止）作主比较**。
+- **基准数据无前视已独立验证（2026-11-11）**：用 `Z:/prd/kline_index/day/000300.SH.parquet` 原始 kline 重算十折基准累计，与 `backtest.json` `benchmark_declared.cumulative` **逐位相同**（+7.84/−4.78/−14.35/−11.02/+8.87/−9.80/−4.00/+11.74/−8.66/+19.37）。
 
 ### 完整日历是主评估口径
 - 覆盖声明交易窗，预测名单不依赖未来标签；不因尾部IC正负设额外门槛。
@@ -33,6 +43,7 @@
 - 历史缺陷 `6e467d2`（2026-11-06）「未上市送转权益占名额，修复 target 峰值 11 只」。
 - `target_size` 双作用：①`buy_band=order_list[:target_size]`；②退出阈值 `target_size+sell_buffer`（对卖出只以**和**起作用）。18 点网格 threshold 互不重复 → **无法分离两效应**。
 - 主档无主动择时空仓、无持仓中加仓、缺预测继续持有。
+- **资金投放实测（2026-11-11）**：期末 cash 占 NAV 0.065%–18.93%（F4 最高 18.93%、F2 14.96%、F6 10.17%），持仓 8–10 只，单只权重 8.4%–10.7%。故仓位规则（W1/W2）在多数折无调整空间。
 
 ### 失败折的描述性分类（2026-11-11，仅描述，非因果规律）
 十折逐折（test窗/策略累计/基准累计/超额pp）：
@@ -52,6 +63,23 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 - **#2（超额≤0）只发生在基准强涨半年**：F8/F10。这两折是十折中仅有的基准涨幅>10%的半年。
 - **从6/10到8/10只需任意2折翻转**（修F3+F6、或F8+F10、或1+1）。**不存在「必须同时修两个方向」的约束**——方向分类只是描述，不是因果规律，也不构成单方向修补的上限。
 
+### 等权全市场收益重构（2026-11-11，方法已修正）
+- 目的：判断 F8/F10 的基准上涨是否为「大盘股独涨」。
+- **错误方法（已作废）**：用 20 交易日 block 采样 `open[d1]/open[d0]` 再复利 → F8 得 −14.68%，与 daily 口径 +1.99% 差 16.7pp。原因是 **F8 收益极度集中在最后 5 天**（2024-09-24..09-30），block 边界 `2024-08-27→2024-09-26` 截断了 9/27 与 9/30 两天暴涨（9/30 等权单日 **+11.07%**）。**block 采样在此类尖峰行情有严重偏差，不得使用**。
+- **正确方法（daily 复利、同日交集、close-to-close）**：
+  - **F8：等权 +1.99% vs HS300 +11.74% → 差 +9.76pp**
+  - **F10：等权 +22.35% vs HS300 +19.37% → 差 −2.98pp**
+  - F8 是「大盘股显著强于等权」的半年；F10 是普涨（等权甚至略强）。
+- **不得**用 block 口径的 26.43pp / −3.10pp 作结论。
+
+### 跨 seed 预测集成的信号层结果（2026-11-11，仅信号层，非回测）
+- F10 四个变体（v2_s42 / s123 / s2024 / M10-D50）的 `exp_ret` 对齐后取均值再排 top-10。
+- **非重叠采样（stride=10，horizon=10）才是有效口径**：F10 仅 12 个独立窗口、F1 仅 11 个。
+- F10 全变体集成 top-10 超额 从 −1.2063% → **+0.1644%**（Δ +1.37pp，配对样本 75% 变好，但 **n=12**）。
+- F1 三 seed 集成 +5.6383% → **+6.4869%**（Δ +0.85pp，n=11）。
+- **逐日重叠采样会虚增样本量约 10 倍**（`sum of daily excess` 无统计意义）。
+- 边界：信号层，无账户路径/费用/T+1/持仓上限；候选 top-10 ≠ 实际持仓。**不得当作折结果**。
+
 ### 分批买入/卖出策略（2026-11-11）
 - 提案`docs/agent/note/proposed/feature/2026-11-09-batched-entry-exit-plan.md`（678行）。
 - 四臂：A=v2主档原样/B=只分批买/C=只分批卖/D=两者。状态机由成交回报驱动，幂等键`event_id/sequence_no`。
@@ -63,6 +91,7 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 - worktree合入前 `git diff <base>..HEAD -- <file>` 逐段核对+能力保留清单+main重跑验证。
 - 并行写隔离：编码任务在独立worktree，主工作区只读核实与合并。
 - **退出码铁律**：只能来自持有子进程对象的启动器（`Start-Process -PassThru`→`$p.ExitCode`）；等待方只读台账、禁止补写0。
+- **`Get-Process -Id <launcher>` 的 CPU=0 不等于卡死（2026-11-11 实证）**：`.venv\Scripts\python.exe` 是 launcher 外壳（rss≈4MB、cpu=0），真实工作进程是它派生的 `uv` python 子进程（rss 1.1GB、cpu 490s）。判活必须扫全部 python 进程并用 cmdline 匹配。
 - 资源门 fail-closed；真实重跑由主执行统一排期。
 - **删除worktree前必须归档gitignored产物**。
 
@@ -77,21 +106,20 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 ### 跨seed选股重合度（信号层描述）
 - 完整日历逐日直接计数集合交集：F10三对seed日均重合0.0079/0.0952/0.2698只；F1两seed 2.0678只。
 - **信号层描述，不涉及账户路径；候选top-10≠真实持仓/成交；IC与重合度不能互推。**
-- 初版方法错误（先按`true_ret`过滤排名池+平均J反解）已作废。
 
 ### 代码指纹漂移现状（2026-11-11，已合main `8160e50`）
 - 当前main相对v2冻结指纹（`git_head=10c57e7`、`git_dirty=true`）有**3个文件内容级漂移**：
   - `walkforward_train.py`（+49/−4）：`--label_mode`（默认excess）+ 模型层参覆盖（默认None）+ `apply_model_overrides`。引入 `6cc3223`、`2aadb5d`。
   - `walkforward_eval.py`（+140/−29）：#8平均秩+缺折语义。引入 `fd82a3f`、`520a9fd`。
-  - `v2_pipeline.py`（+3）：`detail is None` → 打印`undefined`。引入 `fd82a3f`。**不是** `2a8df28`/`6510b9f`（已含在指纹内）。
-- **CRLF 伪漂移**：全新worktree上 `diff_fingerprint` 会额外报 `walkforward_folds_v2.py`/`st_filter.py`；`\r\n→\n` 归一后 SHA256 逐位相同。以内容级为准。
-- 快照内 `walkforward_eval.py` 的 hash 不对应任何已提交 blob（13提交 raw+LF+CRLF 全试）→ 快照时未提交态，**不可复原**。
+  - `v2_pipeline.py`（+3）：`detail is None` → 打印`undefined`。引入 `fd82a3f`。
+- **CRLF 伪漂移**：全新worktree上 `diff_fingerprint` 会额外报 `walkforward_folds_v2.py`/`st_filter.py`；`\r\n→\n` 归一后 SHA256 逐位相同。
+- 快照内 `walkforward_eval.py` 的 hash 不对应任何已提交 blob（13提交 raw+LF+CRLF 全试）→ **不可复原**。
 - **不主张当前main能逐位复现v2产物，也不主张漂移无害。**
 
 ## 关键数据事实
 
 ### D0数据版本
-- `DEFAULT_PARQUET`=`Z:/dev/train_data_t1_v2/train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet`（12,404,539行×70列，4,668,433,077B）。
+- `DEFAULT_PARQUET`=`Z:/dev/train_data_t1_v2/train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet`（12,404,539行×70列，4,668,433,077B，`kline_time` 2013-01-04..2026-09-30）。
 
 ### 特征维数
 - 默认 **F=80**=52 raw（P18+R16+N12+G6）+1共享`g9_observed_mask`+16`cs_*`+11`mkt_*`
@@ -109,8 +137,7 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 - **F8 那 59 个的机制已逐条验证（59/59）**：全部满足「该 code 自身 kline 在当日之后 ≤11 个交易日内终止」→ 前向标签窗口越过该股价格序列末端。
   - 002089.SZ 11 / 000971.SZ 11 / 600277.SH 11 / 600766.SH 11 / 002435.SZ 11 / 000982.SZ 4
   - slot 日 `是否ST=1`：000971、600277、002435；无 `history_status` 记录：002089、600766、000982
-  - 600766.SH 的 ST 记录止于 2024-06-05，之后至 6/27 起仅剩停牌行
-- **`true_ret`=NaN ≠ 停牌/退市**，只表示该 code-day 无可用标签。**不得**用 `exp_ret` 分位中位数≈0.5 证明「完全随机」或排除头部偏好（中位数描述不了尾部，尾部样本量本身受标签缺失影响）。
+- **`true_ret`=NaN ≠ 停牌/退市**。**不得**用 `exp_ret` 分位中位数≈0.5 证明「完全随机」或排除头部偏好（中位数描述不了尾部）。
 
 ### 源码指纹
 - `scripts/research/run_fingerprint.py`：29文件（训练链23/评估链6），`diff_fingerprint` 按链分组，`FINGERPRINT_VERSION="v1"`。
@@ -118,9 +145,6 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 ### 超额年际离散度（描述统计）
 - **策略−全A等权**十折 mean=+2.73pp、sample sd=**21.6736pp**（n=10）。
 - **策略−沪深300**十折 sd n=10=16.5953pp、n=9=11.5513pp。**基准不同，16.59pp 不得用来否定 21.67pp。**
-
-### core版本补证边界
-- `core_version_evidence.json` 为post_hoc补证，分级A/B/C。原始 `source_fingerprint.json` 的 `git_head=10c57e7`、`dirty=True` 保持原样不回填。
 
 ## v2十折完整结果（core 0.1.3）
 
@@ -143,54 +167,61 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 | 10 | 因果性 | 审计覆盖19项代码路径 | 待正式宣告 |
 
 ### 判据 #3 并集实测（F10 单折，2026-11-11）
-- 数据源 `D:\code\cnn_wt_batch\logs\gate1\A_baseline_v2\ledger.jsonl`（744行：snapshot 260/submitted 162/terminal 162/fill 160）。A臂身份四指标与v2 F10逐位相同（`annualized_return=0.09729578268921402`等）。
+- 数据源 `D:\code\cnn_wt_batch\logs\gate1\A_baseline_v2\ledger.jsonl`（744行：snapshot 260/submitted 162/terminal 162/fill 160）。A臂身份四指标与v2 F10逐位相同。
 - **展开 pre+post 共 1,488 个状态，union 峰值 = 10，union>10 = 0**。
-- **关键否定事实**：`locked` 恒为 `positions` 子集（1,488/1,488）；`union != positions` 的事件数 **0/1,488**；`unlisted_entitlements` 3,106 条中正股数仅 12 条，全部 `603737.SH` 且已持有。→ **该 ledger 上并集口径完全等价于 positions 口径，额外分量未增加任何占用**。
-- **不得**写「两个额外分量确实非空、非退化」（此前主执行错误说法，已纠正）。
-- 边界：只有 F10 有 ledger；其余九折冻结产物只有 `backtest.json` 无逐笔流水，**不可重建**。快照为每日 2 条（日初+日终）。
+- **关键否定事实**：`locked` 恒为 `positions` 子集（1,488/1,488）；`union != positions` 的事件数 **0/1,488**；`unlisted_entitlements` 3,106 条中正股数仅 12 条，全部 `603737.SH` 且已持有。→ **该 ledger 上并集口径完全等价于 positions 口径**。
+- **不得**写「两个额外分量确实非空、非退化」。
+- 边界：只有 F10 有 ledger；其余九折无逐笔流水，**不可重建**。快照每日 2 条。
 
 ### 税后上界（2026-11-11，固定路径静态扣款情景）
 - `fee_mode="historical"`，交易成本已扣（逐折 `trade_fees` 2207.41–12704.99 元）。全十折 `withheld_cash_dividends_paid=0.0`、`dividend_tax_status="pretax"`、`dividend_tax_policy_implemented=none`。
-- **正确换算（不可从年化直接减税负pp）**：
-  `after_tax_total = total_return − 0.20*gross_div/nav_baseline` → `after_tax_annual = (1+after_tax_total)^(242/periods) − 1`
+- **正确换算**：`after_tax_total = total_return − 0.20*gross_div/nav_baseline` → `after_tax_annual = (1+after_tax_total)^(242/periods) − 1`
 - 逐折税后年化：F1 +140.5724% / F2 **+1.038855%** / F3 −20.9666% / F4 +13.3781% / F5 +25.2204% / F6 **−12.817441%** / F7 +13.6383% / F8 +13.708166% / F9 +36.5592% / F10 **+8.984642%**
 - 税负上界占比：F10 2.044% / F6 1.742% / F8 1.171% / F2 0.983% / F9 0.089% / 其余 0。
-- 结论：#1 仍 8/10（F3/F6），#2 仍 8/10，#4 仍 6/10。**但只能是「该上界不改变现有账面代理判决」，不是「税后重跑得到6/10」**。
-- **未建模**：整手约束、延迟税追扣（差异化税率按持股期限）、现金税改变买入路径、差异化税率（一律取20%最高档为上界）。
-- **不得**写「税后缺口已闭合」或「缺口只剩某字段」（此前主执行错误说法，已纠正）。
+- 结论：#1 仍 8/10（F3/F6），#2 仍 8/10，#4 仍 6/10。**只能是「该上界不改变现有账面代理判决」，不是「税后重跑得到6/10」**。
+- **未建模**：整手约束、延迟税追扣、现金税改变买入路径、差异化税率。
+- **不得**写「税后缺口已闭合」或「缺口只剩某字段」。
 
 ### 连续账户
 - NAV 1,000,000→1,891,983.02，total +89.20%，annual +13.58%；`benchmark_strategy_span`（同窗1212期）cum +1.17%/annual +0.23% → 累计超额+88.03pp、年化+13.35pp。期末3只 `no_price_history` 占14.60% NAV。折级 `realized_pnl`/`trade_fees` 因 `segment_start` 跨折**不可求和**。
 
 ## D0基线
 - 半年协议，bs256/w2/lr3e-4；连续账户+33.25%（同窗基准−4.64%）。§5未通过（#4=5/8、#8=0.39164、#9=0.24263）。
-- **D0 summary.json覆盖事故**（[2026-11-09]）：语义已恢复但原始字节哈希不可复原。已加写保护（`assert_writable`+`--allow-frozen-write`）。
+- **D0 summary.json覆盖事故**（[2026-11-09]）：语义已恢复但原始字节哈希不可复原。已加写保护。
 
 ## 已修复的缺陷
-- **core 0.1.3 release_pending_cash ULP**（`5fc7c8e`）：按插入序逐笔累加，无容差；三类真实超支仍抛错。
-- **v2 #8并列秩**（`61c9c87`）：`_average_rank`+`_spearman_average_rank`；D0与`data/labels.py`未改。
+- **core 0.1.3 release_pending_cash ULP**（`5fc7c8e`）。
+- **v2 #8并列秩**（`61c9c87`）：`_average_rank`+`_spearman_average_rank`。
 - **v2 #8缺折仍给正式均值**（`61c9c87`）：`folds_complete`统一判定+`c8_missing_folds`。
-- **D0 #8冻结语义回归**（[2026-11-09]）：D0分支=`cross_fold_mean_inclusive`。
-- **连续账户回归**（`818c7f8`）：worktree基于旧版整段覆盖。
+- **D0 #8冻结语义回归**（[2026-11-09]）。
+- **连续账户回归**（`818c7f8`）。
 - **D0 summary.json写保护**：`FrozenPathWriteError`+`assert_writable`。
-- **持仓突破11只**（`6e467d2`）：未上市送转权益未占名额。
+- **持仓突破11只**（`6e467d2`）。
 - **分批系列**：SELL现金假阳性、对账身份/价格遗漏（`c112a35`）、episode生命周期、重复事件幂等、carry绕过分批退出（`4a819dc`）、身份原语id碰撞（`5e19f06`）、候选证据完整性（`0fcd804`）。
-- **资源门fail-open**（`8d51a55`）：未知→fail-closed，删`--allow-unknown-gpu`。
+- **资源门fail-open**（`8d51a55`）。
 - **网格启动器guard**：按真实退出码判断+fail-closed。
-- **主执行自身三处统计错误**（2026-11-11 巡检纠错并已修复文档）：①税后年化单位混用（累计pp直接减年化）②误称并集分量非退化（实为 union==positions）③F8的110误当停牌命中（实为尾窗机械常数）。
+- **主执行自身五处统计/方法错误**（2026-11-11 巡检纠错或自查，已验证并修复文档）：①税后年化单位混用；②误称并集分量非退化；③F8的110误当停牌命中；④「必须同时修两方向」逻辑错误；⑤20日 block 采样算等权全市场收益有严重尖峰偏差。
 
 ## 尚未复现/已验证但未关闭的发现
 
-### 参数稳定性（网格1，5/6完成）
-- 冻结分类规则（符号+10pp幅度带）→ `stable_same_sign`/`drifted_same_sign`/`sign_flipped`。
-- 已出5个变体（基线seed=42用v2冻结值）：
-  - S10-123（F10,123）：`sign_flipped`，Δ=+58.01pp
-  - S10-2024（F10,2024）：`drifted_same_sign`，Δ=+11.16pp
-  - S01-123（F1,123）：`drifted_same_sign`，Δ=+30.82pp
-  - S01-2024（F1,2024）：`drifted_same_sign`，Δ=−10.74pp
-  - **M10-D50（F10.dropout=0.5）：训练已完成（exit=0，16:47:33），best_epoch=5，`best_score=0.13025280836303046`（v2基线F10=0.097498），`model_overrides={"dropout_rate":0.5}`，`epochs_run=10`，`git_head=401336b`，`train_script_sha256=be8afa68…`**；infer 阶段随后启动
-  - 端点range：F1=41.56pp、F10=58.01pp
-- 剩余：`M01-D50`（F1, dropout 0.5）未开始 → §6.2 完整覆盖尚缺 1 项
+### 参数稳定性（网格1，5/6完成，2026-11-11）
+- **冻结分类规则**（`sign_match` + `|Δexcess| ≤ 10pp`）→ `stable_same_sign` / `drifted_same_sign` / `sign_flipped`。
+- 5 个变体已全部完成 train+infer+bt（exit=0）：
+
+| 变体 | 折 | 年化 | 超额pp | Δpp | 分类 |
+|---|---|---:|---:|---:|---|
+| 基线 | F10 | +9.8111% | −31.0732 | — | — |
+| 基线 | F1 | +140.5724% | +123.6655 | — | — |
+| S10-123 | F10 | +67.82% | +26.94 | +58.01 | **`sign_flipped`** |
+| S10-2024 | F10 | +20.97% | −19.91 | +11.16 | `drifted_same_sign` |
+| S01-123 | F1 | +171.39% | +154.48 | +30.82 | `drifted_same_sign` |
+| S01-2024 | F1 | +129.83% | +112.92 | −10.74 | `drifted_same_sign` |
+| **M10-D50** | F10 | **+11.45%** | **−29.44** | **+1.64** | **`stable_same_sign`** |
+
+- **计数（n=5）：`stable_same_sign=1, drifted_same_sign=3, sign_flipped=1`**。
+- M10-D50 训练细节：`best_epoch=5`、`best_score=0.13025280836303046`（v2基线F10=0.097498）、`model_overrides={"dropout_rate":0.5}`、`epochs_run=10`（早停）、`git_head=401336b`、`train_script_sha256=be8afa68…`。bt 耗时 16:50:54→17:15:34（约 24.7 min）。
+- 剩余：**`M01-D50`（F1, dropout 0.5）训练中**（17:15:35 起）→ §6.2 完整覆盖尚缺 1 项。
+- 端点 range：F1 3 seed = 41.56pp；F10 3 seed + dropout = 58.01pp。
 - **不构成"seed是主导因素/策略不稳健"结论**（描述性冻结分类；n小不推总体）。
 
 ### E组信号层诊断（2026-11-11）
@@ -203,9 +234,9 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 - 用 `Z:/prd/quant_data_prd.db` `history_status` 构造禁买集合（`是否ST=1` 或 `是否停牌=1`）：
   - **F8 窗口 2024-04-01..09-30：18,160 个 (code,day) 对**（全年2024：33,055）
   - 在 F8 上按 `exp_ret` 排名跳过禁买后取 top-10：baseline −0.6674% → filtered −1.2022%，Δ **−0.5349%**；103/112 天名单变化；改善45.5%/恶化46.4%
-- **不得**由此外推账户层结论、称「保护性过滤固有代价」或「过滤损失反弹收益」。无账户路径反事实、不建模标签缺失。**E1 结果不能替代 ST 机制**。也**不得**写成「已排除 ST 过滤路径」。
+- **不得**由此外推账户层结论、称「保护性过滤固有代价」或「过滤损失反弹收益」。**E1 结果不能替代 ST 机制**。也**不得**写成「已排除 ST 过滤路径」。
 
-### F8 分档（decile，112有标签日）
+### F8 分档（decile，112有标签日，**excess 刻度**）
 ```
 F8:  D0 +0.4056%  D1 +0.2827%  ...  D8 -0.2931%  D9 -1.5808%
      D0-全档均值 +0.4020%   top1% +0.0738%
@@ -215,30 +246,34 @@ F9:  D0 -0.1858%  top1% +0.4274%
 F6:  D0 +0.6712%  top1% +0.6894%
 F3:  D0 -0.3218%  top1% -0.6259%
 ```
+- 全档均值实测 +0.0036%（F8）/+0.0029%（F10），确证 excess 刻度。
 - F8 的 D0 为正而 top-10 为负；但 decile 内同样剔除 NaN 行，**不得**据此断言「信号整体有效、仅尾部偏弱」。
 
 ## 未修复的缺陷/待办
 - **v2正式验收未通过**：联合账面代理6/10<8/10。
 - **#10因果性**：覆盖19项代码路径但未正式宣告。
-- **判据#3十折并集**：只有F10有ledger；九折结构性不可重建（需重跑，单折回测4.8–26.4min）。
+- **判据#3十折并集**：只有F10有ledger；九折结构性不可重建。
 - **税后真实预算/路径重跑**：未做。
 - **分批四臂**：第二/三/四门未做；跨fold状态交接未做。
-- **网格1**：5/6完成，缺 M01-D50。
+- **网格1**：5/6完成，缺 M01-D50（训练中）。
 - **E组**：E3未测；原始脚本已丢失。
-- **ST过滤器**：已实现但默认关闭；`是否退市风险警示` 实测99.78%匹配分红除权日，已默认关闭。
+- **ST过滤器**：已实现但默认关闭。
 - **证据清理教训**：删除worktree前必须归档gitignored产物。
 - **代码指纹**：3文件内容级漂移，`walkforward_eval.py`快照不可复原。
 - **workers偏离**：预注册4→实际2。
 - **不改候选顺序、不增加补位带策略**（仍有效）。
 - **原始PIT/税务/ST门禁不因新统计解除。**
+- **无干净半年留出窗**：v2 test 覆盖 2020-10..2025-09；2025-10..2025-12 仅 3 个月未测；2026-01..08 已烧；2026-09 整月不可验收。**任何新验证都只能复用这 10 折，存在对其过拟合的风险。**
 
 ## 已排除的改进路径（均为描述性/信号层）
 - **改标签（absolute）**：H1不成立。
-- **E1（UD防御过滤）**：信号层无差异/混合，方向与设计假设相反。
+- **E1（UD防御过滤）**：信号层无差异/混合。
 - **E2（规模+流动性残差化）**：信号层描述性负向。
+- **波动率目标仓位**（`docs/research/vol_target_20261104.md`）：已做（D0 八折 + F60 含前视数据）——F1 **0/48 为正**，全期 +128.6%→+70.7%，24/24 档纯信号贡献为负。**限制：非 v2 十折、非 T+1 干净数据**，不得直接外推。
 
 ## 因果性审计范围（2026-11-09）
 - 19项检查（A1–A3/B4–B7/C8–C11/D12–D14/E15–E16/F17–F19）通过代码路径/探针层面。
+- **2026-11-11 新增一项独立验证**：基准 HS300 十折累计收益用原始指数 kline 重算，与 `backtest.json` 逐位相同。
 - **局限**：未覆盖源数据PIT、运行时IO追踪、全10折逐折数值。**不得因测试绿而解除ST/行业PIT/税务门禁**。
 
 ## 测试与工程基线
@@ -251,7 +286,6 @@ F3:  D0 -0.3218%  top1% -0.6259%
 - 逐折正点数：F1/F2/F4/F5/F7/F9=18/18；F6=16/18；F3=8/18；F8=2/18；F10=0/18。
 - F1 全正但极差202.69pp →「全正」不推出「收益相近」。
 - 按预注册#4单折联合定义逐点重算，最高 **6/10**，低于8/10。
-- 18点与7点邻域带（ts=100，threshold 590~610）只在(100,500)=600一点相交。
 
 ## 文档归档/证据状态
 | 实验 | 归档状态 |
@@ -259,18 +293,18 @@ F3:  D0 -0.3218%  top1% -0.6259%
 | beta标签诊断 | ✅ `D:\code\cnn_evidence\beta_diag_20261111\`，107文件/487MB，双向0不符 |
 | seed_overlap | ✅ `D:\code\cnn_evidence\seed_overlap_20261111\`，27文件/92,682B，25项0不符 |
 | **E组** | ❌ 已丢失（未归档即删worktree），不重建冒充原件 |
-| **grid18** | ❌ 分析脚本丢失；输入数据（冻结backtest.json）在，可重算 |
-| 文档死链 | ✅ 未声明死链 40→0（12份md，`ffe5371`）|
-| gate1 A臂 ledger | ✅ `D:\code\cnn_wt_batch\logs\gate1\A_baseline_v2\`（ledger 2.99MB + nav + orders + trades_raw + result）|
+| **grid18** | ❌ 分析脚本丢失；输入数据在，可重算 |
+| 文档死链 | ✅ 未声明死链 40→0 |
+| gate1 A臂 ledger | ✅ `D:\code\cnn_wt_batch\logs\gate1\A_baseline_v2\` |
 | c3diag 临时复算脚本 | `%TEMP%\opencode\c3diag\`，不入库、已删（文档已声明） |
 
 ## 文档状态（2026-11-11）
 | 文档 | 路径 | 状态 |
 |---|---|---|
-| v2结果报告（含§8.1指纹漂移、§9） | `docs/research/walkforward_v2_results_20261110.md` | 672行，§3表格#1/#3已加指向新文档的注释（数字未改）|
-| **判据#3并集（F10单折）** | `docs/research/c3_occupancy_union_20261111.md` | **124行**，`62407c0` 合入 |
-| **税后静态上界** | `docs/research/tax_upper_bound_20261111.md` | **82行**，`62407c0` 合入 |
-| **未通过折分类+F8标签缺失分解** | `docs/research/failure_mode_split_20261111.md` | **164行**，`62407c0` 合入 |
+| v2结果报告（含§8.1指纹漂移、§9） | `docs/research/walkforward_v2_results_20261110.md` | 672行 |
+| 判据#3并集（F10单折） | `docs/research/c3_occupancy_union_20261111.md` | 124行，`62407c0` |
+| 税后静态上界 | `docs/research/tax_upper_bound_20261111.md` | 82行，`62407c0` |
+| 未通过折分类+F8标签缺失分解 | `docs/research/failure_mode_split_20261111.md` | 171行，`62407c0`+`a593f10`（decile 已标注 excess 刻度）|
 | 18点参数网格 | `docs/research/grid18_param_stability_20261111.md` | 400行，`81a58aa` |
 | E2残差化 | `docs/research/e_residual_signal_diagnostic_20261111.md` | 525行，`733fffb` |
 | E1防御过滤 | `docs/research/e1_defensive_filter_signal_diagnostic_20261111.md` | 483行 |
@@ -281,5 +315,6 @@ F3:  D0 -0.3218%  top1% -0.6259%
 | v2预注册 | `docs/research/walkforward_prereg_v2_20261109.md` | 未改 |
 | beta预注册/结果 | `docs/research/beta_labelmode_diag_prereg_20261110.md` / `_results_20261111.md` | 已合main |
 | 网格1预注册 | `docs/research/grid1_stability_prereg_20261111.md` | 187行，`349db85` |
+| 波动率目标（旧，D0/F60） | `docs/research/vol_target_20261104.md` | 271行，结论负向 |
 | 分批提案 | `docs/agent/note/proposed/feature/2026-11-09-batched-entry-exit-plan.md` | 678行，`bfafe65` |
 | 后续实验计划 | `docs/research/NEXT_EXPERIMENT_PLAN.md` | 269行（§7 W1/W2）|
