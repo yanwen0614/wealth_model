@@ -10,7 +10,9 @@
 early stop，然后用半年的数据做测试」。现状与代码层硬限制：
 
 - **D0**（`fold_set=d0` + `--train_protocol half_year`）：训练窗恰半年，已跑，联合 5/8（8 折）。
-- **v2**（`fold_set=v2`）：`train_start` 硬固定 `2015-07-01`，训练窗 5.25~9.25 年（expanding）。
+- **v2**（`fold_set=v2`）：`train_start` 硬固定 `2015-07-01`，训练窗 4.75~9.25 年（expanding；
+  最短 F1 = `2015-07-01~2020-03-31`，见 `logs/walkforward_v2/F1/run_s42/run_identity.json`
+  的 `train_window`；最长 F10 = `2015-07-01~2024-09-30`）。
   联合 6/10 出自 **expanding** 协议，**不满足** objective 的半年训练要求。
 - 代码层硬限制（基线 `4e5fe44`）：`scripts/research/walkforward_folds_v2.py` L47
   注释「v2 训练窗恒为 expanding，因此协议固定，不接受 half_year 派生」；
