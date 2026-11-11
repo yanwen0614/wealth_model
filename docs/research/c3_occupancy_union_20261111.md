@@ -123,3 +123,28 @@ occupied(day) = { code : positions[code] > 0 }
 - **不主张**「任意时刻占用 ≤ 10」已获一般性证明。只主张「本 ledger 记录的 1,488 个状态中未观测到 > 10」。
 - **不主张** `held`/`locked`/`unlisted` 字段语义完整。
 - **不主张**该结论可迁移到 B/C/D 臂或跨 fold 状态交接场景。
+
+## 7. 新折 ledger 的产出与复核入口
+
+既有十折产物仍无逐笔流水（§0/§5 结论对其继续成立）。自本节起，`walkforward_eval`
+可通过显式开关为**新跑**的折落 ledger：
+
+- **落盘位置与命名**：`backtest_fold(..., write_ledger=True)` 或 CLI
+  `--write-ledger` 时，只对 **primary target 主档**那一次回测写
+  `<out_root>/<fold>/ledger.jsonl`（与 `backtest.json` 同目录）。网格其余 17 点不写。
+- **默认关闭**：不传时 `backtest.json` 与旧路径逐字节相同（F1 全 18 点网格实测
+  `--write-ledger` 与不开启的产物 sha256 相同，均为 345,132 B）。
+- **复核入口**：`scripts/research/c3_union_from_ledger.py --ledger <path> [--json-out ...]`
+  （只读、自包含，不 import `gate1_compare`）。输出三个口径的并集峰值、`union > 10`
+  状态数、`union != positions` 状态数：
+  - `scope_row_post_state`：逐事件 `post_state`；
+  - `scope_all_states_pre_post`：pre+post 展开（对齐既有「2N 状态」记账口径）；
+  - `scope_daily_decision`：逐日决策时状态（当日最后一条非 SNAPSHOT 的 `post_state`，
+    当日无订单则退回该日第一条 SNAPSHOT；与 `gate1_compare.occupied_codes_at_decision`
+    同语义）。
+- **F1 实测（2026-11-12，half_year 折，half_year preds，原始价链路）**：594 事件
+  （fill 116 / snapshot 244 / submitted 117 / terminal 117），三个口径并集峰值均为
+  **10**、`union > 10` 为 **0**、`union != positions` 为 **0**。与既有 F10 单折结论
+  （§3.2 等价于 positions）同形。
+- **边界**：这仍是「该 ledger 记录的事件序列上未观测到 > 10」，不构成任意时刻的一般
+  性证明；也未覆盖其余未重跑的折。
