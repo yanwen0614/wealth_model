@@ -78,6 +78,13 @@ fail-closed 原语集合，被训练、推理、回测、连续账户、汇总�
     冲突被拒），7 个 `seed_robust*` 因此通过。合计 26 个文件判定不同（净差
     `expanding` −12 / `half_year` +19），两种 cwd 下修复前与修复后逐文件零差异。
   - 结论：**没有任何真实产物被新校验误杀**，也没有原本被拒的产物变通过。
+  - **边界（cwd 差异 = 已知溯源局限，不是本次改动引入）**：上述 26 个历史
+    `preds_meta.json` 的实际协议解析结果会随 cwd 变化（worktree cwd 下 D0/seed123 由
+    白名单兜底判 `expanding`，主仓库 cwd 下能追到真实 `run_identity.json` 判 `half_year`
+    并因冲突被拒）。因此这里的「修复前后零漂移」只证明**该次改动未引入行为变化**，
+    **不等于**「全部接口已一般性 fail-closed 正确」——cwd 敏感本身就是尚未收口的溯源局限。
+    真实的 half_year 新身份块（同时含显式 `train_protocol` 与 `train_identity`）不依赖相对
+    `checkpoint` 路径，不受该 cwd 例证影响。
 - 白名单是**人工登记的封闭集合**：新增历史 expanding 根目录时需同步登记，否则该根下的
   无身份产物会被 fail-closed 拒绝。这是有意为之——宁可在新目录上手动确认，也不要
   让目录名自动获得信任。
