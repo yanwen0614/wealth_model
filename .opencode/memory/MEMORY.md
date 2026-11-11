@@ -31,7 +31,8 @@
   2. **同名 F1 跨协议路径校验**（同一折名在 expanding vs half_year 下不得互相覆盖或误读）。
   3. **缺身份 fail-closed**（若 `run_identity.json` 缺 `train_protocol` 或与目录不符 → 报错而非静默继续）。
      - **2026-11-11 实测：`9a2f135` 该点未闭合**。`v2_pipeline._resolve_protocol(None)` 静默回落 `expanding`；所有协议函数 `train_protocol` 默认 `expanding` 且**只从命令行来、从不读产物身份回验**。实测误表示：half_year 产物 F1 真实 `train_start=2019-10-01`，下游漏传参数时解析成 `2015-07-01` 且不报错。已派增量修复。
-  4. **旧默认 xpanding 兼容**（old_set=d0、old_set=v2+xpanding 行为零漂移）。
+
+     - **验收点 ①② 亦不能称通过（2026-11-11 20:25 巡检 P1，源码级可触发）**：当前只是**默认值隔离**，不是**拒绝保护**。`walkforward_train.resolve_out_root` 对显式 `out_root` **无条件返回**（零校验）；`train_fold` L424-425 构造 `out_root/F1/run_s42`，L481 `mkdir(exist_ok=True)` 不查旧身份，L654 直接覆盖 `run_identity.json`。实测：`resolve_out_root('v2','half_year','logs/walkforward_v2')` 与 expanding 返回**同一路径**，故 `--fold-set v2 --train_protocol half_year --out-root logs/walkforward_v2` 会静默写入原 expanding 目录。`v2_pipeline.resolve_roots` 对显式值同样无条件覆盖。新增 `TestOutRootIsolation` 只有正例（默认不同/允许 custom），**缺负例拒绝**。**要求**：写入前做目的地身份核验 —— 拒绝 half_year→历史 expanding 根、拒绝 expanding→half_year 根、拒绝任何协议→非空无身份未知目录；**允许** expanding→历史 expanding 根（零漂移）与空/不存在目录。  4. **旧默认 xpanding 兼容**（old_set=d0、old_set=v2+xpanding 行为零漂移）。
 
 
 ### 验收判据口径
