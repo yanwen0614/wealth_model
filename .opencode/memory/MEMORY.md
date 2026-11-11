@@ -20,39 +20,22 @@
 - objective 验收标准第 3 条明确要求：**滚动验证的窗口是半年**，「用半年的数据做 early stop 然后用半年的数据做测试」。
 - 实测两套协议的训练窗：
   - **D0（`train_protocol=half_year`）**：每折训练窗恰为半年，如 `F1: 2020-10-01~2021-03-31`、`F2: 2021-04-01~2021-09-30`（`run_identity.json` 逐折核实）。**符合要求**。结果：联合 **5/8**。
-  - **v2（`expanding`）**：`TRAIN_START_V2="2015-07-01"` 起扩张，训练窗 **5.25~9.25 年**（F1 最短、F10 最长）。**不符合「半年训练」要求**。结果：联合 **6/10**。
+  - **v2（`expanding`）**：`TRAIN_START_V2="2015-07-01"` 起扩张，训练窗 **4.75~9.25 年**（F1 最短、F10 最长）。**不符合「半年训练」要求**。结果：联合 **6/10**。
 - **代码层硬限制**：`walkforward_train.py` L385-390 明确 `fold_set=="v2"` 时 `protocol != "expanding"` 直接 `raise ValueError`；`walkforward_folds_v2.py` L47 注释「v2 训练窗恒为 expanding，协议固定，不接受 half_year 派生」。
 - **`half_year` 协议本身已实现**（`walkforward_folds.py` L65 `TRAIN_PROTOCOLS=("expanding","half_year")`，`half_year_train_start(train_end, months=6)`），只是 v2 折集不接受它。
 - **后果**：**主结论 6/10 出自 expanding 协议**，与 objective 要求的半年训练协议不同。若严格按 objective 解读，当前**没有**在 v2 十折 × half_year 上的结果；D0 的 5/8 是 half_year 但目前只有 8 折（half_year × v2 十折未跑）。
 - **不得**把 v2 的 6/10 当作「满足半年训练验收标准」的结果。
-- **进行中（2026-11-11 19:25，未完成）**：worktree D:\code\cnn_wt_halfyear（分支 eat/v2-halfyear-protocol，基线 c920614）已改 6 个脚本（+394/−109），**尚未 commit、未测试、未 dry-run**。**不得**宣告「协议已可跑」。
-- **该改动必须满足的验收点（巡检提出，待验证）**：
-  1. **新协议产物目录身份拒绝混入 expanding**（独立 out-root，且不得复用/写入 logs/walkforward_v2*）。
-  2. **同名 F1 跨协议路径校验**（同一折名在 expanding vs half_year 下不得互相覆盖或误读）。
-  3. **缺身份 fail-closed**（若 `run_identity.json` 缺 `train_protocol` 或与目录不符 → 报错而非静默继续）。
-     - **2026-11-11 实测：`9a2f135` 该点未闭合**。`v2_pipeline._resolve_protocol(None)` 静默回落 `expanding`；所有协议函数 `train_protocol` 默认 `expanding` 且**只从命令行来、从不读产物身份回验**。实测误表示：half_year 产物 F1 真实 `train_start=2019-10-01`，下游漏传参数时解析成 `2015-07-01` 且不报错。已派增量修复。
-
-     - **验收点 ①② 亦不能称通过（2026-11-11 20:25 巡检 P1，源码级可触发）**：当前只是**默认值隔离**，不是**拒绝保护**。`walkforward_train.resolve_out_root` 对显式 `out_root` **无条件返回**（零校验）；`train_fold` L424-425 构造 `out_root/F1/run_s42`，L481 `mkdir(exist_ok=True)` 不查旧身份，L654 直接覆盖 `run_identity.json`。实测：`resolve_out_root('v2','half_year','logs/walkforward_v2')` 与 expanding 返回**同一路径**，故 `--fold-set v2 --train_protocol half_year --out-root logs/walkforward_v2` 会静默写入原 expanding 目录。`v2_pipeline.resolve_roots` 对显式值同样无条件覆盖。新增 `TestOutRootIsolation` 只有正例（默认不同/允许 custom），**缺负例拒绝**。**要求**：写入前做目的地身份核验 —— 拒绝 half_year→历史 expanding 根、拒绝 expanding→half_year 根、拒绝任何协议→非空无身份未知目录；**允许** expanding→历史 expanding 根（零漂移）与空/不存在目录。  4. **旧默认 xpanding 兼容**（old_set=d0、old_set=v2+xpanding 行为零漂移）。
-
-
-- **产物协议身份的实测事实（2026-11-11，纠正「历史产物都缺字段」的错误认知）**：
-  - **v2 expanding `logs/walkforward_v2/F*/run_s42/run_identity.json` 明确有 `train_protocol="expanding"`**，另含 `fold_set="v2"`、完整 `fold`（7 日期）、`train_window`/`val_window`/`test_window`、`git_head`、`train_script_sha256`、`n_train`、`best_epoch`。
-  - **D0 half_year `run_identity.json` 明确有 `train_protocol="half_year"`**，`train_window` 恰为 6 个完整日历月；但其 `fold_set` **缺失**。
-  - **缺 `train_protocol` 的只有 `backtest.json`**（回测层），它有 `fold_set` 与 `fold.train_start`。
-  - 故**权威溯源应读 `run_identity.json` 的 `train_protocol`+`fold`+`train_window` 三元组**；`backtest.json` 的协议字段是 CLI 新写入的自描述，**不得用于历史产物溯源**（否则自证循环）。
-  - **历史兼容凭据必须是可核内容**（`train_protocol` 字段，或 `fold_set`+完整 fold 窗+`train_start` 符合该折集 expanding+`train_window` 自洽），**不得**仅凭目录名或「缺字段」兜底；且该兼容**只说明窗口身份，不证明代码版本等价**。
-  - 下游 summary/backtest 等层**不得**把「缺协议标记」一概视为 expanding；溯源不到 → fail-closed。
-
-### v2 x half_year 十折训练（2026-11-11 启动，进行中）
-- **能力已合入 main**：`bf97e4f`（`feat/v2-halfyear-protocol`）→ merge。新增 `scripts/research/protocol_identity.py`（564 行）+ `walkforward_folds_v2.folds_v2_for_protocol` 等。
-- **4 项验收点全部通过（我独立验证）**：
-  1. 产物目录隔离：`assert_out_root_writable` 拒绝 `half_year`→`logs/walkforward_v2`（实测 raise 原文已留存）。
-  2. 同名 F1 跨协议路径不碰撞：`logs/walkforward_v2/F1/run_s42` vs `logs/walkforward_v2_halfyear/F1/run_s42`。
-  3. 缺身份 fail-closed：真实产物 8 组合判定全对（v2 expanding + half_year → raise；d0 half_year + expanding → raise；v2 backtest 无字段 → 由 fold.train_start 反推）。
-  4. expanding 零漂移：`folds_v2_for_protocol('expanding') is FOLDS_V2` → True；3 份历史产物正常解析。
+- **已实现并合入 main**（`bf97e4f` + `b75ed17`）：新增 `scripts/research/protocol_identity.py`（564 行）+ `walkforward_folds_v2.folds_v2_for_protocol` 等。4 项验收点全部通过（我独立验证）：
+  1. **产物目录隔离**（拒绝保护）：`assert_out_root_writable` 拒绝 `half_year`→`logs/walkforward_v2`（实测 raise）。
+  2. **同名 F1 跨协议路径不碰撞**：`logs/walkforward_v2/F1/run_s42` vs `logs/walkforward_v2_halfyear/F1/run_s42`。
+  3. **缺身份 fail-closed**：真实产物 8 组合判定全对（v2 expanding + half_year → raise；d0 half_year + expanding → raise；v2 backtest 无字段 → 由 fold.train_start 反推）。修复过程：`9a2f135` 最初有 P1（写路径无保护→`bf97e4f` 修复）和 preds_meta 折名字符串阻断溯源缺陷（`2a2c177` 修复）。
+  4. **expanding 零漂移**：`folds_v2_for_protocol('expanding') is FOLDS_V2` → True；3 份历史产物正常解析。
 - **权威溯源优先级**：`run_identity.json` 的 `train_protocol`+`fold`+`train_window` >>> `backtest.json` 的 CLI 字段（后者不可单独作历史凭据）。
 - **已知未收紧点**：`walkforward_continuous.py` 显式 `--preds` 校验**只在 `train_protocol != expanding` 时执行**（expanding 下旧 preds 无 meta 身份，强制校验会误伤既有流程）。
-- **训练已启动（21:38）**：tmux session `hy`，启动器 `tmp/halfyear_run.ps1`（train→infer→bt，严格退出码，台账 `tmp/halfyear_ledger.tsv`）。F1 于 21:40 进入训练，`n_train=375,645`、验证集 114 标签日、CUDA。产物 `logs/walkforward_v2_halfyear/F1/run_s42/`。
+
+### v2 x half_year 十折训练（2026-11-11 启动，进行中）
+- **能力已合入 main**：`bf97e4f`（`feat/v2-halfyear-protocol`）→ merge。
+- **训练已启动（21:38）**：tmux session `hy`，启动器 `tmp/halfyear_run.ps1`（train→infer→bt，严格退出码，台账 `tmp/halfyear_ledger.tsv`）。
 - **参数**：`bs1024 / lr 1.2e-3 / workers 2 / seed 42`（与 v2 主档一致，便于同 test 窗对照）。
 - **out-root**：训练 `logs/walkforward_v2_halfyear`；推理 `logs/walkforward_v2_halfyear_fullcalendar`。**不覆盖任何 expanding 产物**。
 - **F1 已完成（2026-11-11 23:5x）**：首个 half_year 折级结果。
@@ -63,6 +46,7 @@
   - `fee_mode=historical`（交易费 7,595.59 已扣）、`stale_mark_count=0`、退市/停牌 0。
   - **门禁未解除**：`st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`。
   - **单折不可外推**：expanding 下 F1 是最高折（+123.67pp），失败折在 F3/F6/F8/F10；half_year 的失败折身份**未知**。
+- **F2 已完成训练（2026-11-12 00:10，exit=0）**：`best_epoch=6`、val RankIC=**0.010017**（vs expanding F2 0.096440，**仅 1/9.6**）。`n_train` 比例（1:9.11）与日历天数比例（1:10.54）吻合 → **RankIC 衰减是样本量少的真实后果，不是数据加载 bug**。
 - **已修 preds_meta 溯源缺陷（`2a2c177`）**：`identity_protocol` 原先在读取显式 `train_protocol` **之前**就因 `fold` 是字符串而 raise，导致 half_year 回测 exit=1。修复后改为「`train_identity`/显式协议优先，仅靠窗口反推时才要求 `fold` 为对象」。实测真实产物 6 组判定：halfyear+half_year PASS、halfyear+expanding RAISE、v2exp+expanding PASS、v2exp+half_year RAISE。
 - **F1 同 test 窗对照（expanding vs half_year，2026-11-12 实测，重要）**：test 窗完全相同（`2020-10-01~2021-03-31`，基准均 +7.8447%）
   | 指标 | expanding | half_year | 差 |
@@ -76,16 +60,16 @@
   - **验证集 RankIC**：expanding **0.10601** vs half_year **0.05127**（约一半）。
   - **不可归因为「训练窗长度」单因素**：样本量、早期停止 epoch、优化轨迹全都不同。
   - **预警**：half_year 样本仅为 expanding 的 11.4%、信号质量明显下降；若该规律普适，half_year 十折联合通过数可能**低于** expanding 的 6/10，而非更高。**单折不足以定论，须十折齐备后判定**。
-- **F2 训练完成（2026-11-12 00:10，exit=0）**：`best_epoch=6`、**val RankIC=0.010017**（vs expanding F2 0.096440，**仅 1/9.6**）。
-  - 十折 RankIC 对照（half_year vs expanding）：F1 0.05127 / 0.10601、F2 0.01002 / 0.09644。
-  - **实现正确性已独立验证**：`samples/day` 两协议接近（F1 2064.0/1894.4、F2 2253.4/1947.9），`n_train` 比（8.75x/9.11x）与日历天数比（9.53x/10.54x）吻合 → **RankIC 衰减是样本量少的真实后果，不是数据加载 bug**。
-- **half_year val RankIC 相对 expanding 全面退化（2026-11-12 实测，重要）**：
-  - expanding 十折 val RankIC：min **0.064244** / median **0.102731** / max **0.152247**
-    （F1 0.106013、F2 0.096440、F3 0.064244、F4 0.069573、F5 0.080336、F6 0.149628、F7 0.152247、F8 0.129766、F9 0.102731、F10 0.097498）
-  - half_year 前两折：F1 **0.051266**（< expanding 十折最小值）、F2 **0.010017**（≈expanding 中位数的 1/10）。
-  - 结论边界：**这不是随机波动能解释的范围**，但**只有 2 折**，不得据此断言「half_year 十折必不达标」；须十折齐备后判定。
+- **F2 与 expanding 对照（2026-11-12 实测）**：`n_train` half_year 410,120 vs expanding 3,737,802（**1:9.11**）；val RankIC half_year **0.010017** vs expanding **0.096440**（**1:9.63**）。比例高度吻合，进一步确证衰减是样本量少的真实后果。
 - **台账说明**：`tmp/halfyear_ledger.tsv` 中 F1 的 `bt` 行仍是首次失败的 `exit=1` 记录（修复后手工重跑成功，未补写台账）。
-- **待办**：F2–F10 尚未启动（逐折串行，预计 13–33 h）；十折完成后需跑 `--summary` 计算判据，届时才能回答「half_year 是否达 8/10」。
+- **F2 全链路完成（2026-11-12 00:32:53，台账 bt exit=0，pid=816）**：
+  - 窗口：train `2020-04-01~2020-09-30`、val `2020-10-01~2021-03-31`、test `2021-04-01~2021-09-30`（periods=123）。
+  - 年化 **+69.7466%**、累计 +30.8578%、**超额 +78.9372pp**、Sharpe 2.2842、最大回撤 9.0427%、peak_holdings=10。
+  - 税后年化 **+68.5600%**（税 0.4657pp，gross_div=23,287.00）、`fee_mode=historical`、`stale_mark_count=0`。
+  - **#1 ✅ / #2 ✅ / #3 ✅**。基准累计 −4.7819%。
+  - **重要反差**：F2 的 val RankIC 仅 **0.010017**（≈expanding 的 1/9.6），但回测超额 **+78.94pp**。**低 val RankIC 不预测该折回测失败**——不得把 RankIC 当收益的因果代理，也不得据 RankIC 预判后续折。
+  - **F1/F2 两折合计：2/2 通过 #1/#2/#3**。
+- **待办**：F2 infer+bt 后启动 F3–F10（逐折串行，预计 13–33 h）；十折完成后需跑 `--summary` 计算判据，届时才能回答「half_year 是否达 8/10」。
 
 ### 验收判据口径
 - **D0（8折）**：分母F1–F8，`MIN_PASS_FOLDS=7`（7/8）。
@@ -286,6 +270,7 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 - **资源门fail-open**（`8d51a55`）。
 - **网格启动器guard**：按真实退出码判断+fail-closed。
 - **主执行自身七处统计/方法错误**（2026-11-11 巡检纠错或自查，已验证并修复文档）：①税后年化单位混用；②误称并集分量非退化；③F8的110误当停牌命中；④「必须同时修两方向」逻辑错误；⑤20日 block 采样算等权全市场收益有严重尖峰偏差；⑥把 `688410.SH` 的除权跳空当持有亏损；⑦F10「负 alpha」归因（beta 估计方式不同则符号相反）。
+- **preds_meta 折名字符串阻断溯源**（`2a2c177`）：`identity_protocol` 原先在读取显式 `train_protocol` 之前就因 `fold` 是字符串而 raise，修复后改为「`train_identity`/显式协议优先，仅靠窗口反推时才要求 `fold` 为对象」。
 
 ## 尚未复现/已验证但未关闭的发现
 
@@ -306,11 +291,10 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 | **M01-D50** | F1 | **−4.26%** | **−21.17** | **−144.83** | **sign_flipped** | 8 | 42 | {dropout:0.5} |
 
 - **最终计数（n=6）：stable_same_sign=1, drifted_same_sign=3, sign_flipped=2**。全部 peak_holdings=10。
-- 全部六变体 train/infer/bt 三阶段**真实 exit=0**（台账 	mp/grid1_ledger.tsv）。
+- 全部六变体 train/infer/bt 三阶段**真实 exit=0**（台账 `tmp/grid1_ledger.tsv`）。
 - **M01-D50 是最极端项**：同 dropout 0.5，在 F10 几乎无影响（Δ+1.64pp stable），在 F1 把 excess 从 +123.67pp 打到 −21.17pp（Δ−144.83pp flipped）。**同一扰动在两折方向相反**。
-- **预注册偏离**：S10-123 训练 200m46s 超预注册 §7.1 参考区间 76–135 min（pochs_run=17、est_epoch=12 早停推迟）；§7.1 已声明时长不构成保证，故非协议违约，已在结果文档 §7 单列。
+- **预注册偏离**：S10-123 训练 200m46s 超预注册 §7.1 参考区间 76–135 min（epochs_run=17、best_epoch=12 早停推迟）；§7.1 已声明时长不构成保证，故非协议违约，已在结果文档 §7 单列。
 - **不构成"seed是主导因素/策略不稳健"结论**（描述性冻结分类；n=6 且只覆盖 2 折，不推总体）。
-
 
 ### E组信号层诊断（2026-11-11）
 - **E1（UD防御过滤）**：信号层无差异/混合。被过滤股票超额更高（折均+0.591pp vs 保留−0.157pp，9/10折）。**账户层未测。**
@@ -347,7 +331,7 @@ F3:  D0 -0.3218%  top1% -0.6259%
 - **网格1**：**6/6 覆盖完成**（结果文档已合入）。
 - **E组**：E3未测；原始脚本已丢失。
 - **ST过滤器**：已实现但默认关闭。
-- **证据清理教训**：删除worktree前必须归档gitignored产物；est_model.pth 属必要原始交付，**不得当可再生删除**（见运行纪律）。
+- **证据清理教训**：删除worktree前必须归档gitignored产物；best_model.pth 属必要原始交付，**不得当可再生删除**（见运行纪律）。
 - **代码指纹**：3文件内容级漂移，`walkforward_eval.py`快照不可复原。
 - **workers偏离**：预注册4→实际2。
 - **不改候选顺序、不增加补位带策略**（仍有效）。
@@ -397,7 +381,7 @@ F8 : 2/18   最好点 ts=100 sb=200  annual +30.95%  excess  +6.31pp（两判据
 | beta标签诊断 | ✅ `D:\code\cnn_evidence\beta_diag_20261111\`，107文件/487MB，双向0不符 |
 | seed_overlap | ✅ `D:\code\cnn_evidence\seed_overlap_20261111\`，27文件/92,682B，25项0不符 |
 | **E组** | ❌ 已丢失（未归档即删worktree），不重建冒充原件 |
-| **grid1** | ✅ D:\code\cnn_evidence\grid1_20261111\，**102 文件/448.73 MiB**，SHA 双向 100/100 零不符；**含 6 份 est_model.pth（各 45,109,585 B）实复制** |
+| **grid1** | ✅ D:\code\cnn_evidence\grid1_20261111\，**102 文件/448.73 MiB**，SHA 双向 100/100 零不符；**含 6 份 best_model.pth（各 45,109,585 B）实复制** |
 | grid18 (§7 重算脚本) | ✅ D:\code\cnn_evidence\grid18_s7_20261111\（2 文件 + MANIFEST）|
 | **grid18** | ❌ 分析脚本丢失；输入数据在，可重算 |
 | 文档死链 | ✅ 未声明死链 40→0 |
@@ -407,16 +391,16 @@ F8 : 2/18   最好点 ts=100 sb=200  annual +30.95%  excess  +6.31pp（两判据
 ## 文档状态（2026-11-11）
 | 文档 | 路径 | 状态 |
 |---|---|---|
-| v2结果报告（含§8.1指纹漂移、§9） | `docs/research/walkforward_v2_results_20261110.md` | 672行 |
+| v2结果报告（含§8.1指纹漂移、§8.2协议缺口、§9） | `docs/research/walkforward_v2_results_20261110.md` | ~730行 |
 | 判据#3并集（F10单折） | `docs/research/c3_occupancy_union_20261111.md` | 125行，`80dfe3b` |
-| 税后静态上界 | `docs/research/tax_upper_bound_20261111.md` | 83行，`80dfe3b` |
+| 税后静态上界 | `docs/research/tax_upper_bound_20261111.md` | 82行，`80dfe3b` |
 | 未通过折分类+F8标签缺失分解 | `docs/research/failure_mode_split_20261111.md` | 176行，`80dfe3b` |
-| 18点参数网格 | `docs/research/grid18_param_stability_20261111.md` | 400行，`81a58aa`（**尚未补结构性不可通过节**）|
+| 18点参数网格（含§7结构性不可通过节） | `docs/research/grid18_param_stability_20261111.md` | ~525行，`3d371cb` |
 | E2残差化 | `docs/research/e_residual_signal_diagnostic_20261111.md` | 525行，`733fffb` |
 | E1防御过滤 | `docs/research/e1_defensive_filter_signal_diagnostic_20261111.md` | 483行 |
 | E可行性 | `docs/research/e_residual_feasibility_20261111.md` | 474行 |
 | 跨seed重合度 | `docs/research/seed_top10_overlap_20261111.md` | 181行，`258c34b` |
-| FINAL_STATUS | `docs/research/FINAL_STATUS_20261108.md` | §10.1–10.8 |
+| FINAL_STATUS（含§10.9协议缺口） | `docs/research/FINAL_STATUS_20261108.md` | §10.1–10.9 |
 | 因果性审计 | `docs/research/causality_audit_v2_20261109.md` | 未改 |
 | v2预注册 | `docs/research/walkforward_prereg_v2_20261109.md` | 未改 |
 | beta预注册/结果 | `docs/research/beta_labelmode_diag_prereg_20261110.md` / `_results_20261111.md` | 已合main |
