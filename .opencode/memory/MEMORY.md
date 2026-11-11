@@ -151,16 +151,16 @@
   - 训练规模：`n_train=531,390`、`n_val=562,461`、`best_epoch=9`、`best_score(val RankIC)=0.09440556`、`epochs_run=14`。
   - **与 expanding 同 test 窗对照**（`logs/walkforward_v2_core013_fullcalendar_bt/F9`，基准累计同为 −8.6650%）：expanding 年化 **+36.6027%** / 超额 **+53.6972pp** / 累计 +16.2761% / Sharpe 1.4805 / 最大回撤 16.7444%；差值 half_year **年化 −16.02pp**、**超额 −16.02pp**、累计 −6.81pp、Sharpe −0.5254、最大回撤 −3.61pp。
   - 训练规模对照：expanding `n_train=7,487,161`（half_year 为其 1:14.09）、`best_score=0.10273121`（`best_epoch=4`）；`n_val` 两侧同为 562,461。
-- **F10 失败（2026-11-12 05:10:13 全链路完成，台账 train/infer/bt 三行均 exit=0；train 04:22:58→04:42:28 pid=17352、infer 04:42:28→04:46:28 pid=5920、bt 04:46:28→05:05:28 pid=2980）**：
+- **F10 失败（2026-11-12 05:05:28 全链路完成，台账 train/infer/bt 三行均 exit=0；train 04:22:58→04:42:28 pid=17352、infer 04:42:28→04:46:28 pid=5920、bt 04:46:28→05:05:28 pid=2980）**：
   - 窗口：train `2024-04-01~2024-09-30`（恰半年）、val `2024-10-01~2025-03-31`、test `2025-04-01~2025-09-30`（`test_window_actual` 2025-04-01~2025-09-30，`n_days=126`、`n_periods=125`），`train_protocol=half_year`。
   - 年化 **+35.2497%**、累计 **+16.8788%**、**超额 −5.6346pp**、Sharpe 1.2046、最大回撤 12.4807%、peak_holdings=10、threshold=600、`turnover=6.4277`、`fill_audit.filled=136`/`illegal_fills=0`。
   - 基准 `declared` 累计 **+19.3691%**（年化 +40.8843%）。
-  - 税后年化 **+35.1892%**（税 0.1350pp = 20%×gross_div 1,350.00/nav_baseline 1,000,000；after_total +16.8518%）。
+  - 税后年化 **+35.1892%**（税 0.0270pp = 20%×gross_div 1,350.00/nav_baseline 1,000,000；after_total +16.8518%）。
   - `account_semantics`：`nav_baseline=1,000,000`、`nav=1,168,787.898730`、cash 1,849.8987 元、未实现市值 1,166,938.00；`fee_mode=historical`（`trade_fees=6,081.10127` 已扣）、`stale_mark_count=0`、`delisted_or_suspended_count=0`；门禁 `st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`。
   - **账面判定（非正式判据）**：账面年化≥0 是 / 账面超额>0 否 / positions峰值≤10 是 → 联合不通过（仅 #2 失败）；正式 #1 与正式 #3 **均未测**。
   - 训练规模：`n_train=562,461`、`n_val=539,928`、`best_epoch=9`、`best_score(val RankIC)=0.07259826`、`epochs_run=14`。
   - **与 expanding 同 test 窗对照**（`logs/walkforward_v2_core013_fullcalendar_bt/F10`，基准累计同为 +19.3691%）：expanding 年化 **+9.8111%** / 超额 **−31.0732pp** / 累计 +4.9530%；差值 half_year **年化 +25.44pp**、**超额 +25.44pp**、累计 +11.93pp。
-  - 训练规模对照：expanding `n_train=8,104,687`（half_year 为其 1:14.41）、`best_score=0.09749796`（`best_epoch=1`）；`n_val` 两侧同为 539,928。
+  - 训练规模对照：expanding `n_train=8,104,687`（half_year 为其 1:14.41）、`best_score=0.09749803`（`best_epoch=1`）；`n_val` 两侧同为 539,928。
 - **十折已完成（两个口径必须并列，不得只写一个）**：
   - **账面代理口径 6/10**（F1✅ F2✅ F3❌ F4✅ F5✅ F6❌ F7❌ **F8✅** F9✅ **F10❌**；非正式判据，#4 6/10 < 8/10 → **未通过**）。
   - **按「退市股归零」敏感性口径 5/10**：F8 累计 +16.9850% → +5.5610%（#1 仍为正）、年化超额 +11.8673pp → −13.3037pp（#2 翻负）→ F8 联合不通过；F9/F10 `stale_mark_count=0`，敏感性不改变其判定。
@@ -327,7 +327,7 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 
 ### 训练参数
 - 训练起点2015-07-01；cap=None（F1 val选参0.106013胜出）；**实际workers=2**（预注册4，16GB限制）。
-- val RankIC：F1=0.106013(6)、F2=0.096440(5)、F3=0.064244(8)、F4=0.069573(11)、F5=0.080336(2)、F6=0.149628(3)、F7=0.152247(8)、F8=0.129766(—)、F9=0.102731(5)、F10=0.097498(1)。
+- val RankIC：F1=0.106013(6)、F2=0.096440(5)、F3=0.064244(8)、F4=0.069573(11)、F5=0.080336(2)、F6=0.149628(3)、F7=0.152247(9)、F8=0.129766(—)、F9=0.102731(4)、F10=0.097498(1)。
 
 ### 判据结果（账面代理口径，2026-11-11 更新）
 | # | 判据 | 实测 | 结果 |
