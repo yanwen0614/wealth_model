@@ -349,7 +349,8 @@ F8 : 2/18   最好点 ts=100 sb=200  annual +30.95%  excess  +6.31pp（两判据
 | 因果性审计 | `docs/research/causality_audit_v2_20261109.md` | 未改 |
 | v2预注册 | `docs/research/walkforward_prereg_v2_20261109.md` | 未改 |
 | beta预注册/结果 | `docs/research/beta_labelmode_diag_prereg_20261110.md` / `_results_20261111.md` | 已合main |
-| 网格1预注册 | `docs/research/grid1_stability_prereg_20261111.md` | 187行，`349db85`（**结果文档待写**）|
+| 网格1预注册 | `docs/research/grid1_stability_prereg_20261111.md` | 187行，`349db85` |
+| **网格1结果** | `docs/research/grid1_stability_results_20261111.md` | **204行**，`9d9dc38`（6项覆盖完成，计数1/3/2，含§7预注册偏离）|
 | 波动率目标（旧，D0/F60） | `docs/research/vol_target_20261104.md` | 271行，结论负向 |
 | 分批提案 | `docs/agent/note/proposed/feature/2026-11-09-batched-entry-exit-plan.md` | 678行，`bfafe65` |
 | 后续实验计划 | `docs/research/NEXT_EXPERIMENT_PLAN.md` | 269行（§7 W1/W2）|
