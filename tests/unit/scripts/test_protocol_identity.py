@@ -270,5 +270,127 @@ class TestProvenance(unittest.TestCase):
             self.assertIn("训练身份哈希不符", str(ctx.exception))
 
 
+class TestPredsMetaFoldName(unittest.TestCase):
+    """推理 meta 的 ``fold`` 是折名字符串（不是折窗对象）：不得因此误报。"""
+
+    def test_string_fold_with_explicit_protocol_is_traced(self):
+        """回归：``fold="F1"`` + 顶层 ``train_protocol`` → 按显式协议溯源，不 raise。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(Path(tmp) / "walkforward_v2_halfyear_fullcalendar" / "F1"
+                          / "preds_meta.json",
+                          {"fold": "F1", "train_protocol": "half_year"})
+            identity = pi.identity_protocol({"fold": "F1",
+                                             "train_protocol": "half_year"})
+            self.assertEqual(identity.protocol, "half_year")
+            pi.assert_preds_meta_protocol(path, "half_year", fold_set="v2")
+            with self.assertRaises(ValueError) as ctx:
+                pi.assert_preds_meta_protocol(path, "expanding", fold_set="v2")
+            self.assertIn("half_year", str(ctx.exception))
+
+    def test_string_fold_with_train_identity_block_wins(self):
+        """``fold="F1"`` + ``train_identity`` → 用内嵌身份溯源并核对源 sha256。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = _write(root / "train" / "F1" / "run_s42" / "run_identity.json",
+                            {"fold_set": "v2", "train_protocol": "half_year",
+                             "fold": _fold("v2", "F1", "half_year")})
+            nested = pi.build_training_provenance(
+                train_protocol="half_year", fold=_fold("v2", "F1", "half_year"),
+                run_identity_path=source, fold_set="v2")
+            payload = {"fold": "F1", "train_identity": nested}
+            meta = _write(root / "walkforward_v2_halfyear_fullcalendar" / "F1"
+                          / "preds_meta.json", payload)
+            identity = pi.identity_protocol(payload)
+            self.assertEqual(identity.protocol, "half_year")
+            self.assertIn("train_identity", identity.evidence)
+            pi.assert_preds_meta_protocol(meta, "half_year", fold_set="v2")
+            with self.assertRaises(ValueError):
+                pi.assert_preds_meta_protocol(meta, "expanding", fold_set="v2")
+
+    def test_train_identity_source_sha_mismatch_rejected(self):
+        """内嵌身份的 ``source_run_identity_sha256`` 与源文件不符 → 自相矛盾。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = _write(root / "train" / "F1" / "run_s42" / "run_identity.json",
+                            {"fold_set": "v2", "train_protocol": "half_year",
+                             "fold": _fold("v2", "F1", "half_year")})
+            nested = pi.build_training_provenance(
+                train_protocol="half_year", fold=_fold("v2", "F1", "half_year"),
+                run_identity_path=source, fold_set="v2")
+            nested["source_run_identity_sha256"] = "0" * 64
+            with self.assertRaises(ValueError) as ctx:
+                pi.identity_protocol({"fold": "F1", "train_identity": nested})
+            self.assertIn("哈希不符", str(ctx.exception))
+
+    def test_string_fold_without_protocol_fails_closed(self):
+        """``fold`` 是字符串 + 无任何协议字段 + 非历史根 → raise（保持 fail-closed）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(Path(tmp) / "mystery" / "F1" / "preds_meta.json",
+                          {"fold": "F1"})
+            with self.assertRaises(ValueError) as ctx:
+                pi.assert_preds_meta_protocol(path, "expanding", fold_set="v2")
+            self.assertIn("无法溯源", str(ctx.exception))
+
+    def test_object_fold_with_contradicting_protocol_rejected(self):
+        """``fold`` 是对象 + 显式协议与窗口矛盾 → raise（保持自相矛盾检测）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(Path(tmp) / "F1" / "backtest.json",
+                          {"fold_set": "v2", "train_protocol": "half_year",
+                           "fold": _fold("v2", "F1", "expanding")})
+            with self.assertRaises(ValueError) as ctx:
+                pi.identity_protocol({"fold_set": "v2",
+                                      "train_protocol": "half_year",
+                                      "fold": _fold("v2", "F1", "expanding")})
+            self.assertIn("自相矛盾", str(ctx.exception))
+            with self.assertRaises(ValueError):
+                pi.assert_protocol_matches_artifact(path, "half_year", fold_set="v2")
+
+    def test_missing_fold_without_protocol_fails_closed(self):
+        """``fold`` 缺失 + 无协议字段 + 非历史根 → raise。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(Path(tmp) / "mystery" / "F1" / "preds_meta.json",
+                          {"n_samples": 1})
+            with self.assertRaises(ValueError):
+                pi.assert_preds_meta_protocol(path, "expanding", fold_set="v2")
+
+    def test_top_level_protocol_contradicting_train_identity_rejected(self):
+        """顶层协议与内嵌 ``train_identity`` 冲突 → raise（不得择一静默采信）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = _write(root / "train" / "F1" / "run_s42" / "run_identity.json",
+                            {"fold_set": "v2", "train_protocol": "half_year",
+                             "fold": _fold("v2", "F1", "half_year")})
+            nested = pi.build_training_provenance(
+                train_protocol="half_year", fold=_fold("v2", "F1", "half_year"),
+                run_identity_path=source, fold_set="v2")
+            with self.assertRaises(ValueError) as ctx:
+                pi.identity_protocol({"fold": "F1", "train_protocol": "expanding",
+                                      "train_identity": nested})
+            self.assertIn("自相矛盾", str(ctx.exception))
+
+    def test_historical_expanding_meta_string_fold_passes_expanding(self):
+        """历史 expanding meta（str fold、无协议字段）+ 请求 expanding → 通过。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(Path(tmp) / "walkforward_v2_fullcalendar" / "F1"
+                          / "preds_meta.json", {"fold": "F1"})
+            pi.assert_preds_meta_protocol(path, "expanding", fold_set="v2")
+            with self.assertRaises(ValueError):
+                pi.assert_preds_meta_protocol(path, "half_year", fold_set="v2")
+
+    def test_legacy_expanding_root_flag_accepts_string_fold(self):
+        """历史 expanding 根凭据显式传入：str fold + 无协议字段 → expanding。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(Path(tmp) / "walkforward_v2_fullcalendar" / "F1"
+                          / "preds_meta.json", {"fold": "F1"})
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            identity = pi.identity_protocol(payload, "v2", source=str(path),
+                                            legacy_expanding_root=True)
+            self.assertEqual(identity.protocol, "expanding")
+            self.assertIn("已知历史 expanding 根", identity.evidence)
+            with self.assertRaises(ValueError):
+                pi.identity_protocol(payload, "v2", source=str(path),
+                                     legacy_expanding_root=False)
+
+
 if __name__ == "__main__":
     unittest.main()
