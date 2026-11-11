@@ -12,6 +12,11 @@
 - 工作区：`D:\code\cnn_wt_e`（分支 `feat/e-residual`，基于 `main` = `d272abe`）
 - 本轮范围：**只做数据层与代码层**，未训练、未回测、未修改 `DEFAULT_PARQUET`、未改 `D:\code\quant`
 
+> **证据可用性**：本论证的临时脚本与 JSON 产物（`tmp/*.py`、`tmp/*.json`）**随 worktree
+> `cnn_wt_e` 清理已丢失**，未归档。全文对 `tmp/` 的路径引用均为**当时的路径记录**，
+> 不构成当前可执行的复现入口。本文档的方法与数值表仍是当时产物的有效记录；
+> 如需复算，须按各节方法重新实现（不保证与当时逐位一致）。
+
 ---
 
 ## 0. 与旧审计的关系（必须先读）
@@ -125,11 +130,12 @@
 |---|---|---|
 | `data/equity_pit.py` | **已删除** | 生产导出由 `quant` 仓负责，cnn 仓不应重复实现 as-of |
 | `tests/unit/data/test_equity_pit.py` | **已删除** | 同上；相关断言已迁到审计脚本 |
-| `tmp/verify_equity_asof_two_axis.py` | **保留（临时脚本）** | 只读验证，调用 `quant` 真实函数；不进生产路径、不进测试套件 |
-| `tmp/pit_audit_shares.py` | **保留（临时脚本）** | 全量逐日对账，可复现 §1.2 |
-| `tmp/bfill_impact.py` | **保留（临时脚本）** | §1.5 的可复现脚本 |
+| `tmp/verify_equity_asof_two_axis.py` | **保留（临时脚本，现已随 worktree 清理丢失）** | 只读验证，调用 `quant` 真实函数；不进生产路径、不进测试套件 |
+| `tmp/pit_audit_shares.py` | **保留（临时脚本，现已随 worktree 清理丢失）** | 全量逐日对账，可复现 §1.2 |
+| `tmp/bfill_impact.py` | **保留（临时脚本，现已随 worktree 清理丢失）** | §1.5 的可复现脚本 |
 
 所有 `tmp/*.py` 均不在 `data/` / `training/` / `backtest/` 下，不被任何生产模块 import。
+这三个脚本未纳入任何归档目录，当前不可调用。
 
 **PIT 的时钟粒度声明**：`equity_structure` 只有**日期级**字段，没有时分秒。
 因此「公告日期 = date 当日即可用」是**日级 PIT**，不证明当日 15:00 前可得。
@@ -416,8 +422,12 @@ B1 指的是**残差化自变量** `log_amount`（现实现取当日 `amount`）
 
 ## 8. 复现命令
 
+> **证据可用性**：本节的脚本与 JSON 产物**随 worktree `cnn_wt_e` 清理已丢失**，未归档，
+> 以下命令**当前无法运行**。保留它们只为记录当时的计算流程；复算须按各节方法重新实现
+> （不保证与当时逐位一致）。§1–§7 的方法与数值表不受影响，仍是有效记录。
+
 ```powershell
-# 环境（禁用 uv run / uv sync）
+# 环境（禁用 uv run / uv sync）；工作区 D:\code\cnn_wt_e（已删除）
 $env:PYTHONPATH='.'
 $py = "D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe"
 
@@ -447,7 +457,7 @@ $py = "D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe"
 & $py tmp/verify_fit_set.py
 ```
 
-产物：`tmp/pit_audit_shares.json`、`tmp/bfill_impact.json`、
+产物（已丢失）：`tmp/pit_audit_shares.json`、`tmp/bfill_impact.json`、
 `tmp/raw_kline_availability.json`、`tmp/raw_kline_e_window.json`、
 `tmp/e_coverage.json`、`tmp/residual_fit_universe.json`。
 

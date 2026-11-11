@@ -13,6 +13,12 @@
 - 产物：`tmp/e1_defensive_filter_diag.json`（`params` / `folds` / `daily` 三段）
 - 市场缓存：`tmp/market_cache_e_2020_2025.parquet`（6,023,072 行 / 5,158 codes / 2020-06-01~2025-09-30 / 1,298 日）
 
+> **证据可用性**：本诊断的临时脚本与逐日 JSON（`tmp/*.py`、`tmp/*.json`、
+> `tmp/market_cache_e_2020_2025.parquet`）**随 worktree `cnn_wt_e` 清理已丢失**，未归档。
+> 全文对 `tmp/` 的路径引用均为**当时的路径记录**，不构成当前可执行的复现入口。
+> 本文档的方法与数值表仍是当时产物的有效记录；如需复算，须按 §1 方法重新实现
+> （不保证与当时逐位一致）。
+
 ---
 
 ## 0. 折集身份与输入
@@ -440,8 +446,12 @@ F8 共 123 个 U0 日 = **11 个零标签日**（2024-09-12~2024-09-30，horizon
 
 ## 5. 复现
 
+> **证据可用性**：本节的脚本与产物**随 worktree `cnn_wt_e` 清理已丢失**，未归档，
+> 以下命令**当前无法运行**。保留它们只为记录当时的计算流程；复算须按 §1 方法重新实现
+> （不保证与当时逐位一致）。§1–§4 的方法与数值表不受影响，仍是有效记录。
+
 ```powershell
-# 工作区 D:\code\cnn_wt_e；禁用 uv run
+# 工作区 D:\code\cnn_wt_e（已删除）；禁用 uv run
 $env:PYTHONPATH='.'
 $py = "D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe"
 
@@ -455,7 +465,7 @@ $py = "D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe"
 & $py tmp/_e1_equiv_check.py
 ```
 
-产物：`tmp/e1_defensive_filter_diag.json`（`params` / `folds` / `daily` 三段，
+产物（已丢失）：`tmp/e1_defensive_filter_diag.json`（`params` / `folds` / `daily` 三段，
 逐日含 `n_u0_day`、`n_ud_day`、`ud_ratio`、`n_labeled_u0_day`、`n_ic_day`、
 `ic_b0_u0`、`ic_e1_ud`、`ic_b0_inter`、`jac`、`intersection_k`、
 `top_b0`/`top_e1`/`top_e1_rule` 与各自 `n_labeled`、

@@ -13,6 +13,12 @@
 - 产物：`tmp/e_residual_signal_diag.json`（逐折 + 逐日全部原始数字）
 - 市场缓存：`tmp/market_cache_e_2020_2025.parquet`（由 `Z:/dev/kline/day/*.parquet` 重建）
 
+> **证据可用性**：本诊断的临时脚本与逐日 JSON（`tmp/*.py`、`tmp/*.json`、
+> `tmp/market_cache_e_2020_2025.parquet`）**随 worktree `cnn_wt_e` 清理已丢失**，未归档。
+> 全文对 `tmp/` 的路径引用均为**当时的路径记录**，不构成当前可执行的复现入口。
+> 本文档的方法与数值表仍是当时产物的有效记录；如需复算，须按 §1 方法重新实现
+> （不保证与当时逐位一致）。
+
 ---
 
 ## 0. 折集身份（必须先读）
@@ -486,8 +492,12 @@ E2-median20 仍是 9/10 折 IC 低于 B0（仅 F3 为正）。该敏感性脚本
 
 ## 7. 复现
 
+> **证据可用性**：本节的脚本与产物**随 worktree `cnn_wt_e` 清理已丢失**，未归档，
+> 以下命令**当前无法运行**。保留它们只为记录当时的计算流程；复算须按 §1 方法重新实现
+> （不保证与当时逐位一致）。§1–§6 的方法与数值表不受影响，仍是有效记录。
+
 ```powershell
-# 工作区 D:\code\cnn_wt_e；禁用 uv run
+# 工作区 D:\code\cnn_wt_e（已删除）；禁用 uv run
 $env:PYTHONPATH='.'
 $py = "D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe"
 
@@ -498,7 +508,7 @@ $py = "D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe"
 & $py tmp/e_residual_signal_diag_foldlocal.py
 ```
 
-产物：`tmp/e_residual_signal_diag.json`（`params` / `folds` / `daily` 三段，
+产物（已丢失）：`tmp/e_residual_signal_diag.json`（`params` / `folds` / `daily` 三段，
 逐日含 `n_signal_day`、`n_u0_day`、`n_med_day`、`n_labeled_day`、`n_ic_day` 与全部指标）；
 `tmp/e_residual_signal_diag_foldlocal.json`（§4.1 敏感性）。
 中间缓存：`tmp/market_cache_e_2020_2025.parquet`（6.0M 行，可删除后由 raw kline 重建）。
