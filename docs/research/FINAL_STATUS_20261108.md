@@ -997,4 +997,14 @@ v2 的因果性审计见 `causality_audit_v2_20261109.md`：**19 项检查覆盖
   （6 只 code 自身 kline 在 11 交易日内终止，标签窗口越界；**NaN ≠ 停牌/退市**）。
   详见 `docs/research/failure_mode_split_20261111.md`。
 
+### 10.9 v2 十折的训练协议与 objective 半年要求的差距（2026-11-11）
+
+- objective 验收标准第 3 条要求滚动验证的训练窗为**半年**。v2 十折实跑 `train_protocol="expanding"`
+  （`train_window` 从 `2015-07-01` 膨胀到各折 `train_end`，长度 4.75~9.25 年），**不满足**该条。
+- 代码层固定：`walkforward_train.py:385-390` 对 `fold_set=v2` 且协议非 `expanding` 直接 `raise`；
+  `walkforward_folds_v2.py:47` 亦注明 v2 不接受 `half_year` 派生。
+- **不改变 6/10 的数值**，但改变其作为「满足验收标准第 3 条」证据的资格：6/10 只适用于 `expanding` 协议。
+  D0 的 5/8 是 `half_year` 但仅 8 折，不是 v2 十折结果，两套不可换算。
+- 详见 `walkforward_v2_results_20261110.md` §8.2。本节不改动 §1–§9 与 10.1–10.8 的任何数值。
+
 

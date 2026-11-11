@@ -5,6 +5,10 @@
 > 连续账户：`logs/walkforward_v2_continuous_fullcalendar/`（单一账户跨折不重置资金）
 > 对照：`logs/walkforward_v2_fullcalendar_bt/`（backtest-core 0.1.2，F1–F9 有产物，F10 失败）
 > 本文只记录当前落盘产物与实测数值，不记录过程叙述。
+>
+> **协议口径提示**：本文 §3 的 **6/10 出自 `expanding` 训练协议**（训练窗 4.75~9.25 年），
+> **不满足** objective 验收标准第 3 条要求的「半年训练窗」。差距说明见 **§8.2**，
+> 请勿把 6/10 读作「半年训练 + 滚动验证」的结果。
 
 ---
 
@@ -530,6 +534,63 @@
 > 严格复现 v2 冻结产物需 checkout `10c57e7` 并还原 `git_dirty=true` 对应的工作区状态。
 > 该工作区状态未保存快照，且 `walkforward_eval.py` 在快照中的 hash 不对应任何已提交 blob，
 > 故其具体内容不可复原。这构成 v2 产物复现的一个已知局限。
+
+### 8.2 训练协议与 objective 验收标准的差距（2026-11-11 核实）
+
+**objective 原文（验收标准第 3 条）**：
+
+> 参数用滚动验证（沿时间轴不断向前移动训练与测试窗口……**这里滚动验证的窗口时半年，
+> 用半年的数据做 early stop 然后用半年的数据做测试**）。
+
+即：每折训练窗应为半年。**v2 十折不满足这一条**——它用 `expanding`，训练窗从固定起点
+`2015-07-01` 起膨胀到各折 `train_end`，长度 **4.75~9.25 年**（F1 最短、F10 最长，
+与预注册 §2.3 一致）。
+
+**两套协议实测对照**（数据源为各折 `run_s42/run_identity.json`）：
+
+| 协议 | 折集 | 每折训练窗 | 结果 | 是否满足 objective 第 3 条 |
+|---|---|---|---|---|
+| `half_year` | D0（8 折） | 恰半年（F1 `2020-10-01~2021-03-31`） | 联合 **5/8**（门槛 `MIN_PASS_FOLDS=7`） | ✅ 满足 |
+| `expanding` | v2（10 折） | 4.75~9.25 年（`2015-07-01` 起，F1 止于 `2020-03-31`） | 联合 **6/10**（门槛 `MIN_PASS_FOLDS_BY_FOLD_SET["v2"]=8`） | ❌ **不满足** |
+
+F1 两组身份字段原文（`train_protocol` / `fold_set` / `train_window`）：
+
+- D0：`"train_protocol": "half_year"`，无 `fold_set` 字段，`"train_window": {"start": "2020-10-01", "end": "2021-03-31"}`。
+- v2：`"train_protocol": "expanding"`，`"fold_set": "v2"`，`"train_window": {"start": "2015-07-01", "end": "2020-03-31"}`。
+
+D0 的 `5/8` 取自权威产物根 `logs/walkforward_d0_peakfix/summary.json`（`c4_pass_folds=5`）。
+同目录家族的 `logs/walkforward_d0/summary.json` 是送转权益占名额修复**前**的产物（`c4_pass_folds=4`），
+其 `backtest.json`/`summary.json` 不作为基线结论（见 `d0_halfyear_20261106.md` §1）。
+
+**代码层硬限制（该差距不是配置疏漏，而是 v2 折集的设计约束）**：
+
+- `scripts/research/walkforward_train.py:385-390`：`fold_set == "v2"` 且 `protocol != "expanding"`
+  → `raise ValueError("fold_set=v2 只支持 expanding 协议...")`。
+- `scripts/research/walkforward_folds_v2.py:47`：「v2 训练窗恒为 expanding，因此协议固定，不接受
+  half_year 派生」；L6 同述「每折从该起点 expanding 到 `train_end`」。
+
+**`half_year` 协议能力本身存在**：`scripts/research/walkforward_folds.py:65`
+`TRAIN_PROTOCOLS = ("expanding", "half_year")`，`:119` `half_year_train_start(train_end, months=6)`
+（`HALF_YEAR_MONTHS = 6`）。限制只在 v2 折集拒绝它，而非协议未实现。
+
+**结论边界**：
+
+- **本文 §3 的 6/10 出自 `expanding` 协议，不是 objective 要求的半年训练协议。**
+- **不得**把 6/10 当作满足「半年训练 + 滚动验证」验收标准的证据。
+- D0 的 5/8 是 `half_year`（满足训练窗要求），但只有 8 折、分母为 8，**不是** v2 十折结果；
+  两套协议的折数分母、训练窗、batch/lr 与 cap 是否生效均不同，**不可换算、不可混用**
+  （`walkforward_prereg_v2_20261109.md` §0）。
+- 当前**不存在** v2 十折 × `half_year` 的结果。相关能力实现**进行中、未冻结、未合入 main**；
+  本文**不主张**该能力已可运行，也不主张已有对应产物。
+
+**对既有结论的影响**：
+
+- 不改变 §1–§8.1 的任何数值与判据状态：6/10、#8 正式均值 `null`、9 折诊断均值 −0.238252、
+  三项门禁未解除等均照旧。
+- 改变的只是 6/10 的**证据资格**：它是 `expanding` 协议下的实测结果，不能用来声称
+  objective 第 3 条已被覆盖。
+- 与 `FINAL_STATUS_20261108.md` §1.3 不是同一对象：§1.3 记的是 **D0** 预注册 `expanding`、
+  实跑 `half_year` 的偏离；本节记的是 **v2** 折集固定 `expanding`、与 objective 半年要求的差距。
 
 ---
 
