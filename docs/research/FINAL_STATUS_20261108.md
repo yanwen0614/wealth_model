@@ -970,4 +970,15 @@ v2 的因果性审计见 `causality_audit_v2_20261109.md`：**19 项检查覆盖
 - 第一门通过、E 信号层诊断、18 点网格、网格 1 部分结果、beta 诊断**均不解除**以上任何一项；
   账面 NAV 收益不等于真实税后收益。
 
+### 10.7 代码指纹漂移现状（2026-11-11 核对）
+
+- `diff_fingerprint` 比对 core013 bt 快照（`git_head=10c57e7`、`git_dirty=true`）与当前 main
+  `ffe5371`：内容级漂移 3 个文件——训练链 `walkforward_train.py`，评估链 `walkforward_eval.py`、
+  `v2_pipeline.py`；`missing` 为空。
+- 其中 `walkforward_train.py` 新增参数默认值为 `excess` / `None`，`excess` 默认路径未变有三折既有证据
+  （`beta_labelmode_diag_results_20261111.md` §3：preds SHA256 逐字节相同、backtest 与逐 epoch 0 ULP）。
+- **未做整链重跑**，故不主张当前 main 能逐位复现 v2 产物，也不主张漂移无害；快照内
+  `walkforward_eval.py` 的 hash 不对应任何已提交 blob，该文件快照内容不可复原。
+- 详见 `walkforward_v2_results_20261110.md` §8.1。本节不改动 §1–§9 与 10.1–10.6 的任何数值。
+
 

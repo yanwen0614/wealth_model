@@ -461,6 +461,76 @@
 10. **连续账户不可与单折结果合并**：单一账户跨折不重置资金，分段收益与逐折重置资金口径不同，不可相加、不可等权平均、不可当作 10 折中的一折。
 11. **连续账户的折级 `realized_pnl`/`trade_fees` 不是等长区间增量**：其 `segment_start` 在 F1 为 `null`（自期初）、F2 为 `2020-10-09`（近似自期初）、F3 起才是上一折首个信号日，故这些折级数值**相互重叠、不可求和**；账户级会计只认 `account_semantics` 一处（`realized_pnl=978,125.85`、`trade_fees=98,081.19`、`gross_cash_dividends_paid=110,445.21`）。
 
+### 8.1 代码指纹漂移现状（2026-11-11 核对）
+
+**事实**：用 `scripts/research/run_fingerprint.diff_fingerprint` 比对
+`logs/walkforward_v2_core013_fullcalendar_bt/source_fingerprint.json`
+（`git_head=10c57e759960520fe3f02e6a0f5cc7b6cf2695db`、`git_dirty=true`、
+`generated_at=2026-11-10T04:25:10+00:00`、记录源文件 29 项）与当前 main `ffe5371`，
+实测输出：
+
+```json
+{
+ "train_drift": ["scripts/research/walkforward_train.py"],
+ "eval_drift": ["scripts/research/v2_pipeline.py", "scripts/research/walkforward_eval.py"],
+ "missing": [],
+ "train_clean": false,
+ "eval_clean": false
+}
+```
+
+复算口径说明（换行符伪漂移）：在**全新 worktree 检出**上以 `root=<worktree>` 运行同一函数，
+会额外报 `scripts/research/walkforward_folds_v2.py` 与 `backtest/cnn_adapter/st_filter.py`。
+这两个文件与快照 hash 的差异**仅为 CRLF/LF 换行**：按 `\r\n → \n` 归一后 SHA256 与记录值
+逐位相同，且两文件自 `c84abfe` 起无内容改动。因此内容级漂移只有上表 3 个文件；
+本节所有判定以内容级为准。
+
+| 文件 | 链 | 内容漂移（`10c57e7..ffe5371`） | 引入提交 | 提交时间 |
+|---|---|---|---|---|
+| `scripts/research/walkforward_train.py` | 训练 | +49/−4：新增 `--label_mode`（默认 `excess`）与 `--d_model`/`--num_encoder_layers`/`--dropout_rate`（默认均 `None`）；新增 `apply_model_overrides`，并把生效覆盖项写入 `run_identity.json` 的 `model_overrides` | `6cc3223`（`label_mode`）、`2aadb5d`（模型层参覆盖，经 `349db85` 合入 main） | 2026-11-11 07:16:48 / 06:57:51（合入 13:52:45） |
+| `scripts/research/walkforward_eval.py` | 评估 | +140/−29：#8 改平均秩 Spearman（`_spearman_average_rank`）；折不齐时正式均值置 `null`，新增 `c8_missing_folds`、`c8_spearman_mean_valid_folds`、`c8_spearman_mean_is_diagnostic`；打印收敛到 `_print_c8` | `fd82a3f`、`520a9fd` | 2026-11-10 17:26:05 / 17:37:07 |
+| `scripts/research/v2_pipeline.py` | 评估 | +3：`run_summary` 打印时 `detail is None` 输出 `undefined`（不再打印成 `None`） | `fd82a3f` | 2026-11-10 17:26:05 |
+
+上表两处与口头核对的差异，以本表为准：
+
+- `v2_pipeline.py` 的漂移来自 `fd82a3f` 的 3 行打印分支，**不是** `2a8df28` / `6510b9f`（连续账户传
+  `--fold-set v2`、跨度按实际交易日核验）。后两者均已是 `10c57e7` 的祖先，包含在冻结指纹内。
+- `walkforward_train.py` 的模型层参覆盖由 `2aadb5d` 引入、`349db85` 合入 main；`349db85` 是合入提交
+  而非内容提交。
+
+补充观察（不改变上述判定）：快照内 `walkforward_eval.py` 的 SHA256 不等于 `git log --all` 中
+触及该文件的 13 个提交里任一 blob（LF 与 CRLF 两种形态均已比对）。即快照时刻该文件处于**未提交
+修改**状态，与 `git_dirty=true` 一致；其具体内容无法从 git 历史复原。
+
+**影响边界**
+
+- `walkforward_train.py`：新增参数默认值分别为 `excess` / `None`，**默认路径未变**。该结论由既有
+  证据支撑：`beta_labelmode_diag_results_20261111.md` §3 的 A 组（`excess` 标签）在 F3/F8/F10
+  三折与 v2 冻结产物 `preds.npz` SHA256 逐字节相同、`backtest.json` 的 `annualized_return` 与
+  `excess` 0 ULP、逐 epoch `train_loss`/`val_loss`/`val_rank_ic` 全 0 ULP（13/13、13/13、6/6）。
+  该证据覆盖三折，不覆盖十折整链。
+- `walkforward_eval.py`：改动集中在 #8 判据的统计口径与打印路径（平均秩、缺折语义、诊断字段），
+  **不改变回测数值**；D0 分支显式传 `average_rank=False` 保持序位秩，D0 冻结值 0.391641 不变。
+  本文 §3 与 §3.1 的 #8 数值（`c8_status="undefined"`、正式十折均值 `null`、9 折诊断 −0.238252）
+  已是该修复后的口径。
+- `v2_pipeline.py`：只影响 `summary` 打印与 #8 字段透传，**不影响逐折回测**。
+
+**明确不主张**
+
+- 不主张「当前 main 能逐位复现 v2 全部产物」——**未做整链重跑验证**（未重跑训练、推理、回测）。
+- 不主张漂移无害。仅「`excess` 默认路径未变」有三折既有证据；其余改动（模型层参覆盖分支、
+  `walkforward_eval.py` 的 #8 代码路径、`v2_pipeline.py` 打印）**均未重跑验证**。
+- 不主张 v2 判据数值需要修订：§1–§8 的数字全部取自冻结产物本身，本节未重跑、未改写。
+- 与 `FINAL_STATUS_20261108.md` 的既有记录不是同一对象：该文件 L741–742 说的是**训练快照**
+  `logs/walkforward_v2/source_fingerprint.json`（`git_head=32052bf…`）在当时训练链零漂移、
+  评估链漂移不影响训练产物有效性；本节复核的是 **core013 bt 快照**（`git_head=10c57e7`）。
+
+**可复现性声明**
+
+> 严格复现 v2 冻结产物需 checkout `10c57e7` 并还原 `git_dirty=true` 对应的工作区状态。
+> 该工作区状态未保存快照，且 `walkforward_eval.py` 在快照中的 hash 不对应任何已提交 blob，
+> 故其具体内容不可复原。这构成 v2 产物复现的一个已知局限。
+
 ---
 
 ## 9. 后续实验与参数稳定性（2026-11-11 补充）
