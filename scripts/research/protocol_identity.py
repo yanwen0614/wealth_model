@@ -23,6 +23,11 @@
   expanding 起点（v2 ``2015-07-01``、d0 ``2013-01-01``）+ ``train_window`` 自洽。
 
 既不是 expanding 窗口也不是 half_year 窗口、或 ``fold_set`` 无法确定 → raise。
+
+无任何身份字段时唯一允许的兜底是「路径落在 :data:`LEGACY_EXPANDING_ROOTS` 白名单
+登记的根目录下」；目录名以 ``walkforward`` 开头**不构成**凭据，任意自造目录名
+一律 raise。显式 ``train_protocol`` 也不能自证：若同一 payload 同时给出 ``fold``
+与 ``train_window``，两者的训练窗必须逐字段相等。
 """
 
 from __future__ import annotations
@@ -44,6 +49,7 @@ from scripts.research.walkforward_folds_v2 import TRAIN_START_V2
 __all__ = [
     "DEFAULT_PROTOCOL",
     "HALF_YEAR_DIR_MARKERS",
+    "LEGACY_EXPANDING_ROOTS",
     "PROTOCOL_FIELD",
     "ArtifactIdentity",
     "artifact_protocol",
@@ -65,6 +71,28 @@ PROTOCOL_FIELD = "train_protocol"
 DEFAULT_PROTOCOL = "expanding"
 # 目录名中的 half_year 标识（大小写不敏感匹配）。
 HALF_YEAR_DIR_MARKERS: tuple[str, ...] = ("halfyear", "half_year")
+# 已登记的 expanding 产物根目录名（小写，精确匹配；只列实际存在且需要兜底的历史根）。
+# 不在此白名单内的 ``walkforward*`` 目录一律不构成历史 expanding 凭据。
+# 说明：``walkforward_d0`` / ``walkforward_seed123`` 下折级 ``backtest.json`` 记录的
+# 是 expanding 折窗（预注册身份），其 ``run_identity.json`` 另有 ``half_year``（D0 已知
+# 偏离）。目录兜底只服务于前者这类无身份字段的历史产物，两者的实际协议仍以
+# ``run_identity.json`` 为准。
+LEGACY_EXPANDING_ROOTS: tuple[str, ...] = (
+    "walkforward",                             # d0 早期 expanding
+    "walkforward_continuous_fullcalendar",
+    "walkforward_d0",
+    "walkforward_d0_fullcalendar",
+    "walkforward_d0_fullcalendar_bt",
+    "walkforward_d0_peakfix",
+    "walkforward_seed123",
+    "walkforward_seed123_fullcalendar",
+    "walkforward_v2",
+    "walkforward_v2_continuous_fullcalendar",
+    "walkforward_v2_core013_fullcalendar_bt",
+    "walkforward_v2_fullcalendar",
+    "walkforward_v2_fullcalendar_bt",
+    "walkforward_v2_neighborhood",
+)
 # 各折集的 expanding 训练起点（历史兼容凭据的一部分）。
 EXPANDING_TRAIN_START_BY_FOLD_SET: dict[str, str] = {
     "d0": TRAIN_START,
@@ -154,10 +182,17 @@ def _protocol_from_fold_window(fold_payload: Mapping[str, Any],
 
 
 def _check_protocol_consistency(protocol: str, fold_payload: Mapping[str, Any] | None,
-                                fold_set: str | None, *, source: str) -> str:
-    """显式 ``train_protocol`` 与窗口内容必须自洽；返回协议。"""
+                                fold_set: str | None, *, source: str,
+                                block: Mapping[str, Any] | None = None,
+                                scope: str = "") -> str:
+    """显式 ``train_protocol`` 与窗口内容必须自洽；返回协议。
+
+    ``block`` 给出时还会交叉校验其中的 ``train_window`` 与 ``fold`` 训练窗一致。
+    """
     if fold_payload is None:
         return protocol
+    if block is not None:
+        _check_window_matches_fold(block, fold_payload, source=source, scope=scope)
     derived = _protocol_from_fold_window(fold_payload, fold_set, source=source)
     if derived != protocol:
         raise ValueError(
@@ -206,6 +241,31 @@ def _verify_source_identity_sha(nested: Mapping[str, Any], *, source: str) -> No
             f"哈希不符（{located} 实际 sha256={actual}，记录 {recorded_sha}）")
 
 
+def _check_window_matches_fold(block: Mapping[str, Any],
+                               fold_payload: Mapping[str, Any] | None, *,
+                               source: str, scope: str) -> None:
+    """``train_window`` 与 ``fold`` 的训练窗必须逐字段相等（两者都存在时才校验）。
+
+    显式 ``train_protocol`` 只说明意图，不能自证窗口：half_year 起点配 expanding
+    ``train_window`` 这类组合会让下游按错误的训练规模解释产物，必须视为自相矛盾。
+    """
+    if fold_payload is None:
+        return
+    window = block.get("train_window")
+    if not isinstance(window, Mapping):
+        return
+    for window_key, fold_key in (("start", "train_start"), ("end", "train_end")):
+        recorded = window.get(window_key)
+        folded = fold_payload.get(fold_key)
+        if not isinstance(recorded, str) or not isinstance(folded, str):
+            continue
+        if recorded != folded:
+            raise ValueError(
+                f"产物身份自相矛盾：{source} 的 {scope}train_window.{window_key}="
+                f"{recorded!r} 与 fold.{fold_key}={folded!r} 不一致；"
+                f"拒绝采信显式 {PROTOCOL_FIELD}")
+
+
 def _resolve_train_identity_block(nested: Mapping[str, Any],
                                   fold_set_hint: str | None, *,
                                   source: str) -> ArtifactIdentity | None:
@@ -226,9 +286,12 @@ def _resolve_train_identity_block(nested: Mapping[str, Any],
     explicit = nested.get(PROTOCOL_FIELD)
     if explicit is not None:
         protocol = _normalize_protocol(str(explicit))
-        _check_protocol_consistency(protocol, fold_payload, fold_set, source=source)
+        _check_protocol_consistency(protocol, fold_payload, fold_set, source=source,
+                                    block=nested, scope="train_identity.")
         return ArtifactIdentity(protocol, f"train_identity.{PROTOCOL_FIELD}", source)
     if fold_payload is not None:
+        _check_window_matches_fold(nested, fold_payload, source=source,
+                                   scope="train_identity.")
         protocol = _protocol_from_fold_window(fold_payload, fold_set, source=source)
         return ArtifactIdentity(protocol, "train_identity.fold 窗口反推", source)
     return None
@@ -268,21 +331,30 @@ def identity_protocol(payload: Mapping[str, Any],
                         f"{nested_identity.protocol!r}（依据：{nested_identity.evidence}）")
             if fold_payload is not None:
                 _check_protocol_consistency(nested_identity.protocol, fold_payload,
-                                            fold_set, source=source)
+                                            fold_set, source=source,
+                                            block=payload)
             return nested_identity
 
     if explicit is not None:
         protocol = _normalize_protocol(str(explicit))
         if fold_payload is not None:
-            _check_protocol_consistency(protocol, fold_payload, fold_set, source=source)
+            _check_protocol_consistency(protocol, fold_payload, fold_set, source=source,
+                                        block=payload)
         return ArtifactIdentity(protocol, f"显式 {PROTOCOL_FIELD}", source)
     if fold_payload is not None:
         protocol = _protocol_from_fold_window(fold_payload, fold_set, source=source)
         return ArtifactIdentity(protocol, "fold 窗口反推（历史兼容凭据）", source)
     if legacy_expanding_root:
-        return ArtifactIdentity(
-            DEFAULT_PROTOCOL,
-            "已知历史 expanding 根 + 产物无协议字段与折窗", source)
+        # 调用方布尔断言本身不足以兜底：必须再核 ``source`` 路径确实落在已登记根上。
+        if is_known_historical_expanding_path(source):
+            return ArtifactIdentity(
+                DEFAULT_PROTOCOL,
+                "已知历史 expanding 根 + 产物无协议字段与折窗", source)
+        raise ValueError(
+            f"无法溯源训练协议：{source} 既无 {PROTOCOL_FIELD} 字段（含 train_identity），"
+            f"也无 fold 窗口；调用方标记了 legacy_expanding_root，但该路径不在已登记的 "
+            f"expanding 根白名单中（或含 half_year 标识）；"
+            f"拒绝按目录名/缺字段兜底为 {DEFAULT_PROTOCOL}")
     raise ValueError(
         f"无法溯源训练协议：{source} 既无 {PROTOCOL_FIELD} 字段（含 train_identity），"
         f"也无 fold 窗口，且不在已知历史 expanding 根下；"
@@ -290,16 +362,19 @@ def identity_protocol(payload: Mapping[str, Any],
 
 
 def is_known_historical_expanding_path(path: str | Path) -> bool:
-    """路径落在已知历史 expanding 产物根下（祖先目录名 ``walkforward*`` 且非 half_year）。"""
+    """路径落在**已登记**的历史 expanding 产物根下（白名单精确匹配 + half_year 排除）。
+
+    目录名 ``walkforward*`` 本身不构成凭据：只有 :data:`LEGACY_EXPANDING_ROOTS`
+    里登记过的根目录名才返回 ``True``，其余（含任意自造名、``*halfyear*``）
+    一律返回 ``False``，由调用方走 fail-closed 分支。
+    """
     resolved = Path(path)
-    for parent in (resolved, *resolved.parents):
-        name = parent.name.lower()
-        if not name.startswith("walkforward"):
-            continue
-        if any(marker in name for marker in HALF_YEAR_DIR_MARKERS):
-            return False
-        return True
-    return False
+    ancestor_names = [parent.name.lower() for parent in (resolved, *resolved.parents)]
+    # 任一祖先目录名带 half_year 标识 → 一律不认（先整体排除，避免浅层白名单目录
+    # 掩盖深层的 half_year 子目录）。
+    if any(marker in name for name in ancestor_names for marker in HALF_YEAR_DIR_MARKERS):
+        return False
+    return any(name in LEGACY_EXPANDING_ROOTS for name in ancestor_names)
 
 
 def resolve_artifact_identity(artifact_path: str | Path,

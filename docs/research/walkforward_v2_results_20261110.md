@@ -542,9 +542,10 @@
 > 参数用滚动验证（沿时间轴不断向前移动训练与测试窗口……**这里滚动验证的窗口时半年，
 > 用半年的数据做 early stop 然后用半年的数据做测试**）。
 
-即：每折训练窗应为半年。**v2 十折不满足这一条**——它用 `expanding`，训练窗从固定起点
-`2015-07-01` 起膨胀到各折 `train_end`，长度 **4.75~9.25 年**（F1 最短、F10 最长，
-与预注册 §2.3 一致）。
+即：每折训练窗应为半年。**本文 §3 冻结的 v2 十折结果不满足这一条**——它用 `expanding`，
+训练窗从固定起点 `2015-07-01` 起膨胀到各折 `train_end`，长度 **4.75~9.25 年**
+（F1 最短、F10 最长，与预注册 §2.3 一致）。v2 折集上的 `half_year` 训练是另一批独立产物，
+目前仍在逐折产出，尚无可用于判据的十折汇总。
 
 **两套协议实测对照**（数据源为各折 `run_s42/run_identity.json`）：
 
@@ -562,16 +563,21 @@ D0 的 `5/8` 取自权威产物根 `logs/walkforward_d0_peakfix/summary.json`（
 同目录家族的 `logs/walkforward_d0/summary.json` 是送转权益占名额修复**前**的产物（`c4_pass_folds=4`），
 其 `backtest.json`/`summary.json` 不作为基线结论（见 `d0_halfyear_20261106.md` §1）。
 
-**代码层硬限制（该差距不是配置疏漏，而是 v2 折集的设计约束）**：
+**代码层现状（v2 折集已支持两套训练协议）**：
 
-- `scripts/research/walkforward_train.py:385-390`：`fold_set == "v2"` 且 `protocol != "expanding"`
-  → `raise ValueError("fold_set=v2 只支持 expanding 协议...")`。
-- `scripts/research/walkforward_folds_v2.py:47`：「v2 训练窗恒为 expanding，因此协议固定，不接受
-  half_year 派生」；L6 同述「每折从该起点 expanding 到 `train_end`」。
+- `scripts/research/walkforward_folds_v2.py`：`FOLDS_V2` 常量本身是 **expanding 历史身份**
+  （训练窗起点固定 `2015-07-01`，每折膨胀到 `train_end`）；`half_year` 不改该常量，而是经
+  `folds_v2_for_protocol("half_year")` 派生 `train_start = half_year_train_start(train_end)`，
+  `val`/`test` 与 expanding **逐位相同**。
+- `scripts/research/walkforward_train.py:676-677`：`fold_set == "v2"` 时按所选协议
+  `validate_folds_v2_for_protocol(folds_v2_for_protocol(protocol), protocol=protocol)`
+  校验折表，两套协议都走这条路径。
+- 写路径与读身份均由 `scripts/research/protocol_identity.py` 的 fail-closed 原语保护
+  （`half_year` 使用独立产物根，跨协议覆写被拒绝）。
 
-**`half_year` 协议能力本身存在**：`scripts/research/walkforward_folds.py:65`
-`TRAIN_PROTOCOLS = ("expanding", "half_year")`，`:119` `half_year_train_start(train_end, months=6)`
-（`HALF_YEAR_MONTHS = 6`）。限制只在 v2 折集拒绝它，而非协议未实现。
+**`half_year` 协议定义**：`scripts/research/walkforward_folds.py`
+`TRAIN_PROTOCOLS = ("expanding", "half_year")`，`half_year_train_start(train_end, months=6)`
+（`HALF_YEAR_MONTHS = 6`）。
 
 **结论边界**：
 
@@ -580,8 +586,22 @@ D0 的 `5/8` 取自权威产物根 `logs/walkforward_d0_peakfix/summary.json`（
 - D0 的 5/8 是 `half_year`（满足训练窗要求），但只有 8 折、分母为 8，**不是** v2 十折结果；
   两套协议的折数分母、训练窗、batch/lr 与 cap 是否生效均不同，**不可换算、不可混用**
   （`walkforward_prereg_v2_20261109.md` §0）。
-- 当前**不存在** v2 十折 × `half_year` 的结果。相关能力实现**进行中、未冻结、未合入 main**；
-  本文**不主张**该能力已可运行，也不主张已有对应产物。
+- **v2 十折 × `half_year` 的完整结果尚不存在**：十折未齐，因此**仍不具备**十折联合判据
+  （8/10）的任何结论；本文 §3 的 `expanding` 6/10 是冻结数值，**不受影响、不得改动**。
+- 该能力**已合入 main**：`scripts/research/protocol_identity.py`（训练协议身份 fail-closed
+  原语）+ `walkforward_folds_v2.folds_v2_for_protocol` / `validate_folds_v2_for_protocol`
+  （v2 折集按 `half_year` 派生训练窗，`val`/`test` 与 expanding 逐位相同）。
+- **折级结果**：**F1 已产出完整折级结果**（train `2019-10-01~2020-03-31`、
+  val `2020-04-01~2020-09-30`、test `2020-10-01~2021-03-31`）：年化 **+39.2162%**、
+  累计 +17.3464%、超额 **+22.3094pp**、Sharpe 1.2149、最大回撤 14.99%、
+  `peak_holdings=10`、`fee_mode=historical`（交易费 7,595.59 已扣）、`stale_mark_count=0`。
+  后续折以各自产物为准，进度以运行台账为准。
+- **十折未齐**：因此**没有**十折汇总产物，也**没有**十折联合判据（8/10）的任何结论。
+  门禁未解除：`st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`。
+- **已知边界（不据少数折推断十折）**：half_year 训练样本量约为 expanding 的 1/9
+  （F1 `n_train` 375,645 vs 3,286,831；F2 410,120 vs 3,737,802），val RankIC 明显更低
+  （F1 0.0513 vs 0.1060、F2 0.0100 vs 0.0964）；折级超额相对 expanding 方向并不一致，
+  且低 val RankIC 不预示该折回测失败（F2 即反例）。
 
 **对既有结论的影响**：
 

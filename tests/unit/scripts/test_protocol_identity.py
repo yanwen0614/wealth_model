@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -390,6 +391,171 @@ class TestPredsMetaFoldName(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pi.identity_protocol(payload, "v2", source=str(path),
                                      legacy_expanding_root=False)
+
+
+class TestIdentityGuardRegressions(unittest.TestCase):
+    """两个 fail-open 反例的回归：窗口交叉校验 + 目录名白名单。
+
+    真实产物用例默认只读本 checkout 的 ``logs/``；worktree 通常没有 logs 产物，
+    可用 ``CNN_LOGS_ROOT`` 指向已有产物目录做一次真实回归（缺失则退化为等价构造）。
+    """
+
+    REAL_LOGS = Path(
+        os.environ.get("CNN_LOGS_ROOT")
+        or Path(__file__).resolve().parents[3] / "logs")
+
+    def _half_year_f1_payload(self) -> dict:
+        fold = _fold("v2", "F1", "half_year")
+        return {"fold_set": "v2",
+                "train_protocol": "half_year",
+                "fold": fold,
+                "train_window": {"start": fold["train_start"],
+                                 "end": fold["train_end"]}}
+
+    def test_half_year_payload_with_consistent_train_window_passes(self):
+        """真实 F1 half_year 身份（三窗自洽）→ 仍判 half_year。"""
+        identity = pi.identity_protocol(self._half_year_f1_payload(), source="<x>")
+        self.assertEqual(identity.protocol, "half_year")
+        self.assertIn("显式", identity.evidence)
+
+    def test_train_window_start_contradicting_fold_rejected(self):
+        """反例 1：显式 half_year + expanding 起点 train_window → raise。"""
+        payload = self._half_year_f1_payload()
+        payload["train_window"] = {"start": "2015-07-01", "end": "2020-03-31"}
+        with self.assertRaises(ValueError) as ctx:
+            pi.identity_protocol(payload, source="<x>")
+        message = str(ctx.exception)
+        self.assertIn("train_window.start", message)
+        self.assertIn("fold.train_start", message)
+        self.assertIn("2015-07-01", message)
+        self.assertIn("2019-10-01", message)
+
+    def test_train_window_end_contradicting_fold_rejected(self):
+        payload = self._half_year_f1_payload()
+        payload["train_window"] = {"start": "2019-10-01", "end": "2020-09-30"}
+        with self.assertRaises(ValueError) as ctx:
+            pi.identity_protocol(payload, source="<x>")
+        self.assertIn("train_window.end", str(ctx.exception))
+        self.assertIn("fold.train_end", str(ctx.exception))
+
+    def test_real_half_year_run_identity_payload_then_tampered(self):
+        """真实 run_identity.json：原样 PASS，篡改 train_window 后 raise。"""
+        source = self.REAL_LOGS / "walkforward_v2_halfyear" / "F1" / "run_s42" / "run_identity.json"
+        if not source.is_file():
+            self.skipTest(f"真实产物不存在：{source}")
+        payload = json.loads(source.read_text(encoding="utf-8"))
+        self.assertEqual(
+            pi.identity_protocol(payload, source=str(source)).protocol, "half_year")
+        tampered = json.loads(json.dumps(payload))
+        tampered["train_window"] = {"start": "2015-07-01", "end": "2020-03-31"}
+        with self.assertRaises(ValueError):
+            pi.identity_protocol(tampered, source=str(source))
+
+    def test_nested_train_identity_window_contradiction_rejected(self):
+        """内嵌 train_identity 的 train_window 与自身 fold 不符 → raise。"""
+        block = self._half_year_f1_payload()
+        block["train_window"] = {"start": "2015-07-01", "end": "2020-03-31"}
+        with self.assertRaises(ValueError) as ctx:
+            pi.identity_protocol({"fold": "F1", "train_identity": block},
+                                 source="<x>")
+        self.assertIn("train_window.start", str(ctx.exception))
+
+    def test_arbitrary_walkforward_dir_empty_payload_rejected(self):
+        """反例 2：任意自造 walkforward* 目录 + 空 payload → 不得兜底 expanding。"""
+        payload: dict = {}
+        with self.assertRaises(ValueError) as ctx:
+            pi.identity_protocol(
+                payload, source="logs/walkforward_unknown_custom/F1/backtest.json",
+                legacy_expanding_root=True)
+        self.assertIn("无法溯源", str(ctx.exception))
+        self.assertIn("白名单", str(ctx.exception))
+        self.assertFalse(
+            pi.is_known_historical_expanding_path(
+                "logs/walkforward_unknown_custom/F1/backtest.json"))
+
+    def test_registered_root_empty_payload_still_passes(self):
+        """已登记历史根 + 空身份 → 仍按兼容凭据判 expanding（能力不回退）。"""
+        source = "logs/walkforward_v2_fullcalendar/F1/preds_meta.json"
+        self.assertTrue(pi.is_known_historical_expanding_path(source))
+        identity = pi.identity_protocol({}, source=source, legacy_expanding_root=True)
+        self.assertEqual(identity.protocol, "expanding")
+        self.assertIn("已知历史 expanding 根", identity.evidence)
+
+    def test_half_year_dir_never_in_whitelist(self):
+        for path in ("logs/walkforward_v2_halfyear/F1/backtest.json",
+                     "logs/walkforward_v2_halfyear_fullcalendar/F1/preds_meta.json"):
+            self.assertFalse(pi.is_known_historical_expanding_path(path))
+
+    def test_half_year_marker_below_whitelisted_root_rejected(self):
+        """深层 half_year 子目录不得被浅层白名单根掩盖。"""
+        path = "logs/walkforward_v2/F1/half_year_sidecar/backtest.json"
+        self.assertFalse(pi.is_known_historical_expanding_path(path))
+        with self.assertRaises(ValueError):
+            pi.identity_protocol({}, source=path, legacy_expanding_root=True)
+
+    def test_real_expanding_v2_artifact_still_traced_as_expanding(self):
+        """真实 v2 expanding 产物（run_identity / backtest）仍判 expanding；缺失时用等价构造。"""
+        identity_path = (self.REAL_LOGS / "walkforward_v2" / "F1" / "run_s42"
+                         / "run_identity.json")
+        if identity_path.is_file():
+            payload = json.loads(identity_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                pi.identity_protocol(payload, "v2", source=str(identity_path)).protocol,
+                "expanding")
+            backtest_path = (self.REAL_LOGS / "walkforward_v2_fullcalendar_bt" / "F1"
+                             / "backtest.json")
+            if backtest_path.is_file():
+                self.assertEqual(
+                    pi.resolve_artifact_identity(backtest_path, "v2").protocol,
+                    "expanding")
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(Path(tmp) / "logs" / "walkforward_v2_fullcalendar_bt" / "F1"
+                          / "backtest.json",
+                          {"fold_set": "v2", "fold": _fold("v2", "F1", "expanding")})
+            self.assertEqual(pi.resolve_artifact_identity(path, "v2").protocol,
+                             "expanding")
+            pi.assert_protocol_matches_artifact(path, "expanding", fold_set="v2")
+            with self.assertRaises(ValueError):
+                pi.assert_protocol_matches_artifact(path, "half_year", fold_set="v2")
+
+    def test_real_half_year_backtest_still_traced_as_half_year(self):
+        """真实 half_year 折级产物仍判 half_year，请求 expanding 必须 raise；缺失时用等价构造。"""
+        path = self.REAL_LOGS / "walkforward_v2_halfyear" / "F1" / "backtest.json"
+        if path.is_file():
+            self.assertEqual(pi.resolve_artifact_identity(path, "v2").protocol,
+                             "half_year")
+            pi.assert_protocol_matches_artifact(path, "half_year", fold_set="v2")
+            with self.assertRaises(ValueError):
+                pi.assert_protocol_matches_artifact(path, "expanding", fold_set="v2")
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            built = _write(Path(tmp) / "logs" / "walkforward_v2_halfyear" / "F1"
+                           / "backtest.json",
+                           {"fold_set": "v2", "train_protocol": "half_year",
+                            "fold": _fold("v2", "F1", "half_year")})
+            self.assertEqual(pi.resolve_artifact_identity(built, "v2").protocol,
+                             "half_year")
+            pi.assert_protocol_matches_artifact(built, "half_year", fold_set="v2")
+            with self.assertRaises(ValueError):
+                pi.assert_protocol_matches_artifact(built, "expanding", fold_set="v2")
+
+    def test_every_real_walkforward_backtest_is_traced(self):
+        """真实产物回归：所有 walkforward*/F*/backtest.json 都能解析出协议。"""
+        if not self.REAL_LOGS.is_dir():
+            self.skipTest(f"log 根不存在：{self.REAL_LOGS}")
+        failures = []
+        checked = 0
+        for path in sorted(self.REAL_LOGS.glob("walkforward*/F*/backtest.json")):
+            hint = "v2" if path.parent.parent.name.startswith("walkforward_v2") else None
+            checked += 1
+            try:
+                pi.resolve_artifact_identity(path, hint)
+            except Exception as exc:  # noqa: BLE001 - 汇总失败清单
+                failures.append(f"{path}：{type(exc).__name__}: {exc}")
+        if checked == 0:
+            self.skipTest(f"{self.REAL_LOGS} 下无真实折级产物")
+        self.assertEqual(failures, [])
 
 
 if __name__ == "__main__":
