@@ -80,8 +80,18 @@
   - 基准累计 **−14.3479%**（下跌半年）。税后年化同 −27.5734%（gross_div=0）。
   - **#1 ❌ / #2 ❌ / #3 ✅**。
   - **与 expanding F3 对照**：expanding 年化 −20.97% / **超额 +6.25pp**（跑赢基准但绝对亏损）；half_year 超额 **−0.36pp**（连基准都没跑赢）。方向：half_year 在此折**更差**。
-  - **当前 half_year 进度：通过 2/3（F1✅ F2✅ F3❌）**。
+  - **当前 half_year 进度：通过 3/4（F1✅ F2✅ F3❌ F4✅）**。
 - **F4 训练完成（2026-11-12 01:28:24）**：`best_epoch=15`、**best_score=0.089315**（half_year 至今最高，F1 0.0513/F2 0.0100/F3 0.0203）；infer/bt 进行中。
+- **F4 通过（2026-11-12 01:57:55 全链路完成，台账 train/infer/bt 三行均 exit=0，bt pid=11812）**：
+  - 窗口：train `2021-04-01~2021-09-30`（恰半年）、val `2021-10-01~2022-03-31`、test `2022-04-01~2022-09-30`（periods=123），`train_protocol=half_year`。
+  - 年化 **+16.0297%**、累计 +7.8495%、**超额 +36.5557pp**、Sharpe 0.5408、最大回撤 24.7137%、peak_holdings=10。
+  - 基准 `declared` 累计 **−11.0209%**（年化 −20.5260%）。
+  - 税后年化 **+15.6222%**（税 0.1927pp = 20%×gross_div 9,632.90/nav_baseline 1,000,000；after_total +7.6569%）。`fee_mode=historical`、`stale_mark_count=0`、`delisted_or_suspended_count=0`。
+  - `account_semantics`：`nav_baseline=1,000,000`、`nav=1,078,495.1756`、`gross_cash_dividends_paid=9,632.90`、`withheld_cash_dividends_paid=0.0`；期末 cash 110.18 元、未实现市值 1,078,385.00。
+  - **#1 ✅ / #2 ✅ / #3 ✅**。
+  - 训练规模：`n_train=457,593`、`n_val=465,234`、`best_epoch=15`、`best_score(val RankIC)=0.08931482`（half_year 至今最高）。
+  - **与 expanding 同 test 窗对照**（`logs/walkforward_v2_core013_fullcalendar_bt/F4`）：expanding 年化 **+13.3781%** / 超额 **+33.9042pp** / 累计 +6.5897%；差值 half_year **年化 +2.65pp**、**超额 +2.65pp**、累计 +1.26pp。
+  - 训练规模对照：expanding `n_train=4,685,139`（half_year 为其 1:10.24）、`best_score=0.06957310`（`best_epoch=11`）；`n_val` 两侧同为 465,234。
 - **协议身份 fail-open 收口已合入 main（`6b62362` merge `feat/ident-guard` @ `9349949`）**：
   - 反例 1：显式 `train_protocol` 分支新增**三字段交叉校验**（`train_window.start/end` 必须等于 `fold.train_start/train_end`），错配 raise。
   - 反例 2：`is_known_historical_expanding_path` 由 `startswith("walkforward")` 收紧为 `LEGACY_EXPANDING_ROOTS` **14 项白名单精确匹配**（实测覆盖全部真实 expanding 根，两个 `walkforward_v2_halfyear*` 正确排除）；`legacy_expanding_root=True` 不再单独生效。
