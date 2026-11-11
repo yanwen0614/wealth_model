@@ -149,9 +149,34 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cudnn_benchmark", action="store_true",
                    help="设 cudnn.benchmark=True（输入尺寸固定时自动选最快卷积算法）；"
                         "会关闭 deterministic，同种子不再逐位可复现")
+    p.add_argument("--d_model", type=int, default=None,
+                   help="模型层参单点扰动：覆盖 CNNTransformerConfig.d_model（缺省沿用默认 256）")
+    p.add_argument("--num_encoder_layers", type=int, default=None,
+                   help="模型层参单点扰动：覆盖 CNNTransformerConfig.num_encoder_layers（默认 4）")
+    p.add_argument("--dropout_rate", type=float, default=None,
+                   help="模型层参单点扰动：覆盖 CNNTransformerConfig.dropout_rate（默认 0.3）")
     p.add_argument("--dry-run", action="store_true", help="只打印配置与样本数估计，不训练")
     p.add_argument("extra", nargs="*", help="其余参数透传给 train.parse_args")
     return p
+
+
+def apply_model_overrides(cfg: dict, *, d_model: int | None = None,
+                          num_encoder_layers: int | None = None,
+                          dropout_rate: float | None = None) -> dict:
+    """把显式给出的模型层参写入 ``cfg["CNNTransformerConfig"]``，返回实际生效的覆盖项。
+
+    只覆盖非 None 的项，未指定的层参保持 ``config/defaults.py`` 默认值；
+    返回 dict 用于写入 ``run_identity.json``（哪一项被扰动必须可追溯）。
+    """
+    overrides: dict[str, float | int] = {}
+    targets = (("d_model", d_model), ("num_encoder_layers", num_encoder_layers),
+               ("dropout_rate", dropout_rate))
+    for key, value in targets:
+        if value is None:
+            continue
+        cfg["CNNTransformerConfig"][key] = value
+        overrides[key] = value
+    return overrides
 
 
 def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, argparse.Namespace]:
@@ -384,6 +409,12 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     cfg = make_default_config()
     train_entry.apply_args_to_config(cfg, args)
     cfg["CNNTransformerConfig"]["seq_len"] = cfg["SEQ_LEN"]
+    model_overrides = apply_model_overrides(
+        cfg,
+        d_model=getattr(opts, "d_model", None),
+        num_encoder_layers=getattr(opts, "num_encoder_layers", None),
+        dropout_rate=getattr(opts, "dropout_rate", None),
+    )
     cfg["CACHE_ENABLED"] = not opts.no_cache
     cfg["CACHE_DIR"] = opts.cache_dir
     cfg["REBUILD_CACHE"] = opts.rebuild_cache
@@ -402,6 +433,11 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     print(f"  normalize={cfg['NORMALIZE']} label_mode={cfg['LABEL_MODE']} "
           f"cs_rank={cfg['CS_RANK']} mkt_factors={cfg['MKT_FACTORS']} "
           f"cache={cfg['CACHE_ENABLED']} run_dir={run_dir}")
+    if model_overrides:
+        print(f"  model_overrides={model_overrides} "
+              f"(d_model={cfg['CNNTransformerConfig']['d_model']}, "
+              f"layers={cfg['CNNTransformerConfig']['num_encoder_layers']}, "
+              f"dropout={cfg['CNNTransformerConfig']['dropout_rate']})")
     print("=" * 78)
 
     if opts.dry_run:
@@ -586,6 +622,7 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
         "normalize": cfg["NORMALIZE"],
         "seq_len": cfg["SEQ_LEN"],
         "featurenum": actual_featurenum,
+        "model_overrides": model_overrides,
         "n_train": len(train_dataset),
         "n_val": len(val_dataset),
         "cache_enabled": cfg["CACHE_ENABLED"],
