@@ -110,13 +110,15 @@ from scripts.research.walkforward_folds import (
     ACCEPTANCE_FOLD_NAMES,
     ACCEPTANCE_FOLDS,
     DIAGNOSTIC_FOLDS,
+    TRAIN_PROTOCOLS,
     Fold,
+    fold_for_protocol,
     get_fold,
 )
 from scripts.research.walkforward_folds_v2 import (
     ACCEPTANCE_FOLD_NAMES_V2,
     ACCEPTANCE_FOLDS_V2,
-    get_fold_v2,
+    get_fold_v2_for_protocol,
 )
 from scripts.run_backtest import (
     _HORIZON_CANDIDATES,
@@ -159,6 +161,10 @@ FOLD_SETS: tuple[str, ...] = ("d0", "v2")
 DEFAULT_OUT_ROOT_BY_FOLD_SET: dict[str, str] = {
     "d0": "logs/walkforward",
     "v2": "logs/walkforward_v2",
+}
+# 半年协议下的 v2 产物根：与 expanding 的 ``logs/walkforward_v2`` 完全隔离。
+HALF_YEAR_OUT_ROOT_BY_FOLD_SET: dict[str, str] = {
+    "v2": "logs/walkforward_v2_halfyear",
 }
 
 # 年化基数：策略侧 core ``MetricMethodology`` 默认 242 天；基准必须同源，
@@ -299,11 +305,21 @@ def verify_labels_horizon(preds_path: str, run: str, fold, *, parquet: str,
         f"期望 H={PREDICTED_HORIZON}")
 
 
-def _resolve_fold(fold_name: str, fold_set: str = "d0") -> Fold:
-    """按折集取折定义：``d0`` 走历史折表，``v2`` 走 v2 折表。"""
+def _resolve_fold(fold_name: str, fold_set: str = "d0",
+                  train_protocol: str = "expanding") -> Fold:
+    """按折集 + 训练协议取折定义。
+
+    ``expanding`` 返回折表原对象（行为与既有完全一致）；``half_year`` 只改
+    ``train_start``，``val``/``test`` 不变（评估/回测只消费 test 窗）。
+    """
     if fold_set not in FOLD_SETS:
         raise ValueError(f"未知折集 {fold_set!r}，可选 {list(FOLD_SETS)}")
-    return get_fold_v2(fold_name) if fold_set == "v2" else get_fold(fold_name)
+    if train_protocol not in TRAIN_PROTOCOLS:
+        raise ValueError(
+            f"未知训练协议 {train_protocol!r}，可选 {list(TRAIN_PROTOCOLS)}")
+    if fold_set == "v2":
+        return get_fold_v2_for_protocol(fold_name, train_protocol)
+    return fold_for_protocol(get_fold(fold_name), train_protocol)
 
 
 def _acceptance_folds(fold_set: str = "d0") -> tuple[Fold, ...]:
@@ -321,19 +337,29 @@ def _diagnostic_fold_names(fold_set: str = "d0") -> tuple[str, ...]:
     return tuple(fold.name for fold in DIAGNOSTIC_FOLDS)
 
 
-def _resolve_out_root(out_root: str | None, fold_set: str = "d0") -> str:
-    """产物根：显式值优先，否则按折集取默认（d0=logs/walkforward，v2=logs/walkforward_v2）。"""
-    return out_root or DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set]
+def _resolve_out_root(out_root: str | None, fold_set: str = "d0",
+                      train_protocol: str = "expanding") -> str:
+    """产物根：显式值优先，否则按折集 + 协议取默认。
+
+    只有 ``v2`` + ``half_year`` 走独立目录（``logs/walkforward_v2_halfyear``）；
+    ``d0`` 与 ``v2`` + ``expanding`` 保持原默认值（行为零漂移）。
+    """
+    if out_root:
+        return out_root
+    if train_protocol == "half_year" and fold_set in HALF_YEAR_OUT_ROOT_BY_FOLD_SET:
+        return HALF_YEAR_OUT_ROOT_BY_FOLD_SET[fold_set]
+    return DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set]
 
 
 def evaluate_fold(fold_name: str, run: str, *, parquet: str = DEFAULT_PARQUET,
                   out_root: str | None = None, num_workers: int = 4,
                   device: str | None = None, max_windows_per_code: int | None = None,
                   batch_size: int = 512, verify_horizon: bool = True,
-                  fold_set: str = "d0") -> Path:
+                  fold_set: str = "d0",
+                  train_protocol: str = "expanding") -> Path:
     """在 fold 的 test 窗导出 preds.npz（4 键），并做 horizon 自证。"""
-    fold = _resolve_fold(fold_name, fold_set)
-    out_root = _resolve_out_root(out_root, fold_set)
+    fold = _resolve_fold(fold_name, fold_set, train_protocol)
+    out_root = _resolve_out_root(out_root, fold_set, train_protocol)
     run_path = Path(run)
     if not run_path.is_file():
         raise FileNotFoundError(f"checkpoint 不存在: {run_path}")
@@ -641,7 +667,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
                   primary_threshold: int = 600,
                   st_filter: bool = False,
                   st_filter_db: str = DEFAULT_ST_FILTER_DB,
-                  st_filter_lookback_days: int = DEFAULT_ST_FILTER_LOOKBACK_DAYS) -> Path:
+                  st_filter_lookback_days: int = DEFAULT_ST_FILTER_LOOKBACK_DAYS,
+                  train_protocol: str = "expanding") -> Path:
     """在 fold 的 test 子窗口跑预注册 §4 全网格，落盘 backtest.json。
 
     ``price_basis``：
@@ -670,8 +697,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         raise ValueError(f"price_basis must be 'raw' or 'adjusted', got {price_basis!r}")
     if fee_mode not in FEE_MODES:
         raise ValueError(f"fee_mode must be one of {FEE_MODES}, got {fee_mode!r}")
-    fold = _resolve_fold(fold_name, fold_set)
-    out_root = _resolve_out_root(out_root, fold_set)
+    fold = _resolve_fold(fold_name, fold_set, train_protocol)
+    out_root = _resolve_out_root(out_root, fold_set, train_protocol)
     fold_dir = Path(out_root) / fold.name
     fold_dir.mkdir(parents=True, exist_ok=True)
     npz = Path(preds_path) if preds_path else fold_dir / "preds.npz"
@@ -854,6 +881,9 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         # 与 execution.st_policy / states_gate（执行层 ST 名册）是两个不同的东西。
         "st_filter": st_payload,
     }
+    if train_protocol != "expanding":
+        # 仅非默认协议追加身份字段：expanding 产物保持既有字节结构不变。
+        payload["train_protocol"] = train_protocol
     if thresholds:
         # 显式阈值仅覆盖 target 网格；rolling 仍是全量 top_n 网格。
         payload["thresholds"] = [int(t) for t in dict.fromkeys(thresholds)]
@@ -1206,7 +1236,8 @@ def _neighborhood_pass(payload: dict, mode: str, *, fold_set: str = "d0",
 
 def summarize(out_root: str | None = None, fold_set: str = "d0", *,
               neighborhood_band: int = 5, primary_threshold: int | None = None,
-              allow_frozen_write: bool = False) -> dict:
+              allow_frozen_write: bool = False,
+              train_protocol: str = "expanding") -> dict:
     """扫验收折 backtest.json，计算预注册 §5 的 10 条判据并打印矩阵。
 
     ``fold_set``：
@@ -1225,7 +1256,7 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
     """
     if fold_set not in FOLD_SETS:
         raise ValueError(f"未知折集 {fold_set!r}，可选 {list(FOLD_SETS)}")
-    out_root = _resolve_out_root(out_root, fold_set)
+    out_root = _resolve_out_root(out_root, fold_set, train_protocol)
     acceptance_folds = _acceptance_folds(fold_set)
     acceptance_names = _acceptance_fold_names(fold_set)
     diagnostic_names = _diagnostic_fold_names(fold_set)
@@ -1508,6 +1539,10 @@ def _build_parser() -> argparse.ArgumentParser:
                         "static=固定最新费率（仅复现旧对照）")
     p.add_argument("--fold-set", choices=FOLD_SETS, default="d0",
                    help="折集：d0=历史 D0 折表（默认）；v2=新一代 10 折（F1–F10）")
+    p.add_argument("--train_protocol", choices=list(TRAIN_PROTOCOLS), default="expanding",
+                   help="训练窗协议（决定 train_start 与默认产物根）：expanding（默认，历史口径）"
+                        "/ half_year（v2+half_year 默认写 logs/walkforward_v2_halfyear）。"
+                        "评估/回测只消费 test 窗，故 test 数字与协议无关")
     p.add_argument("--thresholds", type=int, nargs="+", default=None,
                    help="显式退出阈值列表（rank > threshold 触发卖出）；固定 "
                         "target_size=100、sell_buffer=阈值-100。不给时用既有 18 点网格")
@@ -1540,7 +1575,8 @@ def main(argv: list[str] | None = None) -> int:
             summarize(args.out_root, fold_set=args.fold_set,
                       neighborhood_band=args.neighborhood_band,
                       primary_threshold=args.primary_threshold,
-                      allow_frozen_write=args.allow_frozen_write)
+                      allow_frozen_write=args.allow_frozen_write,
+                      train_protocol=args.train_protocol)
         except FrozenPathWriteError as exc:
             print(f"[error] {exc}", file=sys.stderr)
             return 2
@@ -1556,7 +1592,8 @@ def main(argv: list[str] | None = None) -> int:
                           max_windows_per_code=args.max_windows_per_code,
                           batch_size=args.batch_size,
                           verify_horizon=not args.no_verify_horizon,
-                          fold_set=args.fold_set)
+                          fold_set=args.fold_set,
+                          train_protocol=args.train_protocol)
         except PredictionHorizonError as exc:
             print(f"[error] horizon 自证失败: {exc}", file=sys.stderr)
             return 2
@@ -1569,7 +1606,8 @@ def main(argv: list[str] | None = None) -> int:
                       thresholds=args.thresholds,
                       primary_threshold=args.primary_threshold,
                       st_filter=args.st_filter, st_filter_db=args.st_filter_db,
-                      st_filter_lookback_days=args.st_filter_lookback_days)
+                      st_filter_lookback_days=args.st_filter_lookback_days,
+                      train_protocol=args.train_protocol)
     return 0
 
 

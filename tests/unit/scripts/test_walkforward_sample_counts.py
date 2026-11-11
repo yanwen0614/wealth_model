@@ -97,11 +97,21 @@ class TestFoldSetSelection(unittest.TestCase):
         args = parser.parse_args(["--parquet", "x.parquet", "--fold-set", "v2"])
         self.assertEqual(args.fold_set, "v2")
 
-    def test_v2_folds_resolve_to_ten_folds_from_2015_07_01(self):
-        folds = resolve_folds("v2", protocol="half_year")
+    def test_v2_expanding_folds_start_2015_07_01(self):
+        folds = resolve_folds("v2", protocol="expanding")
         self.assertEqual([fold.name for fold in folds], [f"F{i}" for i in range(1, 11)])
         for fold in folds:
             self.assertEqual(fold.train_start, "2015-07-01", fold.name)
+
+    def test_v2_half_year_folds_follow_protocol(self):
+        """v2 折表按协议派生：half_year 下 train_start = train_end 前 6 个日历月。"""
+        from scripts.research.walkforward_folds import half_year_train_start
+
+        folds = resolve_folds("v2", protocol="half_year")
+        self.assertEqual([fold.name for fold in folds], [f"F{i}" for i in range(1, 11)])
+        for fold in folds:
+            self.assertEqual(fold.train_start, half_year_train_start(fold.train_end),
+                             fold.name)
 
     def test_d0_folds_resolve_still_uses_protocol(self):
         folds = resolve_folds("d0", protocol="expanding")

@@ -27,8 +27,8 @@
 | 脚本 | 作用 | 主要产物 |
 |---|---|---|
 | `walkforward_folds.py` | **D0 折集**定义与一致性校验（`train_end < val_start <= val_end < test_start <= test_end`）；纯定义，不训练不读数据 | `logs/walkforward/folds.json` |
-| `walkforward_folds_v2.py` | **v2 折集**定义与一致性校验：10 折、`TRAIN_START_V2=2015-07-01` expanding、test 覆盖 `2020-10-01~2025-09-30`、`MIN_PASS_FOLDS_V2=8`、`D0_TO_V2={F1..F8→F3..F10}`；只复用 `Fold` dataclass，不改 D0 常量 | 终端表（无落盘） |
-| `walkforward_sample_counts.py` | 训练样本量实测（不训练、不读特征）；`--fold-set` 选折表，`--protocol` 仅对 d0 生效 | `--out` 指定 JSON（缺省打印终端表） |
+| `walkforward_folds_v2.py` | **v2 折集**定义与一致性校验：10 折、test 覆盖 `2020-10-01~2025-09-30`、`MIN_PASS_FOLDS_V2=8`、`D0_TO_V2={F1..F8→F3..F10}`。`FOLDS_V2` 常量是 expanding 历史身份（`TRAIN_START_V2=2015-07-01`）；`folds_v2_for_protocol("half_year")` 派生半年训练窗（`train_start=half_year_train_start(train_end)`），val/test 与 expanding 逐位相同 | 终端表（`--protocol` 可打印两套窗） |
+| `walkforward_sample_counts.py` | 训练样本量实测（不训练、不读特征）；`--fold-set` 选折表，`--protocol` 对 d0 与 v2 均生效 | `--out` 指定 JSON（缺省打印终端表） |
 | `walkforward_train.py` | 按折训练单模型；早停指标为 val RankIC（非 `Trainer` 的 val loss）；`--all` 串行跑全折；支持 `--fold-set` | `logs/walkforward{,_v2}/F{k}/run_s{seed}/`（`best_model.pth` / `config.json` / `epoch_metrics.json` / `run_identity.json`） |
 | `walkforward_eval.py` | 导出 test 窗 preds 并跑 §4 参数网格；`--summary` 计算 §5 十条判据；`--fold-set` 分档阈值与 #7/#8 口径（#8 在 v2 用平均秩 Spearman + 留一法，D0 保持跨折均值含本折 + 序位秩） | `F{k}/preds.npz` / `preds_meta.json` / `backtest.json`，`summary.json` |
 | `walkforward_actions.py` | 原始价执行上下文：ST 名册（`history_status`）、除权参考价（`forward_factor` 观测跳变）、公司行动（`dividend` 表）；因子跳变只作异常检测——表内比例冲突的事件**隔离**（`isolated_events`），不生成权益。现金分红为**税前**（未实现股息红利差别化个税），比例量化误差 0.005/股 ⇒ 100 股最多 0.5 股。`history_status` 是**异常事件子集 + per-code touch 水位**，缺行不可解释为正常；名册覆盖与门禁口径见 `docs/research/state_gate_20261105.md` | 由 `walkforward_eval` 写入 `backtest.json` 的 `execution` 段 |
@@ -45,9 +45,11 @@
 
 - `d0`：`walkforward_folds.py` 的 10 折（`TRAIN_START=2013-01-01`，验收只用 F1–F8，F9/F10 为诊断折）；
   产物根 `logs/walkforward*`；判据阈值 7/8、#7 用一阶邻居、#8 用「跨折均值含本折」。
-- `v2`：`walkforward_folds_v2.py` 的 10 折（`TRAIN_START_V2=2015-07-01` expanding，**10 折全为验收折**）；
-  **只支持 `expanding` 协议**（传 `half_year` 会显式报错）；产物根 `logs/walkforward_v2*`；
-  判据阈值 8/10、#7 用显式阈值局部带、#8 用留一法且要求 10 折齐备。
+- `v2`：`walkforward_folds_v2.py` 的 10 折（**10 折全为验收折**），支持两套训练窗协议：
+  - `expanding`（默认，历史身份）：`train_start=2015-07-01` 膨胀到 `train_end`；产物根 `logs/walkforward_v2*`；
+  - `half_year`：`train_start=half_year_train_start(train_end)`（`train_end` 前 6 个完整日历月），
+    `val`/`test` 与 expanding 逐位相同；产物根整体切到 `logs/walkforward_v2_halfyear*`（与 expanding 完全隔离）。
+  两套协议判据阈值同为 8/10、#7 用显式阈值局部带、#8 用留一法且要求 10 折齐备。
 - 两套协议的指标**不可混用、不可换算**；除同 test 窗配对比较外不得混列一张对比表。
 
 > **`walkforward_continuous.py` 无 `--fold-set`**：其 `fold_slices` 标签与 `benchmark_declared_span`
