@@ -81,6 +81,13 @@
   - **#1 ❌ / #2 ❌ / #3 ✅**。
   - **与 expanding F3 对照**：expanding 年化 −20.97% / **超额 +6.25pp**（跑赢基准但绝对亏损）；half_year 超额 **−0.36pp**（连基准都没跑赢）。方向：half_year 在此折**更差**。
   - **当前 half_year 进度：通过 2/3（F1✅ F2✅ F3❌）**。
+- **F4 训练完成（2026-11-12 01:28:24）**：`best_epoch=15`、**best_score=0.089315**（half_year 至今最高，F1 0.0513/F2 0.0100/F3 0.0203）；infer/bt 进行中。
+- **协议身份 fail-open 收口已合入 main（`6b62362` merge `feat/ident-guard` @ `9349949`）**：
+  - 反例 1：显式 `train_protocol` 分支新增**三字段交叉校验**（`train_window.start/end` 必须等于 `fold.train_start/train_end`），错配 raise。
+  - 反例 2：`is_known_historical_expanding_path` 由 `startswith("walkforward")` 收紧为 `LEGACY_EXPANDING_ROOTS` **14 项白名单精确匹配**（实测覆盖全部真实 expanding 根，两个 `walkforward_v2_halfyear*` 正确排除）；`legacy_expanding_root=True` 不再单独生效。
+  - 真实产物回归：166 项、**修复前后同为 8 项 raise 且是同一批**（7 个 `seed_robust*` + `logs/relative/run_20261026_100509/run_identity.json`）；这 8 项本来就没有任何协议字段（`train_protocol=None`、`fold` 为字符串或 None），fail-closed 正确，**非误杀**。
+  - main 上 `test_protocol_identity` **44 项 OK**。
+
     → 两折方向相反，**不能**从 F1 单折外推「half_year 十折更差」。
   - **F1/F2 两折合计：2/2 通过 #1/#2/#3**。
 - **待办**：F2 infer+bt 后启动 F3–F10（逐折串行，预计 13–33 h）；十折完成后需跑 `--summary` 计算判据，届时才能回答「half_year 是否达 8/10」。
