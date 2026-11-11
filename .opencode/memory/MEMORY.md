@@ -35,6 +35,14 @@
      - **验收点 ①② 亦不能称通过（2026-11-11 20:25 巡检 P1，源码级可触发）**：当前只是**默认值隔离**，不是**拒绝保护**。`walkforward_train.resolve_out_root` 对显式 `out_root` **无条件返回**（零校验）；`train_fold` L424-425 构造 `out_root/F1/run_s42`，L481 `mkdir(exist_ok=True)` 不查旧身份，L654 直接覆盖 `run_identity.json`。实测：`resolve_out_root('v2','half_year','logs/walkforward_v2')` 与 expanding 返回**同一路径**，故 `--fold-set v2 --train_protocol half_year --out-root logs/walkforward_v2` 会静默写入原 expanding 目录。`v2_pipeline.resolve_roots` 对显式值同样无条件覆盖。新增 `TestOutRootIsolation` 只有正例（默认不同/允许 custom），**缺负例拒绝**。**要求**：写入前做目的地身份核验 —— 拒绝 half_year→历史 expanding 根、拒绝 expanding→half_year 根、拒绝任何协议→非空无身份未知目录；**允许** expanding→历史 expanding 根（零漂移）与空/不存在目录。  4. **旧默认 xpanding 兼容**（old_set=d0、old_set=v2+xpanding 行为零漂移）。
 
 
+- **产物协议身份的实测事实（2026-11-11，纠正「历史产物都缺字段」的错误认知）**：
+  - **v2 expanding `logs/walkforward_v2/F*/run_s42/run_identity.json` 明确有 `train_protocol="expanding"`**，另含 `fold_set="v2"`、完整 `fold`（7 日期）、`train_window`/`val_window`/`test_window`、`git_head`、`train_script_sha256`、`n_train`、`best_epoch`。
+  - **D0 half_year `run_identity.json` 明确有 `train_protocol="half_year"`**，`train_window` 恰为 6 个完整日历月；但其 `fold_set` **缺失**。
+  - **缺 `train_protocol` 的只有 `backtest.json`**（回测层），它有 `fold_set` 与 `fold.train_start`。
+  - 故**权威溯源应读 `run_identity.json` 的 `train_protocol`+`fold`+`train_window` 三元组**；`backtest.json` 的协议字段是 CLI 新写入的自描述，**不得用于历史产物溯源**（否则自证循环）。
+  - **历史兼容凭据必须是可核内容**（`train_protocol` 字段，或 `fold_set`+完整 fold 窗+`train_start` 符合该折集 expanding+`train_window` 自洽），**不得**仅凭目录名或「缺字段」兜底；且该兼容**只说明窗口身份，不证明代码版本等价**。
+  - 下游 summary/backtest 等层**不得**把「缺协议标记」一概视为 expanding；溯源不到 → fail-closed。
+
 ### 验收判据口径
 - **D0（8折）**：分母F1–F8，`MIN_PASS_FOLDS=7`（7/8）。
 - **v2（10折）**：分母10折，`MIN_PASS_FOLDS=8`（8/10）。两套不可换算。
