@@ -55,6 +55,16 @@
 - **训练已启动（21:38）**：tmux session `hy`，启动器 `tmp/halfyear_run.ps1`（train→infer→bt，严格退出码，台账 `tmp/halfyear_ledger.tsv`）。F1 于 21:40 进入训练，`n_train=375,645`、验证集 114 标签日、CUDA。产物 `logs/walkforward_v2_halfyear/F1/run_s42/`。
 - **参数**：`bs1024 / lr 1.2e-3 / workers 2 / seed 42`（与 v2 主档一致，便于同 test 窗对照）。
 - **out-root**：训练 `logs/walkforward_v2_halfyear`；推理 `logs/walkforward_v2_halfyear_fullcalendar`。**不覆盖任何 expanding 产物**。
+- **F1 已完成（2026-11-11 23:5x）**：首个 half_year 折级结果。
+  - 窗口：train `2019-10-01~2020-03-31`（恰半年）、val `2020-04-01~2020-09-30`、test `2020-10-01~2021-03-31`。
+  - 年化 **+39.2162%**、累计 +17.3464%、**超额 +22.3094pp**、Sharpe 1.2149、最大回撤 14.99%、peak_holdings=10、periods=117。
+  - **税后**（20% 毛股息上界，gross=440 元 → 仅 0.0088pp）：税后累计 +17.3376%、**税后年化 +39.1947%**。
+  - **#1 ✅ / #2 ✅ / #3 ✅（positions 口径）**。
+  - `fee_mode=historical`（交易费 7,595.59 已扣）、`stale_mark_count=0`、退市/停牌 0。
+  - **门禁未解除**：`st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`。
+  - **单折不可外推**：expanding 下 F1 是最高折（+123.67pp），失败折在 F3/F6/F8/F10；half_year 的失败折身份**未知**。
+- **已修 preds_meta 溯源缺陷（`2a2c177`）**：`identity_protocol` 原先在读取显式 `train_protocol` **之前**就因 `fold` 是字符串而 raise，导致 half_year 回测 exit=1。修复后改为「`train_identity`/显式协议优先，仅靠窗口反推时才要求 `fold` 为对象」。实测真实产物 6 组判定：halfyear+half_year PASS、halfyear+expanding RAISE、v2exp+expanding PASS、v2exp+half_year RAISE。
+- **台账说明**：`tmp/halfyear_ledger.tsv` 中 F1 的 `bt` 行仍是首次失败的 `exit=1` 记录（修复后手工重跑成功，未补写台账）。
 - **待办**：F2–F10 尚未启动（逐折串行，预计 13–33 h）；十折完成后需跑 `--summary` 计算判据，届时才能回答「half_year 是否达 8/10」。
 
 ### 验收判据口径
