@@ -142,9 +142,33 @@ occupied(day) = { code : positions[code] > 0 }
   - `scope_daily_decision`：逐日决策时状态（当日最后一条非 SNAPSHOT 的 `post_state`，
     当日无订单则退回该日第一条 SNAPSHOT；与 `gate1_compare.occupied_codes_at_decision`
     同语义）。
-- **F1 实测（2026-11-12，half_year 折，half_year preds，原始价链路）**：594 事件
-  （fill 116 / snapshot 244 / submitted 117 / terminal 117），三个口径并集峰值均为
-  **10**、`union > 10` 为 **0**、`union != positions` 为 **0**。与既有 F10 单折结论
-  （§3.2 等价于 positions）同形。
-- **边界**：这仍是「该 ledger 记录的事件序列上未观测到 > 10」，不构成任意时刻的一般
-  性证明；也未覆盖其余未重跑的折。
+
+### 7.1 `validity` 语义（fail-closed：只有 `"ok"` 才能解读峰值）
+
+脚本输出顶层 `validity` 字段，只有 `validity == "ok"` 时三个 scope 的 `peak_union`
+才有意义；否则统计量一律为 `null`（**不是 0**），`states` 为空，CLI 退出码为 3。
+
+| `validity` | 含义 | 统计量 |
+|---|---|---|
+| `ok` | 每个事件的 `pre_state`/`post_state` 均有三个 bucket（**允许空 `{}`**），所有 `shares` 为有限非负数 | `peak_union` / `n_union_gt_max_holdings` 有值 |
+| `empty` | ledger 有 0 个事件 | `null`，`problems` 说明空证据不能读成并集 0 |
+| `incomplete` | 缺必要 state/bucket、bucket 类型错误、`shares` 为字符串/NaN/inf/负数、正股权益缺 `instrument_id` 等 | `null`，`problems` 逐条给出行号与字段 |
+
+- **区分「字段缺失」与「字段存在但为空」**：真实 ledger 的空 bucket `{}` 合法（代表无
+  持仓/无锁定），不报错；只有 `positions`/`locked`/`unlisted_entitlements` 键本身不存在、
+  或 `pre_state`/`post_state` 缺失才判 `incomplete`。
+- 此前版本把缺失 state 当空 dict、把 `shares` 转换异常 `continue` 吞掉，会静默返回
+  `union=0 / violations=0`——那等于用缺失证据得出「通过」，不能作为判据 #3 依据。
+- **F1 smoke 实测（2026-11-12，half_year 折，half_year preds，原始价链路）**：594 事件
+  （fill 116 / snapshot 244 / submitted 117 / terminal 117），`validity="ok"`，三个口径
+  并集峰值均为 **10**、`union > 10` 为 **0**、`union != positions` 为 **0**。与既有 F10
+  单折结论（§3.2 等价于 positions）同形。
+- **边界（三重）**：
+  1. `validity == "ok"` 只说明**这份 ledger 自身结构完整**，不涉及引擎语义；
+  2. 峰值是**条件性统计**——它还要求 ledger 对该 fold / 日期范围 / 策略配置的**覆盖完整**，
+     而覆盖完整性本脚本不检验，须另行证明；
+  3. 上面 F1 的 10 是 **`tmp/` 下的一次冒烟**（`D:\code\cnn_wt_ledger\tmp\ledger_smoke\`），
+     **不是正式归档证据**；其原始 ledger / 三份 `backtest.json` / 模型身份已复制到
+     `D:\code\cnn_evidence\ledger_c3_20261112\`（`MANIFEST.md` 明写「冒烟证据，非正式归档」），
+     该目录的 `validity="ok"` 同样只代表结构完整。§7 全部结论仍是「该 ledger 记录的事件序列上
+     未观测到 > 10」，不构成任意时刻的一般性证明，也未覆盖其余未重跑的折。
