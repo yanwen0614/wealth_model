@@ -16,6 +16,16 @@
 - **后果**：任何把 `true_ret` 当绝对收益的分析（等权全市场收益、市场结构、绝对涨跌）**全部无效**；decile/top-10/IC 等**相对**指标不受影响但都是 excess 刻度。
 - 标签 NaN **不等于**停牌/退市，只表示该 code-day 无可用标签。
 
+### **训练协议缺口：v2 用 expanding，不满足 objective 的「半年训练」要求（2026-11-11 核实，重要）**
+- objective 验收标准第 3 条明确要求：**滚动验证的窗口是半年**，「用半年的数据做 early stop 然后用半年的数据做测试」。
+- 实测两套协议的训练窗：
+  - **D0（`train_protocol=half_year`）**：每折训练窗恰为半年，如 `F1: 2020-10-01~2021-03-31`、`F2: 2021-04-01~2021-09-30`（`run_identity.json` 逐折核实）。**符合要求**。结果：联合 **5/8**。
+  - **v2（`expanding`）**：`TRAIN_START_V2="2015-07-01"` 起扩张，训练窗 **5.25~9.25 年**（F1 最短、F10 最长）。**不符合「半年训练」要求**。结果：联合 **6/10**。
+- **代码层硬限制**：`walkforward_train.py` L385-390 明确 `fold_set=="v2"` 时 `protocol != "expanding"` 直接 `raise ValueError`；`walkforward_folds_v2.py` L47 注释「v2 训练窗恒为 expanding，协议固定，不接受 half_year 派生」。
+- **`half_year` 协议本身已实现**（`walkforward_folds.py` L65 `TRAIN_PROTOCOLS=("expanding","half_year")`，`half_year_train_start(train_end, months=6)`），只是 v2 折集不接受它。
+- **后果**：**主结论 6/10 出自 expanding 协议**，与 objective 要求的半年训练协议不同。若严格按 objective 解读，当前**没有**在 v2 十折 × half_year 上的结果；D0 的 5/8 是 half_year 但目前只有 8 折（half_year × v2 十折未跑）。
+- **不得**把 v2 的 6/10 当作「满足半年训练验收标准」的结果。
+
 ### 验收判据口径
 - **D0（8折）**：分母F1–F8，`MIN_PASS_FOLDS=7`（7/8）。
 - **v2（10折）**：分母10折，`MIN_PASS_FOLDS=8`（8/10）。两套不可换算。
