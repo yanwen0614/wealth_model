@@ -981,4 +981,20 @@ v2 的因果性审计见 `causality_audit_v2_20261109.md`：**19 项检查覆盖
   `walkforward_eval.py` 的 hash 不对应任何已提交 blob，该文件快照内容不可复原。
 - 详见 `walkforward_v2_results_20261110.md` §8.1。本节不改动 §1–§9 与 10.1–10.6 的任何数值。
 
+### 10.8 判据 #3 并集与 #1 税后上界、未通过折分类（2026-11-11）
+
+- **#3 并集**：仅 F10 单折有逐笔 ledger（`D:\code\cnn_wt_batch\logs\gate1\A_baseline_v2\ledger.jsonl`，744 事件）。
+  实测并集峰值 10、超限 0，且 **`union == positions` 在 1,488/1,488 个状态成立**
+  （`locked ⊆ positions` 零例外；`unlisted` 正股数条目全指向已持有 `603737.SH`）。
+  **不主张十折 #3 PASS**——其余九折无逐笔流水，`peak_holdings` 只是 positions-only 代理。
+  详见 `docs/research/c3_occupancy_union_20261111.md`。
+- **#1 税后上界**：固定原始路径、20% 红利税静态扣款（累计税负占初始 NAV，再按 `242/periods` 年化）。
+  上界下 #1 仍 8/10（F3 0.000pp、F6 0.348pp 远小于亏损）、#2 仍 8/10，联合账面 6/10 不变。
+  **不是真实税后收益**：整手约束、延迟税追扣、现金税改变买入路径均未建模。详见 `docs/research/tax_upper_bound_20261111.md`。
+- **未通过折分类**：四个未通过折为描述性两向——#1 败于基准下跌半年（F3/F6，均跑赢但绝对亏）、
+  #2 败于基准强涨半年（F8/F10）。**从 6/10 到 8/10 任意 2 折翻转即达标**，不存在「必须双向修补」约束。
+  F8 的 169 个 top-10 NaN slot = 尾窗 110（11 零标签日 × 10，机械常数）+ 有标签日 59
+  （6 只 code 自身 kline 在 11 交易日内终止，标签窗口越界；**NaN ≠ 停牌/退市**）。
+  详见 `docs/research/failure_mode_split_20261111.md`。
+
 
