@@ -1008,3 +1008,38 @@ v2 的因果性审计见 `causality_audit_v2_20261109.md`：**19 项检查覆盖
 - 详见 `walkforward_v2_results_20261110.md` §8.2。本节不改动 §1–§9 与 10.1–10.8 的任何数值。
 
 
+
+### 10.10 v2 折集 × half_year 训练协议十折已跑完（2026-11-12）
+
+- objective 验收标准第 3 条要求的「半年训练 + early stop + 半年测试」协议**已实际跑完十折**：
+  训练窗逐折恰 6 个月（`half_year_train_start(train_end)` 派生，`half_year_ok=10/10`），
+  产物根 `logs/walkforward_v2_halfyear/`（训练 + 回测）与 `logs/walkforward_v2_halfyear_fullcalendar/`（推理）。
+- **账面代理口径联合通过 6/10，未达 8/10 → 该条未通过**。`missing_folds=[]`、`complete=true`、
+  `c4_pass_folds=6`、`c4_ok=false`；未通过折为 **F3/F6/F7/F10**（expanding 为 F3/F6/F8/F10）。
+- 逐折账面年化 / 年化超额：F1 +39.2162% / +22.3094pp、F2 +69.7466% / +78.9372pp、
+  F3 −27.5734% / −0.3607pp、F4 +16.0297% / +36.5557pp、F5 +101.1153% / +82.0787pp、
+  F6 −24.2084% / −5.6989pp、F7 −45.5783% / −37.4893pp、F8 +36.5034% / +11.8673pp、
+  F9 +20.5803% / +37.6749pp、F10 +35.2497% / −5.6346pp。
+- 判据实测（target 口径）：#4 **6/10** 不满足；#5 负超额 **4 折**（门槛 ≤3）不满足；
+  #6 剔除最佳折后均值 **+0.153512** 满足；#3 只有 `peak_holdings`（positions 计数）。
+- **#7/#8/#9 的正式结果未测**：预注册 §5.1/§6.1 要求固定 `target_size=100` 并重跑 7 个阈值
+  `{590,595,598,600,602,605,610}`（#7/#9 用局部带 `{595,598,600,602,605}`），
+  half_year 十折**没有**该重跑产物（`backtest.json` 无 `thresholds` 字段）。
+  `summary.json` 里 `c7_neighborhood_all_same_sign=false`、`c8_spearman_mean=−0.116303`、
+  `c9_plateau_range_max=66.7654pp` 是用 `grid.target` 的 **18 点笛卡尔网格**算出的
+  **粗网格诊断**（`n_neighbors=6`、`n_params_used_by_fold=18`），
+  **不得**按字段名宣告为预注册正式判据结果。另注 `c7_*` 语义是「带内符号与主参数一致」，
+  不是「邻域全正」。
+- **双口径进度**：账面 **6/10**；退市股归零敏感性 **5/10**（F8 `002089.SZ` 陈旧估值归零后
+  年化超额 +11.8673pp → −13.3037pp、累计超额 +5.2428pp → −6.1812pp，#1 不翻、#2 翻负）。
+- 与 expanding 十折对照：联合通过数同为 6/10，但训练窗 4.75~9.25 年 vs 恰半年，两套不可互换；
+  half_year 侧的 #8 数值来自 18 点粗网格，expanding 侧为 `null`（7 阈值网格上 F8 常数窗口），
+  两者输入集不同、**不可横比**。
+- **边界不变**：全部为账面代理口径；#1 税后（20% 毛股息静态上界下仍 7/10）与 #3 `ExecutionOccupancy`
+  并集均未测量；`st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`；
+  ST / 行业 PIT / 税务门禁未解除；#10 因果性未正式宣告；F8 依赖退市股陈旧估值，可执行性未证实。
+- **台账真实性**：F1 的 `bt` 在 `halfyear_ledger.tsv` 中只有 `exit=1`（首轮 `preds_meta` 缺陷），
+  修复后手工重跑成功但未补写台账；F1 结果按产物证据采信，不倒写 `exit=0`。
+- 本节不改动 §1–§9 与 10.1–10.9 的任何数值。详见 `docs/research/walkforward_v2_halfyear_results_20261112.md`；
+  证据归档 `D:\code\cnn_evidence\halfyear_10fold_20261112\`（完整副本，含十折权重 / preds / config /
+  epoch_metrics / preds_meta / 启动器 / 台账，源产物未删除）。
