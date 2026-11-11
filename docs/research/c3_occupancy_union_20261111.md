@@ -70,15 +70,16 @@ occupied(day) = { code : positions[code] > 0 }
 |---|---|
 | `locked ⊆ positions` 的状态数 | **1,488 / 1,488**（0 例外） |
 | `union != positions` 的状态数 | **0 / 1,488** |
-| `unlisted_entitlements` 条目总数（跨 1,488 状态） | 3,106（即每状态 1,553 条，多为 0 股存根） |
-| 其中 `shares > 0` 的条目 | **12**（每状态 6 条） |
+| `unlisted_entitlements` 条目总数（跨 1,488 状态求和） | 3,106（`pre_state` 侧累计 1,553 + `post_state` 侧累计 1,553） |
+| 单状态 `unlisted_entitlements` 条目数范围 | **min=0，max=22** |
+| 其中 `shares > 0` 的条目（跨 1,488 状态求和） | **12** |
 | 这些正股数条目指向的 `instrument_id` | **全部为同一只 `603737.SH`** |
 | 「有正股数且该 code 不在 `positions`」的状态数 | **0** |
 
 即：
 
 - `locked` 在本 ledger 上**永远是 `positions` 的子集**（冻结是已持有仓位的冻结部分，不产生新代码）；
-- `unlisted_entitlements` 的 1,553 条里 1,547 条是 `shares=0` 存根，剩余 6 条全指向 `603737.SH`，而该股当时已在 `positions` 中；
+- `unlisted_entitlements` 跨 1,488 状态求和共 3,106 条，其中 3,094 条是 `shares=0` 存根，剩余 12 条（全部指向 `603737.SH` 的同一份权益，每状态最多 1 条正股数条目）——该股当时已在 `positions` 中；
 - 因此本 ledger 的并集口径与 positions 口径**逐状态完全等价**，`union > positions` 的单元数为 0。
 
 示例（`2025-05-30`，唯一的 unlisted 交易日）：`positions` 8 只含 `603737.SH`，`unlisted` 正股数条目 `603737.SH` 840 股 → 并集仍 8 只。
