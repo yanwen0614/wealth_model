@@ -64,6 +64,18 @@
   - **门禁未解除**：`st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`。
   - **单折不可外推**：expanding 下 F1 是最高折（+123.67pp），失败折在 F3/F6/F8/F10；half_year 的失败折身份**未知**。
 - **已修 preds_meta 溯源缺陷（`2a2c177`）**：`identity_protocol` 原先在读取显式 `train_protocol` **之前**就因 `fold` 是字符串而 raise，导致 half_year 回测 exit=1。修复后改为「`train_identity`/显式协议优先，仅靠窗口反推时才要求 `fold` 为对象」。实测真实产物 6 组判定：halfyear+half_year PASS、halfyear+expanding RAISE、v2exp+expanding PASS、v2exp+half_year RAISE。
+- **F1 同 test 窗对照（expanding vs half_year，2026-11-12 实测，重要）**：test 窗完全相同（`2020-10-01~2021-03-31`，基准均 +7.8447%）
+  | 指标 | expanding | half_year | 差 |
+  |---|---:|---:|---:|
+  | 年化 | +140.5724% | +39.2162% | −101.36pp |
+  | 累计 | +52.8697% | +17.3464% | −35.52pp |
+  | 超额 | +123.6655pp | +22.3094pp | −101.36pp |
+  | Sharpe | 3.071 | 1.215 | −1.856 |
+  | 最大回撤 | 14.46% | 14.99% | +0.53pp |
+  - **训练规模差异（关键解释项）**：`n_train` expanding **3,286,831** vs half_year **375,645**（**1/8.75**）；`n_val` 相同 410,120；`best_epoch` 6 vs 8。
+  - **验证集 RankIC**：expanding **0.10601** vs half_year **0.05127**（约一半）。
+  - **不可归因为「训练窗长度」单因素**：样本量、早期停止 epoch、优化轨迹全都不同。
+  - **预警**：half_year 样本仅为 expanding 的 11.4%、信号质量明显下降；若该规律普适，half_year 十折联合通过数可能**低于** expanding 的 6/10，而非更高。**单折不足以定论，须十折齐备后判定**。
 - **台账说明**：`tmp/halfyear_ledger.tsv` 中 F1 的 `bt` 行仍是首次失败的 `exit=1` 记录（修复后手工重跑成功，未补写台账）。
 - **待办**：F2–F10 尚未启动（逐折串行，预计 13–33 h）；十折完成后需跑 `--summary` 计算判据，届时才能回答「half_year 是否达 8/10」。
 
