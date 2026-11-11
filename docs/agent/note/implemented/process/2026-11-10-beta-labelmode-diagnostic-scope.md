@@ -93,8 +93,10 @@ v2 十折协议的判据 #4（联合 ≥8/10）实测 6/10，失败折 F3/F6（�
 - 复现门未过时整个实验判「无效（不复现）」，不产出 H1 判定。
 - `walkforward_train.py` 新增 `--label_mode {excess,absolute}`（默认 `excess`）与
   `build_fold_args(..., label_mode=...)`；`excess` 路径行为由默认值单测 + A 变体复现双重保证。
-- 产物在 `logs/beta_diag/`（gitignored），运行台账 `tmp/beta_diag_ledger.tsv`，
-  逐 epoch 对比 `tmp/epoch_ulp_compare.ps1`，结果报告
+- 产物在 `logs/beta_diag/`（gitignored），运行台账 `tmp/beta_diag_ledger.tsv`、
+  逐 epoch 对比 `tmp/epoch_ulp_compare.ps1`（原始路径为 `tmp/<file>`，worktree 已清理，
+  归档副本见 `D:\code\cnn_evidence\beta_diag_20261111\worktree\tmp\beta_diag_ledger.tsv`
+  与 `D:\code\cnn_evidence\beta_diag_20261111\worktree\tmp\epoch_ulp_compare.ps1`），结果报告
   `docs/research/beta_labelmode_diag_results_20261111.md`。
 - worktree 退役后，上述 gitignored 产物与脚本已归档到 `D:\code\cnn_evidence\beta_diag_20261111\worktree\`
   （逐文件 SHA256 与路径映射见该归档根 `MANIFEST.md`），这是这些证据的当前唯一位置。

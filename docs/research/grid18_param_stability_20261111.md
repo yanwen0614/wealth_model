@@ -4,6 +4,8 @@
 > 每个折 18 个 `(target_size, sell_buffer)` 组合，共 180 个点，全部为已冻结产物
 > 性质：**只读统计**。不产生新的回测，不重跑训练，不占用 GPU
 > 主档：`target_size=100, sell_buffer=500`（`primary.target`，与网格内对应点逐位相等）
+> **证据可用性**：本文的分析脚本（`tmp/grid18_*.py`）随 worktree 清理已丢失、未归档；
+> 输入数据（冻结 `backtest.json`）未丢失，数值可按 §6 方法重算。详见 §6。
 
 ---
 
@@ -355,17 +357,23 @@ F10 单折、`target_size=100, sell_buffer=500`，三个 seed 的 `primary.targe
 
 ## 6. 复现
 
-只读脚本位于本 worktree 的 `tmp/`（不入库）：
+> **证据可用性**：本节列出的五个分析脚本（`tmp/grid18_*.py`）**随 worktree 清理已丢失**，
+> 未归档，**当前无法运行**。这是「分析脚本丢失」，**不是「输入数据丢失」**——数值源是
+> 已冻结的 `logs/walkforward_v2_core013_fullcalendar_bt/F1..F10/backtest.json`（`grid.target` 数组），
+> 该目录仍在且未改变，因此本文全部数值可按 §6 描述的方法重新实现并重算得到。
+> 本文 §0–§5 的方法与数值表仍是当时的有效记录；重新实现不保证与当时逐位一致。
+>
+> 只读脚本原位于当时 worktree 的 `tmp/`（不入库）：
 
 ```
-tmp/grid18_extract.py     逐折 18 点抽取 + 逐折汇总 + 全部数值打印
-tmp/grid18_secondary.py   联合判定逐点重算、平均秩名次、buffer/target_size 汇总
-tmp/grid18_crosscheck.py  主档 ↔ 网格点 ↔ 邻域 600 点逐位一致性
-tmp/grid18_stats3.py      极差分解、换手分布、折内主档指标
-tmp/grid18_merged.py      生成 §2 的 180 行表
+tmp/grid18_extract.py     逐折 18 点抽取 + 逐折汇总 + 全部数值打印（脚本已丢失，见上方声明）
+tmp/grid18_secondary.py   联合判定逐点重算、平均秩名次、buffer/target_size 汇总（脚本已丢失）
+tmp/grid18_crosscheck.py  主档 ↔ 网格点 ↔ 邻域 600 点逐位一致性（脚本已丢失）
+tmp/grid18_stats3.py      极差分解、换手分布、折内主档指标（脚本已丢失）
+tmp/grid18_merged.py      生成 §2 的 180 行表（脚本已丢失）
 ```
 
-运行方式（不训练、不回测）：
+运行方式（不训练、不回测）——**下面命令当前无法运行**（脚本缺失），仅记录当时入口：
 
 ```
 $env:PYTHONPATH='.'

@@ -2,7 +2,8 @@
 
 > 计划依据：`NEXT_EXPERIMENT_PLAN.md` §8.2「头部排序和持有期诊断——先不训练」。
 > 本文只是**信号诊断**，不构成训练实验，也不构成验收结论。
-> 全部数字来自 `logs/head_diagnosis/`；重算脚本在 `tmp/head_diag_*.py`。
+> 全部数字来自 `logs/head_diagnosis/`；重算脚本在 `tmp/head_diag_*.py`（**脚本未保留**，
+> `tmp/` 不入库，当前不存在；数字仍以 `logs/head_diagnosis/` 产物为准）。
 
 ## 0. 结论先行
 

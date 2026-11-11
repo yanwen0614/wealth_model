@@ -4,7 +4,7 @@
 > 第一层：固定当前 F1 预测（`logs/walkforward_d0/F1/preds.npz`，502da84 之后半年训练模型），
 > 只变执行/费用口径。**不训练**。
 >
-> 复现：
+> 复现（命令可直接运行；`--out tmp/f1attr/attribution.json` 是输出路径，目录不存在时会由脚本创建）：
 > ```
 > uv run --project . python -m scripts.research.f1_execution_attribution \
 >     --parquet Z:/dev/train_data_t1_v2/train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet \

@@ -4,6 +4,10 @@
 `PRAGMA query_only=ON`），代码源 `D:/code/quant`（与 `D:/code/cnn_full_20260905/quant` 同源）。
 本轮不改 quant 仓、不改 `data/`/`training/`/`config/`，临时脚本在 `tmp/gate/`。
 
+> **复现状态说明**：`tmp/gate/` 下的探针脚本（`probe_gate_real.py`、`smoke_ctx_gate.py` 等）
+> **未保留**（`tmp/` 不入库），目录当前不存在。下文对 `tmp/gate/*` 的路径引用是当时的记录，
+> 不构成当前可执行的复现入口；审计方法与数值结论仍是有效记录。
+
 ## 1. 结论摘要
 
 | 问题 | 结论 |

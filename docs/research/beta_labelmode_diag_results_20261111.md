@@ -4,6 +4,7 @@
 - 分支：`feat/beta-diag`（worktree `D:\code\cnn_wt_beta`，已退役），基线提交 `61c9c87`
 - 预注册：`docs/research/beta_labelmode_diag_prereg_20261110.md`（v1.2）
 - 产物：原 `logs/beta_diag/{A,B}_{train,infer,bt}/`；运行台账原 `tmp/beta_diag_ledger.tsv`
+  （归档副本 `D:\code\cnn_evidence\beta_diag_20261111\worktree\tmp\beta_diag_ledger.tsv`）
 - **当前证据位置（worktree 已退役，产物为 gitignored）**：`D:\code\cnn_evidence\beta_diag_20261111\`
   （`worktree\logs\beta_diag\…`、`worktree\tmp\…`），含逐文件 `SHA256SUMS.csv` 与 `MANIFEST.md` 路径映射
 - 性质：**开发期 / 事后选折诊断（post-hoc fold-selected diagnostic）**，不是干净 OOS
@@ -81,7 +82,8 @@
 
 **结论：复现通过（全部 0 ULP）。**
 
-逐 epoch 对比（每个训练结束后立即执行，`tmp/epoch_ulp_monitor.log`）：
+逐 epoch 对比（每个训练结束后立即执行，`tmp/epoch_ulp_monitor.log`；原始路径，
+归档副本 `D:\code\cnn_evidence\beta_diag_20261111\worktree\tmp\epoch_ulp_monitor.log`）：
 
 - F3：13/13 epoch 的 `train_loss`/`val_loss`/`val_rank_ic` **全部 0 ULP**。
 - F8：13/13 epoch **全部 0 ULP**。

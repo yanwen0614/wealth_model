@@ -168,9 +168,12 @@ F3/F8/F10 是**看过 v2 十折结果后按失败挑选**的。因此本轮是**
 - 同一 GPU **顺序**执行训练，不并发重训争显存；**不更新共享 venv**（不改依赖、不 `uv sync`、不 `uv run`）。
 
 **E. 运行台账**
-每次训练启动落一条台账（`tmp/beta_diag_ledger.tsv`），字段：
+每次训练启动落一条台账（`tmp/beta_diag_ledger.tsv`，原始路径；worktree 已清理，归档副本见
+`D:\code\cnn_evidence\beta_diag_20261111\worktree\tmp\beta_diag_ledger.tsv`），字段：
 `命令全文` / `任务名(折+变体)` / `启动时间` / `PID` / `退出码` / `日志路径` / `产物路径`。
-退出码由启动作业（`tmp/run_train.ps1` / `tmp/queue_driver.ps1` 的 `Start-Process -PassThru`）
+退出码由启动作业（`tmp/run_train.ps1` / `tmp/queue_driver.ps1` 的 `Start-Process -PassThru`；
+归档副本见 `D:\code\cnn_evidence\beta_diag_20261111\worktree\tmp\run_train.ps1` 与
+`D:\code\cnn_evidence\beta_diag_20261111\worktree\tmp\queue_driver.ps1`）
 在子进程真正结束后写入；等待方（另一条队列）只读取台账，**不得补写**。
 判活时同时检查：① `tmux list-panes -t <sess> -F "#{pane_dead} #{pane_dead_status}"`；
 ② 台账该任务 PID 是否仍在（`Get-Process -Id`）；③ 日志 mtime/内容是否推进；④ 产物是否落盘。
@@ -194,7 +197,8 @@ F3/F8/F10 是**看过 v2 十折结果后按失败挑选**的。因此本轮是**
 | **`best_epoch` 不同但两指标逐位相同** | 允许继续，但必须记录 `best_epoch` 差异与实际 `epochs_run` |
 | **缺产物 / 对照文件缺失** | 视为未通过复现门（`unknown`），停链报告 |
 
-判定实现：`tmp/queue_driver.ps1` 的 `Test-Repro` 用 `DoubleToInt64Bits` 计算 ULP 距离，
+判定实现：`tmp/queue_driver.ps1`（原始路径；worktree 已清理，归档副本见
+`D:\code\cnn_evidence\beta_diag_20261111\worktree\tmp\queue_driver.ps1`）的 `Test-Repro` 用 `DoubleToInt64Bits` 计算 ULP 距离，
 逐折逐字段输出 `A` 值、`v2` 值、差值、ULP 距离与 ok 布尔，并在 `best_epoch` 不同时打印
 `REPRO <fold> NOTE`。**不得**用 0.10pp 之类业务容差作为「是否复现」的标准；0.10pp 量级
 只允许出现在结果分类的经济差异讨论里（本实验实际未使用该阈值）。
@@ -207,7 +211,9 @@ F3/F8/F10 是**看过 v2 十折结果后按失败挑选**的。因此本轮是**
 
 每折 A 训练一结束，必须**立即**与 `logs/walkforward_v2/<fold>/run_s42/epoch_metrics.json`
 做逐 epoch 对比（实现：`tmp/epoch_ulp_compare.ps1`，由 `tmp/epoch_ulp_monitor.ps1` 在检测到
-`epoch_metrics.json` 落盘后自动触发）：
+`epoch_metrics.json` 落盘后自动触发；原始路径为 `tmp/<file>`，worktree 已清理，归档副本见
+`D:\code\cnn_evidence\beta_diag_20261111\worktree\tmp\epoch_ulp_compare.ps1` 与
+`D:\code\cnn_evidence\beta_diag_20261111\worktree\tmp\epoch_ulp_monitor.ps1`）：
 
 - 逐 epoch 比对 `train_loss`、`val_loss`、`val_rank_ic`，用 `DoubleToInt64Bits` 算 ULP 距离；
 - 同时比对 `best_epoch`、`epochs_run` 与 epoch 条数；
@@ -295,7 +301,7 @@ logs/beta_diag/
   A_bt/F{3,8,10}/backtest.json
   B_bt/F{3,8,10}/backtest.json
   beta_diag_table.json        # 三折 A/B 对照 + Δ + 分类
-tmp/beta_diag_ledger.tsv      # 运行台账
+tmp/beta_diag_ledger.tsv      # 运行台账（原始路径；归档副本见归档根 worktree\tmp\）
 ```
 
 （`logs/` 已被 `.gitignore` 忽略；台账在 `tmp/`。）
@@ -303,6 +309,8 @@ tmp/beta_diag_ledger.tsv      # 运行台账
 worktree 退役后，上述 gitignored 产物与 `tmp/` 运行证据已归档到
 `D:\code\cnn_evidence\beta_diag_20261111\worktree\`（保留原相对结构，逐文件 SHA256 与路径映射见该归档根
 `MANIFEST.md`）。这是这些产物当前唯一位置；上面两行是原始产出时的相对布局，不是当前路径。
+`tmp/beta_diag_ledger.tsv` 的归档副本为
+`D:\code\cnn_evidence\beta_diag_20261111\worktree\tmp\beta_diag_ledger.tsv`。
 
 ## 9. 判定输出模板（跑完后按此生成）
 
