@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.research.c3_union_from_ledger import (
+    LedgerValidationError,
     load_ledger,
     occupied_codes,
     state_counts,
@@ -150,7 +151,12 @@ class TestC3UnionFromLedger(unittest.TestCase):
             frozenset())
         self.assertEqual(
             state_counts(_state(entitlements={"k": {"instrument_id": "C",
-                                                    "shares": -5.0}}))["union"], 0)
+                                                    "shares": 0.0}}))["union"], 0)
+
+    def test_negative_entitlement_shares_is_rejected(self):
+        with self.assertRaises(LedgerValidationError):
+            state_counts(_state(entitlements={"k": {"instrument_id": "C",
+                                                    "shares": -5.0}}))
 
     def test_over_limit_counted(self):
         with tempfile.TemporaryDirectory() as tmp:
