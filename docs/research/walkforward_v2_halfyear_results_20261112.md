@@ -287,7 +287,7 @@ rolling 口径逐折（`primary.rolling`，`top_n=10`）：
 - 两套协议的联合通过数同为 **6/10**，但**失败折身份不同**：
   half_year 未过 F3/F6/F7/F10；expanding 未过 F3/F6/F8/F10。
 - Δ年化与 Δ超额逐折数值相同（基准相同、`excess = annual − benchmark_declared_annual`）。
-- 差值方向不一致（6 折 half_year 更差、4 折更好）；本文**不**据此给出训练窗长度的因果解释。
+- 差值方向不一致（**5 折** half_year 更低：F1/F3/F6/F7/F9；**5 折**更高：F2/F4/F5/F8/F10）；本文**不**据此给出训练窗长度的因果解释。
 - expanding 侧 #8 正式均值为 `null`（F8 常数窗口）；half_year 侧 #8 数值 −0.116303 是
   **18 点粗网格**上的留一法均值，两者输入集不同（7 阈值 vs 18 点笛卡尔），**不可横比**。
 - expanding 侧参考值（冻结）：联合 **6/10**、`c8_spearman_mean=null`、9 折诊断均值 **−0.238252**、
