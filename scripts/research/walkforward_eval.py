@@ -658,15 +658,22 @@ def _record(metrics: dict, *, benchmark_declared: dict, benchmark_actual: dict,
 
 def _run_fold_backtest(cache: Mapping[str, Any], *, parquet: str, mode: str,
                        context: FoldExecutionContext | None, raw_market_dir: str,
-                       fee_mode: str = "historical", **params: Any) -> Any:
+                       fee_mode: str = "historical",
+                       ledger_path: str | Path | None = None,
+                       raw_trades_path: str | Path | None = None,
+                       **params: Any) -> Any:
     """单点回测：``context`` 为原始价执行上下文时走真实价链路，否则走旧后复权链路。
 
     费用与价格基准正交：``fee_mode`` 独立决定印花税/过户费按执行日解析还是固定最新费率。
+
+    ``ledger_path`` / ``raw_trades_path`` 原样透传给 :func:`run_cnn_backtest`（只影响
+    证据落盘位置，不进引擎行为）；两者默认 ``None`` 时与旧路径逐位一致。
     """
     if context is None:
         return run_cnn_backtest(
             pred_cache=cache, parquet_path=parquet, mode=mode,
             initial_capital=INITIAL_CAPITAL, **fee_kwargs(fee_mode), **params,
+            ledger_path=ledger_path, raw_trades_path=raw_trades_path,
         )
     return run_cnn_backtest(
         pred_cache=cache, parquet_path=parquet, mode=mode,
@@ -677,7 +684,22 @@ def _run_fold_backtest(cache: Mapping[str, Any], *, parquet: str, mode: str,
         corporate_action_provider=context.actions,
         execution_config=context.execution_config,
         period_id=context.period_id,
+        ledger_path=ledger_path, raw_trades_path=raw_trades_path,
     )
+
+
+def _primary_target_combo(target_combos: list[tuple[int, int]],
+                          thresholds: list[int] | None,
+                          primary_threshold: int) -> tuple[int, int]:
+    """target 网格里的主参数点 ``(target_size, sell_buffer)``。
+
+    显式阈值模式下与 ``primary_target`` 行选取同口径（阈值最接近
+    ``primary_threshold``，平局取网格中靠前者）；否则即预注册 ``PRIMARY_TARGET``。
+    """
+    if thresholds:
+        return min(target_combos,
+                   key=lambda combo: abs(int(combo[0] + combo[1]) - int(primary_threshold)))
+    return PRIMARY_TARGET
 
 
 def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
@@ -693,7 +715,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
                   st_filter: bool = False,
                   st_filter_db: str = DEFAULT_ST_FILTER_DB,
                   st_filter_lookback_days: int = DEFAULT_ST_FILTER_LOOKBACK_DAYS,
-                  train_protocol: str = "expanding") -> Path:
+                  train_protocol: str = "expanding",
+                  write_ledger: bool = False) -> Path:
     """在 fold 的 test 子窗口跑预注册 §4 全网格，落盘 backtest.json。
 
     ``price_basis``：
@@ -717,6 +740,12 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     见 ``backtest/cnn_adapter/st_filter.py``），只过滤新买入候选，不强制卖出、不改
     排名与退出判定，也不触碰执行层 ST 拒单（``st_policy``）。仅 ``target`` 模式网格
     生效（``rolling`` 策略无该注入点）；关闭时 D0 结果逐位不变。
+
+    ``write_ledger``（默认 False）：只对 **primary target 主档**那一次回测额外落
+    ``<fold_dir>/ledger.jsonl``（``ExecutionUpdate`` 逐条，含权威 ``post_state``），
+    供判据 #3 的占用并集重建（``scripts/research/c3_union_from_ledger.py``）。
+    网格其余点不写 ledger（体积）；关闭时不产生 ``ledger.jsonl``，``backtest.json``
+    与旧路径逐字节相同。
     """
     if price_basis not in ("raw", "adjusted"):
         raise ValueError(f"price_basis must be 'raw' or 'adjusted', got {price_basis!r}")
@@ -832,13 +861,21 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         target_combos = [(size, buffer) for size in TARGET_SIZE_GRID
                          for buffer in SELL_BUFFER_GRID]
 
+    # 主档 ledger 只挂 primary target 那一次回测（体积考虑）。选取口径与下文
+    # ``primary_target`` 完全一致（同一 ``target_combos`` 顺序 + 同一最近阈值 key），
+    # 否则会写错点的 ledger。
+    primary_combo = _primary_target_combo(target_combos, thresholds, primary_threshold)
+    ledger_file = fold_dir / "ledger.jsonl" if write_ledger else None
+
     target_rows: list[dict] = []
     for target_size, sell_buffer in target_combos:
         outcome = _run_fold_backtest(
             cache, parquet=parquet, mode="target", context=context,
             raw_market_dir=raw_market_dir, fee_mode=fee_mode,
             target_size=target_size, sell_buffer=sell_buffer,
-            buy_eligible_lookup=st_lookup)
+            buy_eligible_lookup=st_lookup,
+            ledger_path=(ledger_file if (target_size, sell_buffer) == primary_combo
+                         else None))
         row = _row(dict(outcome.account_evaluation), target_size=target_size,
                    sell_buffer=sell_buffer, semantics=outcome.account_semantics,
                    end_state=outcome.end_state)
@@ -1596,6 +1633,9 @@ def _build_parser() -> argparse.ArgumentParser:
                         "与 target 100 + sell_buffer 500 等价）")
     p.add_argument("--neighborhood-band", type=int, default=5,
                    help="v2 + --thresholds 下邻域半宽（阈值差绝对值上限，默认 5）")
+    p.add_argument("--write-ledger", action="store_true",
+                   help="仅对 primary target 主档额外落 <fold>/ledger.jsonl"
+                        "（判据 #3 占用并集证据）；默认关闭，不改变 backtest.json")
     p.add_argument("--st-filter", action="store_true",
                    help="启用策略层新买入资格过滤（history_status 事件表）；"
                         "只过滤新买入候选，不改执行层 st-policy；默认关闭")
@@ -1652,7 +1692,8 @@ def main(argv: list[str] | None = None) -> int:
                       primary_threshold=args.primary_threshold,
                       st_filter=args.st_filter, st_filter_db=args.st_filter_db,
                       st_filter_lookback_days=args.st_filter_lookback_days,
-                      train_protocol=args.train_protocol)
+                      train_protocol=args.train_protocol,
+                      write_ledger=args.write_ledger)
     return 0
 
 
