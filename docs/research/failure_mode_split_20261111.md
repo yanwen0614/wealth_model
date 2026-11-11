@@ -65,7 +65,7 @@
 
 `decile 0` = `exp_ret` 最高 10%；块内 `D0`..`D9` 为各档 `true_ret` 的日均值（刻度已是 excess）。112 个有标签日平均。
 
-> **池定义（本块与 §2 表不同）**：本节 decile 块（`D0`..`D9` 与 `top1%`）的池为 **both-finite 池**（`exp_ret` 与 `true_ret` 同时有限，先筛池再排序分档）；§2 top-10 表用的是 **exp 池**（先按 `exp_ret` 排名取 top-10，再剔除 NaN slot）。两表**不可直接相减**：同一 `linspace` 切分法下 exp 池的 `D0` 为 +0.4044%（复算 +0.404442%），与本块 both-finite 池的 +0.4056% 相差 0.0011pp，差异来自池定义。
+> **池定义（本块与 §2 表不同）**：本节 decile 块（`D0`..`D9` 与 `top1%`）的池为 **both-finite 池**（`exp_ret` 与 `true_ret` 同时有限，先筛池再排序分档）；§2 top-10 表用的是 **exp 池**（先按 `exp_ret` 排名取 top-10，再剔除 NaN slot）。两表**不可直接相减**：exp 池的 `D0` 为 +0.4044%（复算 +0.404442%；口径：先按 `exp_ret` 排名取前 10%，再剔除 NaN-true slot，与 §2 top-10 表一致；若改成先剔除再按原桶宽取数会得 +0.4074%，属错误顺序），与本块 both-finite 池的 +0.4056% 相差 0.0011pp，差异来自池定义。
 
 > **刻度说明（必读）**：`preds.npz` 的 `true_ret` **本身已是 excess 标签**（`label_mode="excess"`，
 > 当日已扣截面均值；`walkforward_eval.py:239-241` 明示「``true_ret`` 已扣当日截面均值，
