@@ -50,12 +50,34 @@ fail-closed 原语集合，被训练、推理、回测、连续账户、汇总�
 ## Consequences
 
 - 两个反例修复后均 raise；真实 F1 half_year payload（三字段自洽）仍判 `half_year`。
-- 真实产物回归（`logs/` 下 165 个 `backtest.json` / `preds_meta.json` /
-  `run_identity.json`）：修复前后**逐文件、逐请求方向行为完全一致**（以主仓库为 cwd
-  时 `expanding` 127 通过、`half_year` 37 通过；从 worktree cwd 跑会因相对
-  `checkpoint` 解析差异整体少 12 项，但前后同样一致）。唯一无法溯源的是
-  `logs/relative/run_20261026_100509/run_identity.json`——它本来就没有协议字段与折窗，
-  修复前同样 raise。**没有任何真实产物被新校验误杀**，也没有原本被拒的产物变通过。
+- 真实产物回归（`D:\code\cnn_full_20260905\cnn` 下三种 glob —— `logs/**/backtest.json` /
+  `logs/**/preds_meta.json` / `logs/**/run_identity.json`，去重后 **166** 项）：修复前后
+  **逐文件、逐请求方向行为完全一致**。
+  - 路径溯源（`resolve_artifact_identity`）：修复前 166 项中 **8 项 raise**，修复后
+    **同为 8 项 raise 且是同一批文件**；协议判定两侧均为 `expanding` 139 /
+    `half_year` 19 / raise 8，逐文件零差异。
+  - 双向请求（`expanding` 与 `half_year` 各跑一遍）：`expanding` 通过 139 / 拒绝 27，
+    `half_year` 通过 19 / 拒绝 147，修复前后逐文件零差异（worktree cwd 实测）。
+  - 这 8 项**本来就没有任何协议字段**（`train_protocol` 缺失、`fold` 是字符串
+    `'F5'`/`'F8'` 或 None、无 `train_window`、无 `train_identity`），因此 fail-closed
+    raise 是正确行为，不是误杀：
+    - `logs/seed_robust/eval_s123/F5/preds_meta.json`
+    - `logs/seed_robust/eval_s123/F8/preds_meta.json`
+    - `logs/seed_robust/eval_s2024/F5/preds_meta.json`
+    - `logs/seed_robust/eval_s2024/F8/preds_meta.json`
+    - `logs/seed_robust/eval_s42/F5/preds_meta.json`
+    - `logs/seed_robust/eval_s42/F8/preds_meta.json`
+    - `logs/seed_robust_lr/eval_s42/F5/F5/preds_meta.json`
+    - `logs/relative/run_20261026_100509/run_identity.json`
+  - 入口函数层（`assert_preds_meta_protocol` 会追 `checkpoint` 上的 `run_identity.json`）
+    存在 cwd 敏感项，与本次改动无关且修复前后同样一致：历史的
+    `seed_robust*`/`walkforward_d0*`/`walkforward_seed123*` 的 `preds_meta` 只带相对
+    `checkpoint`。从 worktree cwd 跑时那些相对路径不存在：7 个 `seed_robust*` 追不到
+    身份被拒，19 个 D0/seed123 由「白名单 expanding 根」兜底通过。从主仓库 cwd 跑时
+    能追到真实 `run_identity.json`（D0/seed123 记的是 `half_year`，与 expanding 请求
+    冲突被拒），7 个 `seed_robust*` 因此通过。合计 26 个文件判定不同（净差
+    `expanding` −12 / `half_year` +19），两种 cwd 下修复前与修复后逐文件零差异。
+  - 结论：**没有任何真实产物被新校验误杀**，也没有原本被拒的产物变通过。
 - 白名单是**人工登记的封闭集合**：新增历史 expanding 根目录时需同步登记，否则该根下的
   无身份产物会被 fail-closed 拒绝。这是有意为之——宁可在新目录上手动确认，也不要
   让目录名自动获得信任。
