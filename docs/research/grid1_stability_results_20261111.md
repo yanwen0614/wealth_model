@@ -100,8 +100,9 @@ F10（基线超额最低，−31.0732pp），覆盖超额区间的两个极端�
 | M10-D50 | 0.11446705265670087 | −0.2943764461922054 | 0.05757600264000007 | 125 | 126 | 10 |
 | M01-D50 | −0.04260652735578918 | −0.2116749062450929 | −0.02083070696000011 | 117 | 118 | 10 |
 
-- **全部 6 变体 `peak_holdings = 10`**，无持仓超限；`target_size=100`、`sell_buffer=500`、
-  `threshold=600` 与主档相同。
+- **六个变体落盘 `peak_holdings` 均为 10（positions 口径日度峰值）**；判据 #3 的正式
+  `ExecutionOccupancy` 并集口径（持仓 ∪ 冻结 ∪ 未上市权益）本实验未验证——并集需逐笔
+  ledger，本实验未产出。`target_size=100`、`sell_buffer=500`、`threshold=600` 与主档相同。
 - 折窗一致：F1 `2020-10-09..2021-03-31`（118 日 / 117 期），F10 `2025-04-01..2025-09-30`（126 日 / 125 期）。
 - M01-D50 是本轮唯一 `excess` 与 `annualized_return` 同时为负的变体
   （`excess = −0.2116749062450929`）。
@@ -128,8 +129,11 @@ F10（基线超额最低，−31.0732pp），覆盖超额区间的两个极端�
   `cnn_out_channels=128`、`cnn_kernel_sizes=[1,3,5,7,10]`。
 - 早停指标统一 `rank_ic`（`early_stop_degraded=false`），`patience=5`、`epochs=50`。
 - 训练/推理/回测三段 exit code **全部为 0**（18 条台账记录）。
-- 复现路径：数据源为冻结 `backtest.json`，归档于
-  `D:\code\cnn_evidence\grid1_20261111\backtest\`，可完全复算本文全部数值。
+- 复现路径：**收益类数值**（`annualized_return` / `excess` / `Δexcess` / `peak_holdings`）可从
+  各变体 `backtest.json` 的 `primary.target` 完全复算，归档于
+  `D:\code\cnn_evidence\grid1_20261111\backtest\`；**身份与耗时**（seed / `model_overrides` /
+  `best_epoch` / 各阶段墙钟 / exit code）来自归档的 `run_identity.json`、
+  `epoch_metrics.json` 与 `tmp/grid1_ledger.tsv`（归档为 `ledger/grid1_ledger.tsv`）。
 
 ## 5. 判定规则与计数（对齐预注册 §6）
 
@@ -182,9 +186,11 @@ sign_flipped = 2
    （`walkforward_train.py` / `walkforward_eval.py` / `v2_pipeline.py`，见
    `walkforward_v2_results_20261110.md` §8.1）。故基线与变体之间除列明的扰动项外，
    还存在该指纹差异，本文不主张二者等价。
-8. **全部数值可完全复现**：数据源为冻结 `backtest.json`，路径见 §0。
-9. **M01-D50 的负超额不解释为机制。** 该变体同时改变 seed（隐含 42）与 dropout，
-   单点结果不分解任一维度。
+8. **收益类数值可完全复算**：`annualized_return` / `excess` / `Δexcess` / `peak_holdings`
+   可由冻结 `backtest.json` 的 `primary.target` 复算，路径见 §0；身份与耗时证据见 §4。
+9. **M01-D50 的负超额不解释为机制。** 该变体与同折基线**同为 seed=42**，唯一显式模型层参
+   变化是 `dropout_rate 0.3→0.5`；此外二者还存在已声明的代码指纹差异（§6 第 7 条）。
+   单点结果不分解这些维度的各自贡献。
 10. **不据结果择优。** 本文不指定任何 seed 或结构为更优取值，也不据此启动后续训练。
 
 ## 7. 与预注册的偏离
@@ -196,7 +202,7 @@ sign_flipped = 2
 | 执行顺序 | S10-123 → S10-2024 → S01-123 → S01-2024 → M10-D50 → M01-D50 | **完全一致** | 无偏离 |
 | 单变体训练耗时参考区间 | 76–135 min（§7.1，来自 beta 台账） | S10-123 **200m46s**，超出区间上界；其余 42–120 min | 预注册 §7.1 已声明「新 seed 会改变早停 epoch 数与耗时，不得把 seed=42 的 epoch 数当固定成本」；S10-123 `epochs_run=17`（`best_epoch=12`）即为超界原因。台账真实 ExitCode=0 |
 | 单变体总时长参考区间 | 83–165 min（§7.3） | S10-123 约 **221.8 min**（200.8+3.3+17.7），超出上界 | 同上，源于训练段超界 |
-| 预算 | 12 次训练 或 24 h 墙钟 | 6 次训练，约 14.9 h 墙钟（06:59:11 → 18:28:17） | 未触限 |
+| 预算 | 12 次训练 或 24 h 墙钟 | 6 次训练，约 11.49 h 墙钟（06:59:11 → 18:28:17） | 未触限 |
 | 判定规则 | §6 三标签 + 计数分解 | **完全按 §6 执行** | 无偏离 |
 | 标签口径 | `label_mode=excess` 固定 | 六变体 `run_identity.json` 均为 `excess` | 无偏离 |
 
