@@ -100,6 +100,13 @@ from scripts.research.neighborhood_validation import (
     load_index,
     slice_window,
 )
+from scripts.research.protocol_identity import (
+    assert_fold_artifact_protocol,
+    assert_out_root_writable,
+    assert_preds_meta_protocol,
+    assert_protocol_matches_run_identity,
+    build_training_provenance,
+)
 from scripts.research.run_fingerprint import FrozenPathWriteError, assert_writable
 from scripts.research.walkforward_actions import (
     audit_raw_limit_fills,
@@ -363,7 +370,19 @@ def evaluate_fold(fold_name: str, run: str, *, parquet: str = DEFAULT_PARQUET,
     run_path = Path(run)
     if not run_path.is_file():
         raise FileNotFoundError(f"checkpoint 不存在: {run_path}")
+    # 写入前身份保护：显式 checkpoint、显式 out-root、既有 meta 都必须与请求协议一致。
+    run_identity = run_path.parent / "run_identity.json"
+    if run_identity.is_file():
+        assert_protocol_matches_run_identity(run_identity, train_protocol,
+                                            fold_set=fold_set)
+    assert_out_root_writable(
+        out_root, train_protocol,
+        expanding_root=(DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set]
+                        if fold_set in DEFAULT_OUT_ROOT_BY_FOLD_SET else None))
     fold_dir = Path(out_root) / fold.name
+    existing_meta = fold_dir / "preds_meta.json"
+    if existing_meta.is_file():
+        assert_preds_meta_protocol(existing_meta, train_protocol, fold_set=fold_set)
     fold_dir.mkdir(parents=True, exist_ok=True)
     preds_path = fold_dir / "preds.npz"
 
@@ -381,6 +400,12 @@ def evaluate_fold(fold_name: str, run: str, *, parquet: str = DEFAULT_PARQUET,
             "label_mode": str(run_cfg.get("LABEL_MODE", "absolute")),
             "predicted_horizon": PREDICTED_HORIZON,
             "verified_horizon": None, "verified": False}
+    # 可追溯身份：协议 + 折窗 + 源 run_identity 路径/sha256（下游不依赖 CLI 自描述）。
+    meta["train_identity"] = build_training_provenance(
+        train_protocol=train_protocol, fold=fold.as_dict(),
+        run_identity_path=run_identity, fold_set=fold_set)
+    if train_protocol != "expanding":
+        meta["train_protocol"] = train_protocol
     if verify_horizon:
         meta["verified_horizon"] = verify_labels_horizon(
             str(preds_path), str(run_path), fold, parquet=parquet, batch_size=batch_size,
@@ -700,10 +725,27 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     fold = _resolve_fold(fold_name, fold_set, train_protocol)
     out_root = _resolve_out_root(out_root, fold_set, train_protocol)
     fold_dir = Path(out_root) / fold.name
+    # 写入前身份保护：显式 out-root、既有 backtest.json、既有 preds meta 都要同协议。
+    assert_out_root_writable(
+        out_root, train_protocol,
+        expanding_root=(DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set]
+                        if fold_set in DEFAULT_OUT_ROOT_BY_FOLD_SET else None))
+    existing_backtest = fold_dir / "backtest.json"
+    if existing_backtest.is_file():
+        assert_fold_artifact_protocol(existing_backtest, train_protocol,
+                                      fold_set=fold_set)
+    existing_meta = fold_dir / "preds_meta.json"
+    if existing_meta.is_file():
+        assert_preds_meta_protocol(existing_meta, train_protocol, fold_set=fold_set)
     fold_dir.mkdir(parents=True, exist_ok=True)
     npz = Path(preds_path) if preds_path else fold_dir / "preds.npz"
     if not npz.is_file():
         raise FileNotFoundError(f"预测缓存不存在: {npz}（先跑 evaluate 步骤）")
+    if preds_path:
+        # 显式 --preds：其来源推理目录的 meta 也必须与请求协议一致。
+        source_meta = npz.parent / "preds_meta.json"
+        if source_meta.is_file():
+            assert_preds_meta_protocol(source_meta, train_protocol, fold_set=fold_set)
 
     # backtest 只消费 exp_ret（排序信号）；true_ret 不进成交路径，故不做 open-open 自证
     # （excess 标签的 true_ret 已扣截面均值，原始自证必然失败）。horizon 自证已在
@@ -1274,6 +1316,9 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
     for fold in acceptance_folds:
         path = root / fold.name / "backtest.json"
         if path.is_file():
+            # 汇总既有产物前先溯源身份：backtest.json 的协议字段是 CLI 自描述，
+            # 必须与其中的 fold 窗口（可核内容）自洽，否则视为跨协议误读。
+            assert_fold_artifact_protocol(path, train_protocol, fold_set=fold_set)
             payloads[fold.name] = json.loads(path.read_text(encoding="utf-8"))
     missing = [name for name in acceptance_names if name not in payloads]
     if not payloads:

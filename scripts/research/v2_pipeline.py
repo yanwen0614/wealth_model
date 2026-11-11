@@ -62,6 +62,13 @@ from pathlib import Path
 from typing import Any
 
 from scripts.research import run_fingerprint as rf
+from scripts.research.protocol_identity import (
+    assert_continuous_artifact_protocol,
+    assert_fold_artifact_protocol,
+    assert_out_root_writable,
+    assert_preds_meta_protocol,
+    assert_protocol_matches_run_identity,
+)
 from scripts.research.walkforward_folds import TRAIN_PROTOCOLS
 from scripts.research.walkforward_folds_v2 import (
     COVERAGE_END_V2,
@@ -155,6 +162,10 @@ def resolve_roots(train_protocol: str = "expanding", *,
             resolved[key] = HALF_YEAR_ROOTS[key]
         else:
             resolved[key] = default
+        # 写路径身份保护：显式 out-root 不再无条件放行。请求协议与目标目录身份
+        # 必须一致（half_year 不得写进该折集的默认 expanding 根，反之亦然）。
+        assert_out_root_writable(resolved[key], train_protocol,
+                                 expanding_root=default)
     return resolved
 
 
@@ -934,6 +945,9 @@ def run_train(*, cap: int | None, seed: int = 42, folds: list[str] | None = None
     selected = _resolve_folds(folds)
     out_root = Path(out_root) if out_root is not None else resolve_roots(protocol)["train"]
     _assert_not_d0(out_root)
+    # 写路径身份保护：显式 ``out_root`` 同样受约束（不得 half_year 写 expanding 根、
+    # 不得 expanding 写 half_year 根）。
+    assert_out_root_writable(out_root, protocol, expanding_root=DEFAULT_TRAIN_ROOT)
     progress_path = out_root / "train_progress.json"
     progress: dict[str, Any] = {
         "cap": cap, "cap_label": _cap_label(cap), "seed": seed,
@@ -947,6 +961,8 @@ def run_train(*, cap: int | None, seed: int = 42, folds: list[str] | None = None
         run_dir = out_root / fold_name / f"run_s{seed}"
         identity = run_dir / "run_identity.json"
         if identity.is_file():
+            # 续跑/跳过分支：既有产物身份必须与请求协议一致，否则拒绝复用。
+            assert_protocol_matches_run_identity(identity, protocol, fold_set="v2")
             best = _best_metrics(run_dir) or {}
             print(f"[{fold_name}] 已完成，跳过（best_epoch={best.get('best_epoch')} "
                   f"val_rank_ic={best.get('best_val_rank_ic')}）", flush=True)
@@ -1016,6 +1032,11 @@ def run_infer(*, seed: int = 42, folds: list[str] | None = None,
     for fold_name in selected:
         fold_dir = out_root / fold_name
         if (fold_dir / "preds.npz").is_file() and (fold_dir / "preds_meta.json").is_file():
+            # 跳过分支：必须先确认既有推理产物身份与请求协议一致（旧 meta 无协议
+            # 字段时溯源到权威 run_identity.json）。
+            assert_preds_meta_protocol(
+                fold_dir / "preds_meta.json", protocol,
+                train_root=old_root, fold_set="v2")
             print(f"[{fold_name}] 推理已完成，跳过", flush=True)
             completed.append(fold_name)
             continue
@@ -1061,6 +1082,9 @@ def run_backtest(*, folds: list[str] | None = None,
     for fold_name in selected:
         result_path = target_root / fold_name / "backtest.json"
         if result_path.is_file():
+            # 跳过分支：backtest.json 的 train_protocol 是 CLI 自描述，需用其
+            # fold 窗口（可核内容）交叉验证；不一致或无法溯源即拒绝复用。
+            assert_fold_artifact_protocol(result_path, protocol, fold_set="v2")
             print(f"[{fold_name}] 回测已完成，跳过（{result_path}）", flush=True)
             done.append(fold_name)
             continue
@@ -1127,7 +1151,9 @@ def declared_trading_window(
 
 
 def _verify_continuous(out_path: Path, expected_start: str, expected_end: str,
-                       *, calendar: Sequence[str] | None = None) -> dict[str, Any]:
+                       *, calendar: Sequence[str] | None = None,
+                       train_protocol: str | None = None,
+                       preds_root: str | Path | None = None) -> dict[str, Any]:
     """核对连续账户产物确为 v2 折表口径，并核对账户执行日/NAV 实际覆盖。
 
     信号跨度按**实际交易日**而不是声明窗日历日：折表用日历日定义 test 窗
@@ -1147,6 +1173,10 @@ def _verify_continuous(out_path: Path, expected_start: str, expected_end: str,
        附近（``expected_start`` 与首个实际交易日之间）。
     """
     payload = json.loads(out_path.read_text(encoding="utf-8"))
+    if train_protocol is not None:
+        # 身份核验：连续账户产物已写协议时以它为准；未写则溯源到各折源预测。
+        assert_continuous_artifact_protocol(out_path, train_protocol, fold_set="v2",
+                                           preds_root=preds_root)
     start = payload.get("signal_start")
     end = payload.get("signal_end")
     first_trading_day, last_trading_day = declared_trading_window(
@@ -1225,8 +1255,14 @@ def run_continuous(*, folds: list[str] | None = None,
     _assert_not_d0(out_root)
     out_path = out_root / "continuous_account.json"
     if out_path.is_file():
+        # 跳过分支：连续账户产物的身份必须与请求协议一致。
+        assert_continuous_artifact_protocol(out_path, protocol, fold_set="v2")
         print(f"[continuous] 已完成，跳过（{out_path}）", flush=True)
         return out_path
+    if not dry_run:
+        # 新增写入前：既有连续账户产物（若有）不得被跨协议覆写。
+        assert_out_root_writable(out_root, protocol,
+                                 expanding_root=DEFAULT_CONTINUOUS_ROOT)
     preds_paths = [preds_root / name / "preds.npz" for name in selected]
     if not dry_run:
         missing = [str(path) for path in preds_paths if not path.is_file()]
@@ -1241,7 +1277,8 @@ def run_continuous(*, folds: list[str] | None = None,
     run_command(cmd, dry_run=dry_run)
     if not dry_run:
         _verify_continuous(out_path, COVERAGE_START_V2, COVERAGE_END_V2,
-                           calendar=load_index_trading_days(index_dir=index_dir))
+                           calendar=load_index_trading_days(index_dir=index_dir),
+                           train_protocol=protocol, preds_root=preds_root)
     return out_path
 
 
@@ -1266,6 +1303,7 @@ def run_neighborhood(*, folds: list[str] | None = None,
     for fold_name in selected:
         result_path = out_root / fold_name / "backtest.json"
         if result_path.is_file():
+            assert_fold_artifact_protocol(result_path, protocol, fold_set="v2")
             print(f"[{fold_name}] 邻域已完成，跳过", flush=True)
             done.append(fold_name)
             continue
@@ -1553,6 +1591,27 @@ def stage_status(*, train_root: Path | None = None,
     continuous_done = (continuous_root / "continuous_account.json").is_file()
     summary_done = (bt_root / "summary.json").is_file()
     verdict_done = (bt_root / "verdict.json").is_file()
+
+    # 只读状态同样做身份核验：已存在的各阶段产物必须与请求协议一致，
+    # 否则状态报告会把 half_year 产物当成 expanding 产物来统计。
+    for name in train_done:
+        assert_protocol_matches_run_identity(
+            train_root / name / f"run_s{seed}" / "run_identity.json",
+            protocol, fold_set="v2")
+    for name in infer_done:
+        assert_preds_meta_protocol(
+            infer_root / name / "preds_meta.json", protocol,
+            train_root=train_root, fold_set="v2")
+    for root, names in ((bt_root, bt_done), (neighborhood_root, nb_done)):
+        for name in names:
+            assert_fold_artifact_protocol(
+                root / name / "backtest.json", protocol, fold_set="v2",
+                run_identity_path=(train_root / name / f"run_s{seed}"
+                                   / "run_identity.json"))
+    if continuous_done:
+        assert_continuous_artifact_protocol(
+            continuous_root / "continuous_account.json", protocol, fold_set="v2",
+            preds_root=infer_root)
 
     selected_label = None
     decided = False

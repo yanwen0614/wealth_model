@@ -188,3 +188,79 @@ python -m unittest discover -s tests/unit/scripts -t . -q                     �
 # 静态检查
 python -m ruff check .                                                        → All checks passed!
 ```
+
+## 附录：身份 fail-closed 校验
+
+### 缺口
+
+`expanding` 与 `half_year` 的折表 `val`/`test` 窗完全相同，只有 `train_start` 不同。
+评估、回测、汇总只消费 `test` 窗，因此**协议漏传时程序照常跑通**，却把 half_year
+产物按 expanding 折表解释（或反之）：`F1` 的 `train_start` 会被误报成 `2015-07-01`
+（真实 `2019-10-01`），且不报错。写路径同样只有「默认值隔离」，显式 `--out-root`
+无条件放行，可跨协议覆盖既有 `run_identity.json`。
+
+### 修复后的行为
+
+新增 `scripts/research/protocol_identity.py`，把两类缺口都改为显式报错：
+
+| 函数 | 作用 |
+|---|---|
+| `assert_out_root_writable(root, protocol, *, expanding_root=None)` | 写入前：拒绝 half_year 写该折集的默认 expanding 根、拒绝 expanding 写 half_year 根 |
+| `assert_run_dir_identity(run_dir, protocol, *, fold_set=None)` | 写入前：既有 run 目录非空但缺身份 → raise；身份协议不符 → raise；空/不存在 → 允许 |
+| `assert_protocol_matches_artifact(path, protocol, *, fold_set=None)` | 读：请求协议必须与产物身份一致 |
+| `assert_protocol_matches_run_identity(path, protocol, *, fold_set=None)` | 读：以 `run_identity.json` 为权威训练身份源 |
+| `assert_fold_artifact_protocol(path, protocol, *, run_identity_path=None, fold_set=None)` | 折级产物：优先用权威 `run_identity.json`，其次用产物自身折窗 |
+| `assert_continuous_artifact_protocol(path, protocol, *, preds_root=None, fold_set=None)` | 连续账户：显式字段 → 源预测溯源 → 已知历史 expanding 根兼容 |
+| `assert_preds_meta_protocol(meta, protocol, *, train_root=None, fold_set=None)` | 推理产物：新 meta 自带身份；旧 meta 按 `checkpoint`/`train_root` 定位 `run_identity.json` |
+| `build_training_provenance(...)` | 新产物写入的溯源块（协议 + 三窗 + 源 identity 路径与 sha256） |
+
+### 身份溯源优先级（不做自证循环）
+
+1. **权威源**：`run_identity.json` 的 `train_protocol` + `fold` + `train_window`。
+   实测两套历史产物都带 `train_protocol`（v2 expanding `expanding`、D0 `half_year`）。
+2. **折窗反推**（字段缺失时）：`fold.train_start == half_year_train_start(train_end)`
+   → `half_year`；`== 该折集 expanding 起点`（v2 `2015-07-01`、d0 `2013-01-01`）
+   → `expanding`。只看窗口内容，不看目录名。
+3. **已知历史 expanding 根 + 无任何身份字段**：仅在请求 `expanding` 时作为显式兼容
+   凭据（不是「缺字段 = expanding」的默认）。
+4. 其余（未知目录、无法溯源、窗口既不匹配 expanding 也不匹配 half_year）→ **raise**。
+
+`backtest.json` 的 `train_protocol` 是 CLI 写入的自描述，**不单独作为历史产物凭据**：
+它必须与同一文件里的 `fold` 窗口自洽，否则按「身份自相矛盾」拒绝。
+
+### 接入点
+
+- `walkforward_train.py`：`train_fold` 在 `mkdir` / 覆盖 `run_identity.json` **之前**
+  调 `assert_out_root_writable` + `assert_run_dir_identity`（dry-run 同样先检查）。
+- `v2_pipeline.py`：`resolve_roots`（逐阶段根级）、`run_train`/`run_infer`/
+  `run_backtest`/`run_neighborhood`/`run_continuous` 的 existing-file 跳过分支、
+  `stage_status`、`_verify_continuous`。
+- `walkforward_eval.py`：`evaluate_fold`（显式 checkpoint / out-root / 既有 meta）、
+  `backtest_fold`（显式 `--preds` / 既有 backtest/meta）、`summarize`。
+- `walkforward_fullcalendar.py`：`run_fold` 与 `revalidate_fold`。
+- `walkforward_continuous.py`：写入前根级 + 既有产物 + 各折 `preds_meta` 溯源。
+
+### 测试覆盖
+
+`tests/unit/scripts/test_protocol_identity.py`（23 项）+ 
+`test_walkforward_folds_v2_halfyear.py::TestOutRootRejection`（9 项）+ 
+`test_walkforward_sample_counts.py` 报告标签（3 项），覆盖：
+
+1. `half_year` 请求 + `half_year` 产物 → 通过；
+2. 默认 `expanding` 请求 + `half_year` 产物 → raise（信息含两者与路径）；
+3. `expanding` 请求 + 既有 expanding 产物（无字段）→ 通过；
+4. `half_year` 请求 + expanding 产物 → raise；
+5. 目录名含 halfyear + `expanding` 请求 → raise；
+6. 产物目录不存在/为空 → 不校验、不 raise；
+7. `half_year` 写历史 expanding 根 → raise；`expanding` 写 half_year 根 → raise；
+8. 非空无身份 run 目录 → raise；空/不存在 run 目录 → 允许；
+9. `expanding` 写历史 expanding 根、`half_year` 写 half_year 根 → 允许。
+
+### expanding 零漂移论证
+
+- 既有 expanding 产物**不写** `train_protocol` 字段（保持既有字节结构），读取时按
+  `fold` 窗口反推为 `expanding`，与请求默认值一致 → 不新增任何错误。
+- 唯一新增 raise 的情形是「请求 `expanding` 但产物明确是 `half_year`」，或
+  「请求协议与产物身份相互矛盾/无法溯源」。
+- 既有 expanding 根（`logs/walkforward*` 非 halfyear）在 `expanding` 下仍可正常写入。
+- 本修复**不改变任何既有 expanding 产物**，只让「协议与产物不符」的情形报错。

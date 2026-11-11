@@ -406,7 +406,8 @@ class TestIdempotency(unittest.TestCase):
             root = Path(tmp)
             for fold in ("F1", "F2"):
                 run_dir = root / fold / "run_s42"
-                _write_json(run_dir / "run_identity.json", {"fold": fold})
+                _write_json(run_dir / "run_identity.json",
+                            {"fold": fold, **_v2_identity(fold)})
                 _write_json(run_dir / "epoch_metrics.json", {
                     "metric": "rank_ic", "best_epoch": 2, "epochs_run": 3,
                     "history": [{"epoch": 2, "val_rank_ic": 0.1}]})
@@ -424,7 +425,8 @@ class TestIdempotency(unittest.TestCase):
                 fold_dir = root / fold
                 fold_dir.mkdir(parents=True)
                 (fold_dir / "preds.npz").write_bytes(b"stub")
-                _write_json(fold_dir / "preds_meta.json", {"fold": fold})
+                _write_json(fold_dir / "preds_meta.json",
+                            {"fold": fold, **_v2_identity(fold)})
             with mock.patch.object(vp, "run_command",
                                    side_effect=AssertionError("不应调用子进程")):
                 done = vp.run_infer(folds=["F1", "F2"], out_root=root)
@@ -434,7 +436,8 @@ class TestIdempotency(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for fold in ("F1", "F2"):
-                _write_json(root / fold / "backtest.json", {"fold": fold})
+                _write_json(root / fold / "backtest.json",
+                            {"fold": fold, **_v2_identity(fold)})
             with mock.patch.object(vp, "run_command",
                                    side_effect=AssertionError("不应调用子进程")):
                 done = vp.run_backtest(folds=["F1", "F2"], out_root=root)
@@ -528,8 +531,10 @@ class TestContinuous(unittest.TestCase):
 
     def test_skips_when_account_exists(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _write_json(root / "continuous_account.json", {"signal_start": "x"})
+            # 放在与真实产物同形的已知历史 expanding 根下（不写真实 logs/）。
+            root = Path(tmp) / "logs" / "walkforward_v2_continuous_fullcalendar"
+            _write_json(root / "continuous_account.json",
+                        {"signal_start": "x", **_valid_continuous_payload()})
             with mock.patch.object(vp, "run_command",
                                    side_effect=AssertionError("不应调用子进程")):
                 out = vp.run_continuous(out_root=root)
@@ -666,6 +671,8 @@ class TestContinuous(unittest.TestCase):
                 fold_dir = preds_root / name
                 fold_dir.mkdir(parents=True, exist_ok=True)
                 (fold_dir / "preds.npz").write_bytes(b"stub")
+                _write_json(fold_dir / "preds_meta.json",
+                            {"fold": name, **_v2_identity(name)})
             with mock.patch.object(vp, "run_command", side_effect=_fake_command), \
                     mock.patch.object(vp, "load_index_trading_days",
                                       return_value=list(_FAKE_CALENDAR)):
@@ -706,14 +713,21 @@ def _fake_summary(*, pass_folds: int = 9) -> dict:
     }
 
 
+def _v2_identity(name: str) -> dict:
+    """真实 v2 产物必带的身份块：``fold_set`` + 完整（expanding）fold 窗。"""
+    from scripts.research.walkforward_folds_v2 import get_fold_v2
+
+    return {"fold_set": "v2", "fold": get_fold_v2(name).as_dict()}
+
+
 def _materialize_neighborhood(root: Path) -> None:
     for name in vp.FOLD_NAMES_V2:
-        _write_json(root / name / "backtest.json", {"fold": name})
+        _write_json(root / name / "backtest.json", {"fold": name, **_v2_identity(name)})
 
 
 def _materialize_backtest(root: Path) -> None:
     for name in vp.FOLD_NAMES_V2:
-        _write_json(root / name / "backtest.json", {"fold": name})
+        _write_json(root / name / "backtest.json", {"fold": name, **_v2_identity(name)})
 
 
 class TestCriteriaView(unittest.TestCase):

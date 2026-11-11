@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 from scripts.research.walkforward_folds import (
     COVERAGE_END,
@@ -267,6 +270,116 @@ class TestOutRootIsolation(unittest.TestCase):
         for key, value in half_year.items():
             self.assertIn("halfyear", value.name, key)
             self.assertNotEqual(value, expanding[key], key)
+
+
+class TestOutRootRejection(unittest.TestCase):
+    """写路径拒绝保护：跨协议覆写与无身份目录必须失败（全临时目录）。"""
+
+    def _train_root(self, tmp: str) -> Path:
+        from scripts.research.walkforward_train import HALF_YEAR_OUT_ROOT_BY_FOLD_SET
+
+        return Path(tmp) / HALF_YEAR_OUT_ROOT_BY_FOLD_SET["v2"]
+
+    def test_half_year_rejected_on_historical_expanding_root(self):
+        from scripts.research.protocol_identity import assert_out_root_writable
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "logs" / "walkforward_v2"
+            root.mkdir(parents=True)
+            with self.assertRaises(ValueError) as ctx:
+                assert_out_root_writable(root, "half_year", expanding_root=root)
+            self.assertIn("walkforward_v2", str(ctx.exception))
+
+    def test_expanding_rejected_on_half_year_root(self):
+        from scripts.research.protocol_identity import assert_out_root_writable
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._train_root(tmp)
+            root.mkdir(parents=True)
+            with self.assertRaises(ValueError) as ctx:
+                assert_out_root_writable(root, "expanding")
+            self.assertIn("half_year", str(ctx.exception))
+
+    def test_run_dir_identity_mismatch_rejected(self):
+        from scripts.research.protocol_identity import assert_run_dir_identity
+        from scripts.research.walkforward_folds_v2 import get_fold_v2
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "F1" / "run_s42"
+            run_dir.mkdir(parents=True)
+            (run_dir / "run_identity.json").write_text(json.dumps({
+                "fold_set": "v2", "train_protocol": "expanding",
+                "fold": get_fold_v2("F1").as_dict()}), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                assert_run_dir_identity(run_dir, "half_year", fold_set="v2")
+            self.assertIn("expanding", str(ctx.exception))
+            self.assertIn("half_year", str(ctx.exception))
+
+    def test_run_dir_without_identity_rejected(self):
+        from scripts.research.protocol_identity import assert_run_dir_identity
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "F1" / "run_s42"
+            run_dir.mkdir(parents=True)
+            (run_dir / "best_model.pth").write_bytes(b"stub")
+            with self.assertRaises(ValueError) as ctx:
+                assert_run_dir_identity(run_dir, "half_year", fold_set="v2")
+            self.assertIn("run_identity.json", str(ctx.exception))
+
+    def test_empty_run_dir_allowed(self):
+        from scripts.research.protocol_identity import assert_run_dir_identity
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "F1" / "run_s42"
+            run_dir.mkdir(parents=True)
+            assert_run_dir_identity(run_dir, "half_year", fold_set="v2")
+
+    def test_missing_run_dir_allowed(self):
+        from scripts.research.protocol_identity import assert_run_dir_identity
+
+        with tempfile.TemporaryDirectory() as tmp:
+            assert_run_dir_identity(Path(tmp) / "F1" / "run_s42", "half_year",
+                                    fold_set="v2")
+
+    def test_expanding_on_historical_expanding_root_allowed(self):
+        from scripts.research.protocol_identity import assert_out_root_writable
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "logs" / "walkforward_v2"
+            root.mkdir(parents=True)
+            assert_out_root_writable(root, "expanding", expanding_root=root)
+
+    def test_half_year_on_half_year_root_allowed(self):
+        from scripts.research.protocol_identity import assert_out_root_writable
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._train_root(tmp)
+            assert_out_root_writable(
+                root, "half_year",
+                expanding_root=Path(tmp) / "logs" / "walkforward_v2")
+
+    def test_train_fold_rejects_before_mkdir(self):
+        """``train_fold`` 必须在 mkdir / 覆盖 run_identity 之前就 raise。"""
+        from scripts.research.walkforward_folds_v2 import get_fold_v2
+        from scripts.research.walkforward_train import train_fold
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = Path(tmp) / "logs" / "walkforward_v2"
+            run_dir = out_root / "F1" / "run_s42"
+            run_dir.mkdir(parents=True)
+            identity = run_dir / "run_identity.json"
+            original = json.dumps({"fold_set": "v2", "train_protocol": "expanding",
+                                   "fold": get_fold_v2("F1").as_dict()})
+            identity.write_text(original, encoding="utf-8")
+            fold = get_fold_v2_for_protocol("F1", "half_year")
+            opts = type("O", (), {
+                "train_protocol": "half_year", "fold_set": "v2", "seed": 42,
+                "run_suffix": None, "out_root": str(out_root), "dry_run": True,
+            })()
+            with self.assertRaises(ValueError):
+                train_fold(fold, None, opts)
+            # 原身份文件必须逐字节未变（拒绝发生在写入之前）。
+            self.assertEqual(identity.read_text(encoding="utf-8"), original)
 
 
 if __name__ == "__main__":

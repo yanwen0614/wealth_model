@@ -31,6 +31,12 @@ import numpy as np
 import pandas as pd
 
 from config.defaults import DEFAULT_BINS, DEFAULT_PARQUET
+from scripts.research.protocol_identity import (
+    assert_out_root_writable,
+    assert_preds_meta_protocol,
+    assert_protocol_matches_run_identity,
+    build_training_provenance,
+)
 from scripts.research.walkforward_eval import load_preds
 from scripts.research.walkforward_folds import TRAIN_PROTOCOLS, Fold, fold_for_protocol, get_fold
 from scripts.research.walkforward_folds_v2 import get_fold_v2_for_protocol
@@ -440,8 +446,17 @@ def run_fold(fold_name: str, *, parquet: str, out_root: Path, old_root: Path,
     run_path = old_root / fold_name / run_dir / "best_model.pth"
     if not run_path.is_file():
         raise FileNotFoundError(f"checkpoint 不存在: {run_path}")
-
+    # 写入前身份保护：训练身份、显式 out-root、既有 meta 都必须与请求协议一致。
+    run_identity = run_path.parent / "run_identity.json"
+    if run_identity.is_file():
+        assert_protocol_matches_run_identity(run_identity, train_protocol,
+                                            fold_set=fold_set)
+    assert_out_root_writable(out_root, train_protocol,
+                             expanding_root=DEFAULT_OUT_ROOT_BY_FOLD_SET.get(fold_set))
     fold_dir = out_root / fold_name
+    existing_meta = fold_dir / "preds_meta.json"
+    if existing_meta.is_file():
+        assert_preds_meta_protocol(existing_meta, train_protocol, fold_set=fold_set)
     fold_dir.mkdir(parents=True, exist_ok=True)
     preds_path = fold_dir / "preds.npz"
 
@@ -482,6 +497,12 @@ def run_fold(fold_name: str, *, parquet: str, out_root: Path, old_root: Path,
         batch_size=batch_size, max_codes=max_codes, result=result, fold=fold)
 
     payload["completed"] = True
+    # 可追溯身份：协议 + 折窗 + 源 run_identity 路径/sha256（下游无需依赖 CLI 字段）。
+    payload["train_identity"] = build_training_provenance(
+        train_protocol=train_protocol, fold=fold.as_dict(),
+        run_identity_path=run_path.parent / "run_identity.json", fold_set=fold_set)
+    if train_protocol != "expanding":
+        payload["train_protocol"] = train_protocol
     (fold_dir / "preds_meta.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[{fold_name}] 完成：{payload['n_samples']} 样本，"
@@ -497,12 +518,22 @@ def revalidate_fold(fold_name: str, *, out_root: Path, old_root: Path,
                     batch_size: int, max_codes: int,
                     run_dir: str = "run_s42", fold_set: str = "d0",
                     train_protocol: str = "expanding") -> dict:
-    """对已有 ``preds.npz`` 重新验收并补写 meta，不重跑推理。"""
+    """对已有 ``preds.npz`` 重新验收并补写 meta，不重跑推理。
+
+    读取既有产物前先溯源身份：``preds_meta`` 与训练 ``run_identity.json`` 必须与
+    请求协议一致，防止把 half_year 产物按 expanding 重新验收（反之亦然）。
+    """
     fold = _resolve_fold(fold_name, fold_set, train_protocol)
     preds_path = out_root / fold_name / "preds.npz"
     if not preds_path.is_file():
         raise FileNotFoundError(f"preds 不存在，需先推理: {preds_path}")
     meta_path = out_root / fold_name / "preds_meta.json"
+    run_identity = old_root / fold_name / run_dir / "run_identity.json"
+    if run_identity.is_file():
+        assert_protocol_matches_run_identity(run_identity, train_protocol,
+                                            fold_set=fold_set)
+    if meta_path.is_file():
+        assert_preds_meta_protocol(meta_path, train_protocol, fold_set=fold_set)
     result: dict = {}
     if meta_path.is_file():
         try:
@@ -524,6 +555,11 @@ def revalidate_fold(fold_name: str, *, out_root: Path, old_root: Path,
         batch_size=batch_size, max_codes=max_codes, result=result, fold=fold)
     payload["completed"] = True
     payload["revalidated_only"] = True
+    payload["train_identity"] = build_training_provenance(
+        train_protocol=train_protocol, fold=fold.as_dict(),
+        run_identity_path=run_identity, fold_set=fold_set)
+    if train_protocol != "expanding":
+        payload["train_protocol"] = train_protocol
     (out_root / fold_name / "preds_meta.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[{fold_name}] 重新验收通过：{payload['n_samples']} 样本，"

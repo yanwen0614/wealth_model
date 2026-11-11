@@ -73,6 +73,10 @@ from backtest.cnn_adapter.predictions import PREDICTED_HORIZON
 from config.defaults import DEFAULT_CENTERS, make_default_config
 from data.dataset import ParquetDataset
 from data.labels import rank_ic
+from scripts.research.protocol_identity import (
+    assert_out_root_writable,
+    assert_run_dir_identity,
+)
 from scripts.research.walkforward_folds import (
     TRAIN_PROTOCOLS,
     Fold,
@@ -412,6 +416,19 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
         raise ValueError(
             f"{fold.name}: 折窗口与集合 {fold_set} / 协议 {protocol} 不符（期望 train_start="
             f"{expected.train_start}，实际 {fold.train_start}）")
+    suffix = opts.run_suffix if opts.run_suffix is not None else f"_s{opts.seed}"
+    # --out-root 缺省时按折集 + 协议取默认目录（d0 / v2+expanding 保持原值）。
+    out_root = resolve_out_root(fold_set, protocol, opts.out_root)
+    run_dir = Path(out_root) / fold.name / f"run{suffix}"
+    # 写路径身份保护：任何写入之前先核对目录既有身份，拒绝跨协议覆写与无身份目录。
+    # d0 的 half_year 与 expanding 共用 logs/walkforward（历史现状、产物自带身份），
+    # 故只有 v2 传自己的 expanding 默认根，交给 run 目录身份保护兜底。
+    assert_out_root_writable(
+        out_root, protocol,
+        expanding_root=(DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set]
+                        if fold_set == "v2" else None))
+    assert_run_dir_identity(run_dir, protocol, fold_set=fold_set)
+
     # 0 = 不限（全量窗口），与 ParquetDataConfig 的 None 语义对齐。
     windows_cap = None if not opts.max_windows_per_code else int(opts.max_windows_per_code)
     args = build_fold_args(base_args, fold, seed=opts.seed, patience=opts.patience,
@@ -419,10 +436,6 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
                            num_workers=opts.num_workers, max_codes=opts.max_codes,
                            max_windows_per_code=windows_cap,
                            label_mode=getattr(opts, "label_mode", "excess"))
-    suffix = opts.run_suffix if opts.run_suffix is not None else f"_s{opts.seed}"
-    # --out-root 缺省时按折集 + 协议取默认目录（d0 / v2+expanding 保持原值）。
-    out_root = resolve_out_root(fold_set, protocol, opts.out_root)
-    run_dir = Path(out_root) / fold.name / f"run{suffix}"
 
     cfg = make_default_config()
     train_entry.apply_args_to_config(cfg, args)

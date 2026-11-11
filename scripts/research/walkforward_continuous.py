@@ -33,6 +33,7 @@ import pandas as pd
 from backtest.cnn_adapter.account_semantics import build_account_semantics
 from backtest.cnn_adapter.ca.raw_execution_states import RawExecutionStateLookup
 from backtest.cnn_adapter.runner import run_cnn_backtest
+from scripts.research import protocol_identity as pp
 from scripts.research.neighborhood_validation import INITIAL_CAPITAL, load_index
 from scripts.research.walkforward_actions import build_execution_calendar, load_action_bundle
 from scripts.research.walkforward_eval import (
@@ -244,7 +245,21 @@ def continuous_account(
         raise ValueError(f"mode must be 'target' or 'rolling', got {mode!r}")
     folds = resolve_fold_set(fold_set, train_protocol)
     root = resolve_out_root(fold_set, train_protocol, out_root)
+    # 写入前身份保护：既有连续账户产物与显式 out-root 不得跨协议覆写。
+    out_path = root / "continuous_account.json"
+    if out_path.is_file():
+        pp.assert_fold_artifact_protocol(out_path, train_protocol, fold_set=fold_set)
+    pp.assert_out_root_writable(
+        root, train_protocol,
+        expanding_root=(Path(DEFAULT_OUT_BY_FOLD_SET[fold_set])
+                        if fold_set in DEFAULT_OUT_BY_FOLD_SET else None))
     paths = [Path(item) for item in preds_paths]
+    if train_protocol != "expanding":
+        # 跨折读取预测时，源推理 meta 也必须与请求协议一致（防止拼错协议的 preds）。
+        for path in paths:
+            meta = path.parent / "preds_meta.json"
+            if meta.is_file():
+                pp.assert_preds_meta_protocol(meta, train_protocol, fold_set=fold_set)
     cache = build_union_cache(paths)
     signal_days = np.unique(np.asarray(cache["dates"]).astype("datetime64[D]"))
     if len(signal_days) == 0:

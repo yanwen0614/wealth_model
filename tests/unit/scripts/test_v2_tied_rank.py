@@ -162,6 +162,15 @@ class TestLeaveOneOutUsesAverageRank(unittest.TestCase):
         self.assertEqual(meta["rank_method"], "ordinal")
 
 
+def _identity(fold_set: str, name: str) -> dict:
+    """真实产物必带的身份块：按折集派生的 expanding fold 窗口。"""
+    from scripts.research.walkforward_folds import get_fold
+    from scripts.research.walkforward_folds_v2 import get_fold_v2
+
+    fold = get_fold_v2(name) if fold_set == "v2" else get_fold(name)
+    return {"fold_set": fold_set, "fold": fold.as_dict()}
+
+
 def _payload(excesses: list[float]) -> dict:
     rows = [
         {"target_size": 100, "sell_buffer": threshold - 100, "excess": excess,
@@ -193,7 +202,7 @@ def _write_real_grids(root: Path) -> None:
         fold_dir = root / name
         fold_dir.mkdir(parents=True, exist_ok=True)
         (fold_dir / "backtest.json").write_text(
-            json.dumps(_payload(excess)), encoding="utf-8")
+            json.dumps({**_payload(excess), **_identity("v2", name)}), encoding="utf-8")
 
 
 def _real_values() -> dict[str, list[float]]:
@@ -216,7 +225,7 @@ def _write_grids(root: Path, values: dict[str, list[float]]) -> None:
         fold_dir = root / name
         fold_dir.mkdir(parents=True, exist_ok=True)
         (fold_dir / "backtest.json").write_text(
-            json.dumps(_payload(excess)), encoding="utf-8")
+            json.dumps({**_payload(excess), **_identity("v2", name)}), encoding="utf-8")
 
 
 class TestSummaryV2AverageRank(unittest.TestCase):
@@ -418,7 +427,8 @@ class TestSummaryD0Unaffected(unittest.TestCase):
                                          for top_n in (8, 9, 10, 11, 12)]},
                 }
                 (fold_dir / "backtest.json").write_text(
-                    json.dumps(payload), encoding="utf-8")
+                    json.dumps({**payload, **_identity("d0", name)}),
+                    encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()):
                 summary = summarize(str(root), fold_set="d0")
         target = summary["criteria"]["target"]

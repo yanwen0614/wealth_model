@@ -221,8 +221,9 @@ def main(argv: list[str] | None = None) -> int:
     report = sample_report(args.parquet, folds, seq_len=args.seq_len, horizon=args.horizon,
                            max_windows_per_code=cap, comparisons=comparisons)
     report["fold_set"] = args.fold_set
-    report["train_protocol"] = "expanding" if args.fold_set == "v2" else args.protocol
-    label = args.fold_set if args.fold_set == "v2" else args.protocol
+    # 报告必须如实写本次实际派生的协议（v2 也按 --protocol 派生，不得写死 expanding）。
+    report["train_protocol"] = args.protocol
+    label = f"{args.fold_set}-{args.protocol}"
     print(format_table(report, label))
     if comparisons:
         for other_name, payload in report["comparison"].items():
