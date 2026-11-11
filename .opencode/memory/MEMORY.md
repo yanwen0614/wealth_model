@@ -43,6 +43,20 @@
   - **历史兼容凭据必须是可核内容**（`train_protocol` 字段，或 `fold_set`+完整 fold 窗+`train_start` 符合该折集 expanding+`train_window` 自洽），**不得**仅凭目录名或「缺字段」兜底；且该兼容**只说明窗口身份，不证明代码版本等价**。
   - 下游 summary/backtest 等层**不得**把「缺协议标记」一概视为 expanding；溯源不到 → fail-closed。
 
+### v2 x half_year 十折训练（2026-11-11 启动，进行中）
+- **能力已合入 main**：`bf97e4f`（`feat/v2-halfyear-protocol`）→ merge。新增 `scripts/research/protocol_identity.py`（564 行）+ `walkforward_folds_v2.folds_v2_for_protocol` 等。
+- **4 项验收点全部通过（我独立验证）**：
+  1. 产物目录隔离：`assert_out_root_writable` 拒绝 `half_year`→`logs/walkforward_v2`（实测 raise 原文已留存）。
+  2. 同名 F1 跨协议路径不碰撞：`logs/walkforward_v2/F1/run_s42` vs `logs/walkforward_v2_halfyear/F1/run_s42`。
+  3. 缺身份 fail-closed：真实产物 8 组合判定全对（v2 expanding + half_year → raise；d0 half_year + expanding → raise；v2 backtest 无字段 → 由 fold.train_start 反推）。
+  4. expanding 零漂移：`folds_v2_for_protocol('expanding') is FOLDS_V2` → True；3 份历史产物正常解析。
+- **权威溯源优先级**：`run_identity.json` 的 `train_protocol`+`fold`+`train_window` >>> `backtest.json` 的 CLI 字段（后者不可单独作历史凭据）。
+- **已知未收紧点**：`walkforward_continuous.py` 显式 `--preds` 校验**只在 `train_protocol != expanding` 时执行**（expanding 下旧 preds 无 meta 身份，强制校验会误伤既有流程）。
+- **训练已启动（21:38）**：tmux session `hy`，启动器 `tmp/halfyear_run.ps1`（train→infer→bt，严格退出码，台账 `tmp/halfyear_ledger.tsv`）。F1 于 21:40 进入训练，`n_train=375,645`、验证集 114 标签日、CUDA。产物 `logs/walkforward_v2_halfyear/F1/run_s42/`。
+- **参数**：`bs1024 / lr 1.2e-3 / workers 2 / seed 42`（与 v2 主档一致，便于同 test 窗对照）。
+- **out-root**：训练 `logs/walkforward_v2_halfyear`；推理 `logs/walkforward_v2_halfyear_fullcalendar`。**不覆盖任何 expanding 产物**。
+- **待办**：F2–F10 尚未启动（逐折串行，预计 13–33 h）；十折完成后需跑 `--summary` 计算判据，届时才能回答「half_year 是否达 8/10」。
+
 ### 验收判据口径
 - **D0（8折）**：分母F1–F8，`MIN_PASS_FOLDS=7`（7/8）。
 - **v2（10折）**：分母10折，`MIN_PASS_FOLDS=8`（8/10）。两套不可换算。
