@@ -87,6 +87,51 @@ class TestCountWindows(unittest.TestCase):
         self.assertEqual(short["windows_before_downsample"], 6)
 
 
+class TestReportProtocolLabel(unittest.TestCase):
+    """``main`` 报告必须如实写实际派生协议，不得对 v2 写死 expanding（不扫大 parquet）。"""
+
+    def _run(self, argv: list[str]) -> tuple[dict, str]:
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+
+        from scripts.research import walkforward_sample_counts as sc
+
+        def _fake_report(path, folds, *, seq_len, horizon, max_windows_per_code,
+                         comparisons=None):
+            return {"folds": {}, "parquet": path, "seq_len": seq_len,
+                    "horizon": horizon}
+
+        buffer = io.StringIO()
+        out_path = os.path.join(tempfile.mkdtemp(prefix="wf_label_"), "r.json")
+        with mock.patch.object(sc, "sample_report", side_effect=_fake_report), \
+                redirect_stdout(buffer):
+            rc = sc.main(["--parquet", "x.parquet", "--out", out_path, *argv])
+        self.assertEqual(rc, 0)
+        import json
+
+        with open(out_path, encoding="utf-8") as handle:
+            report = json.load(handle)
+        return report, buffer.getvalue()
+
+    def test_v2_half_year_reports_half_year(self):
+        report, output = self._run(["--fold-set", "v2", "--protocol", "half_year"])
+        self.assertEqual(report["train_protocol"], "half_year")
+        self.assertEqual(report["fold_set"], "v2")
+        self.assertIn("v2-half_year", output)
+
+    def test_v2_expanding_reports_expanding(self):
+        report, output = self._run(["--fold-set", "v2", "--protocol", "expanding"])
+        self.assertEqual(report["train_protocol"], "expanding")
+        self.assertIn("v2-expanding", output)
+
+    def test_d0_reports_actual_protocol(self):
+        report, _ = self._run(["--fold-set", "d0", "--protocol", "half_year"])
+        self.assertEqual(report["train_protocol"], "half_year")
+        report, _ = self._run(["--fold-set", "d0", "--protocol", "expanding"])
+        self.assertEqual(report["train_protocol"], "expanding")
+
+
 class TestFoldSetSelection(unittest.TestCase):
     """折集选择：v2 折表解析与 fullcalendar 默认目录（不读 parquet、不跑推理）。"""
 
@@ -97,11 +142,21 @@ class TestFoldSetSelection(unittest.TestCase):
         args = parser.parse_args(["--parquet", "x.parquet", "--fold-set", "v2"])
         self.assertEqual(args.fold_set, "v2")
 
-    def test_v2_folds_resolve_to_ten_folds_from_2015_07_01(self):
-        folds = resolve_folds("v2", protocol="half_year")
+    def test_v2_expanding_folds_start_2015_07_01(self):
+        folds = resolve_folds("v2", protocol="expanding")
         self.assertEqual([fold.name for fold in folds], [f"F{i}" for i in range(1, 11)])
         for fold in folds:
             self.assertEqual(fold.train_start, "2015-07-01", fold.name)
+
+    def test_v2_half_year_folds_follow_protocol(self):
+        """v2 折表按协议派生：half_year 下 train_start = train_end 前 6 个日历月。"""
+        from scripts.research.walkforward_folds import half_year_train_start
+
+        folds = resolve_folds("v2", protocol="half_year")
+        self.assertEqual([fold.name for fold in folds], [f"F{i}" for i in range(1, 11)])
+        for fold in folds:
+            self.assertEqual(fold.train_start, half_year_train_start(fold.train_end),
+                             fold.name)
 
     def test_d0_folds_resolve_still_uses_protocol(self):
         folds = resolve_folds("d0", protocol="expanding")

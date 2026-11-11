@@ -31,9 +31,15 @@ import numpy as np
 import pandas as pd
 
 from config.defaults import DEFAULT_BINS, DEFAULT_PARQUET
+from scripts.research.protocol_identity import (
+    assert_out_root_writable,
+    assert_preds_meta_protocol,
+    assert_protocol_matches_run_identity,
+    build_training_provenance,
+)
 from scripts.research.walkforward_eval import load_preds
-from scripts.research.walkforward_folds import Fold, get_fold
-from scripts.research.walkforward_folds_v2 import get_fold_v2
+from scripts.research.walkforward_folds import TRAIN_PROTOCOLS, Fold, fold_for_protocol, get_fold
+from scripts.research.walkforward_folds_v2 import get_fold_v2_for_protocol
 
 FOLDS_ALL = [f"F{i}" for i in range(1, 9)]
 # 折集默认产物根：d0 保持既有目录，v2 用独立目录，避免误读 D0 checkpoint 或覆写 D0 预测。
@@ -45,11 +51,21 @@ DEFAULT_OLD_ROOT_BY_FOLD_SET = {
     "d0": "logs/walkforward_d0",
     "v2": "logs/walkforward_v2",
 }
+# 半年协议下的 v2 产物根：推理产物与 expanding 完全隔离（不误读、不覆写）。
+HALF_YEAR_OUT_ROOT_BY_FOLD_SET = {
+    "v2": "logs/walkforward_v2_halfyear_fullcalendar",
+}
+HALF_YEAR_OLD_ROOT_BY_FOLD_SET = {
+    "v2": "logs/walkforward_v2_halfyear",
+}
 
 
-def _resolve_fold(fold_name: str, fold_set: str) -> Fold:
-    """按折集取折定义。"""
-    return get_fold_v2(fold_name) if fold_set == "v2" else get_fold(fold_name)
+def _resolve_fold(fold_name: str, fold_set: str,
+                  train_protocol: str = "expanding") -> Fold:
+    """按折集 + 训练协议取折定义（``expanding`` 返回折表原对象）。"""
+    if fold_set == "v2":
+        return get_fold_v2_for_protocol(fold_name, train_protocol)
+    return fold_for_protocol(get_fold(fold_name), train_protocol)
 
 
 def default_folds(fold_set: str) -> list[str]:
@@ -423,15 +439,24 @@ def _validate_fold(fold_name: str, *, preds_path: Path, old_root: Path, run_dir:
 def run_fold(fold_name: str, *, parquet: str, out_root: Path, old_root: Path,
              device: str | None, batch_size: int, num_workers: int,
              max_codes: int, index_dir: str, run_dir: str = "run_s42",
-             fold_set: str = "d0") -> dict:
+             fold_set: str = "d0", train_protocol: str = "expanding") -> dict:
     import scripts.eval_bins_mapping as eval_mod
 
-    fold = _resolve_fold(fold_name, fold_set)
+    fold = _resolve_fold(fold_name, fold_set, train_protocol)
     run_path = old_root / fold_name / run_dir / "best_model.pth"
     if not run_path.is_file():
         raise FileNotFoundError(f"checkpoint 不存在: {run_path}")
-
+    # 写入前身份保护：训练身份、显式 out-root、既有 meta 都必须与请求协议一致。
+    run_identity = run_path.parent / "run_identity.json"
+    if run_identity.is_file():
+        assert_protocol_matches_run_identity(run_identity, train_protocol,
+                                            fold_set=fold_set)
+    assert_out_root_writable(out_root, train_protocol,
+                             expanding_root=DEFAULT_OUT_ROOT_BY_FOLD_SET.get(fold_set))
     fold_dir = out_root / fold_name
+    existing_meta = fold_dir / "preds_meta.json"
+    if existing_meta.is_file():
+        assert_preds_meta_protocol(existing_meta, train_protocol, fold_set=fold_set)
     fold_dir.mkdir(parents=True, exist_ok=True)
     preds_path = fold_dir / "preds.npz"
 
@@ -472,6 +497,12 @@ def run_fold(fold_name: str, *, parquet: str, out_root: Path, old_root: Path,
         batch_size=batch_size, max_codes=max_codes, result=result, fold=fold)
 
     payload["completed"] = True
+    # 可追溯身份：协议 + 折窗 + 源 run_identity 路径/sha256（下游无需依赖 CLI 字段）。
+    payload["train_identity"] = build_training_provenance(
+        train_protocol=train_protocol, fold=fold.as_dict(),
+        run_identity_path=run_path.parent / "run_identity.json", fold_set=fold_set)
+    if train_protocol != "expanding":
+        payload["train_protocol"] = train_protocol
     (fold_dir / "preds_meta.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[{fold_name}] 完成：{payload['n_samples']} 样本，"
@@ -485,13 +516,24 @@ def run_fold(fold_name: str, *, parquet: str, out_root: Path, old_root: Path,
 def revalidate_fold(fold_name: str, *, out_root: Path, old_root: Path,
                     index_dir: str, parquet: str, device: str | None,
                     batch_size: int, max_codes: int,
-                    run_dir: str = "run_s42", fold_set: str = "d0") -> dict:
-    """对已有 ``preds.npz`` 重新验收并补写 meta，不重跑推理。"""
-    fold = _resolve_fold(fold_name, fold_set)
+                    run_dir: str = "run_s42", fold_set: str = "d0",
+                    train_protocol: str = "expanding") -> dict:
+    """对已有 ``preds.npz`` 重新验收并补写 meta，不重跑推理。
+
+    读取既有产物前先溯源身份：``preds_meta`` 与训练 ``run_identity.json`` 必须与
+    请求协议一致，防止把 half_year 产物按 expanding 重新验收（反之亦然）。
+    """
+    fold = _resolve_fold(fold_name, fold_set, train_protocol)
     preds_path = out_root / fold_name / "preds.npz"
     if not preds_path.is_file():
         raise FileNotFoundError(f"preds 不存在，需先推理: {preds_path}")
     meta_path = out_root / fold_name / "preds_meta.json"
+    run_identity = old_root / fold_name / run_dir / "run_identity.json"
+    if run_identity.is_file():
+        assert_protocol_matches_run_identity(run_identity, train_protocol,
+                                            fold_set=fold_set)
+    if meta_path.is_file():
+        assert_preds_meta_protocol(meta_path, train_protocol, fold_set=fold_set)
     result: dict = {}
     if meta_path.is_file():
         try:
@@ -513,6 +555,11 @@ def revalidate_fold(fold_name: str, *, out_root: Path, old_root: Path,
         batch_size=batch_size, max_codes=max_codes, result=result, fold=fold)
     payload["completed"] = True
     payload["revalidated_only"] = True
+    payload["train_identity"] = build_training_provenance(
+        train_protocol=train_protocol, fold=fold.as_dict(),
+        run_identity_path=run_identity, fold_set=fold_set)
+    if train_protocol != "expanding":
+        payload["train_protocol"] = train_protocol
     (out_root / fold_name / "preds_meta.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[{fold_name}] 重新验收通过：{payload['n_samples']} 样本，"
@@ -528,12 +575,15 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--fold-set", choices=("d0", "v2"), default="d0",
                     help="折集：d0=历史 D0 折表（默认，产物写 logs/walkforward_d0*）；"
                          "v2=新一代 10 折（产物写 logs/walkforward_v2*）")
+    ap.add_argument("--train_protocol", choices=list(TRAIN_PROTOCOLS), default="expanding",
+                    help="训练窗协议：expanding（默认，历史口径）/ half_year"
+                         "（v2+half_year 默认写 logs/walkforward_v2_halfyear_fullcalendar）")
     ap.add_argument("--out-root", default=None,
-                    help="产物根目录；默认按折集取 "
-                         f"{DEFAULT_OUT_ROOT_BY_FOLD_SET}")
+                    help="产物根目录；默认按折集 + 协议取 "
+                         f"{DEFAULT_OUT_ROOT_BY_FOLD_SET} / {HALF_YEAR_OUT_ROOT_BY_FOLD_SET}")
     ap.add_argument("--old-root", default=None,
-                    help="训练 checkpoint 根目录；默认按折集取 "
-                         f"{DEFAULT_OLD_ROOT_BY_FOLD_SET}")
+                    help="训练 checkpoint 根目录；默认按折集 + 协议取 "
+                         f"{DEFAULT_OLD_ROOT_BY_FOLD_SET} / {HALF_YEAR_OLD_ROOT_BY_FOLD_SET}")
     ap.add_argument("--run-dir", default="run_s42",
                     help="old-root 下的训练 run 目录名（默认 run_s42；非 42 种子用 run_s<seed>）")
     ap.add_argument("--folds", nargs="*", default=None,
@@ -549,11 +599,21 @@ def _build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def resolve_roots(fold_set: str, out_root: str | None,
-                  old_root: str | None) -> tuple[str, str]:
-    """按折集解析产物根与 checkpoint 根：显式值优先，否则用折集默认。"""
-    return (out_root or DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set],
-            old_root or DEFAULT_OLD_ROOT_BY_FOLD_SET[fold_set])
+def resolve_roots(fold_set: str, out_root: str | None, old_root: str | None,
+                  train_protocol: str = "expanding") -> tuple[str, str]:
+    """按折集 + 协议解析产物根与 checkpoint 根：显式值优先，否则用折集默认。
+
+    只有 ``v2`` + ``half_year`` 走独立目录；``d0`` 与 ``v2`` + ``expanding``
+    保持原默认值（行为零漂移）。
+    """
+    half_year = train_protocol == "half_year"
+    default_out = (HALF_YEAR_OUT_ROOT_BY_FOLD_SET[fold_set] if half_year
+                   and fold_set in HALF_YEAR_OUT_ROOT_BY_FOLD_SET
+                   else DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set])
+    default_old = (HALF_YEAR_OLD_ROOT_BY_FOLD_SET[fold_set] if half_year
+                   and fold_set in HALF_YEAR_OLD_ROOT_BY_FOLD_SET
+                   else DEFAULT_OLD_ROOT_BY_FOLD_SET[fold_set])
+    return out_root or default_out, old_root or default_old
 
 
 def resolve_folds(fold_set: str, folds: list[str] | None) -> list[str]:
@@ -563,7 +623,8 @@ def resolve_folds(fold_set: str, folds: list[str] | None) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    out_root_str, old_root_str = resolve_roots(args.fold_set, args.out_root, args.old_root)
+    out_root_str, old_root_str = resolve_roots(
+        args.fold_set, args.out_root, args.old_root, args.train_protocol)
     folds = resolve_folds(args.fold_set, args.folds)
 
     import sys
@@ -593,14 +654,14 @@ def main(argv: list[str] | None = None) -> int:
                 index_dir=index_dir, parquet=args.parquet,
                 device=args.device, batch_size=args.batch_size,
                 max_codes=args.max_codes, run_dir=args.run_dir,
-                fold_set=args.fold_set)
+                fold_set=args.fold_set, train_protocol=args.train_protocol)
         else:
             payload = run_fold(
                 name, parquet=args.parquet, out_root=out_root, old_root=old_root,
                 device=args.device, batch_size=args.batch_size,
                 num_workers=args.num_workers, max_codes=args.max_codes,
                 index_dir=index_dir, run_dir=args.run_dir,
-                fold_set=args.fold_set)
+                fold_set=args.fold_set, train_protocol=args.train_protocol)
         results = [p for p in results if p.get("fold") != name] + [payload]
         results.sort(key=lambda p: p["fold"])
         # 每折完成即刷新 manifest，进程中断也不会丢已完成结果

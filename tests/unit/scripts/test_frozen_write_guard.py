@@ -71,8 +71,16 @@ class TestWriteFingerprintGuard(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["extra"], {})
 
 
-def _minimal_payload() -> dict:
-    """单折 backtest.json 的最小可判据结构（D0 主参数 (100, 500) 必需）。"""
+def _minimal_payload(fold_set: str = "d0", name: str = "F1") -> dict:
+    """单折 backtest.json 的最小可判据结构（D0 主参数 (100, 500) 必需）。
+
+    同时带真实产物固有的身份块（``fold_set`` + 完整 ``fold`` 窗），使协议溯源
+    可核；缺它会被身份校验判为「无法溯源」。
+    """
+    from scripts.research.walkforward_folds import get_fold
+    from scripts.research.walkforward_folds_v2 import get_fold_v2
+
+    fold = get_fold_v2(name) if fold_set == "v2" else get_fold(name)
     target_rows = [
         {"target_size": size, "sell_buffer": buffer, "excess": 0.05,
          "annualized_return": 0.1, "peak_holdings": 10}
@@ -92,6 +100,8 @@ def _minimal_payload() -> dict:
         "benchmark": {"declared": {"n_periods": 120, "annual": 0.01},
                       "actual": {"n_periods": 120, "annual": 0.01}},
         "grid": {"target": target_rows, "rolling": rolling_rows},
+        "fold_set": fold_set,
+        "fold": fold.as_dict(),
     }
 
 
@@ -100,7 +110,7 @@ class TestSummarizeGuard(unittest.TestCase):
         for name in names:
             path = root / name / "backtest.json"
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(_minimal_payload()), encoding="utf-8")
+            path.write_text(json.dumps(_minimal_payload("d0", name)), encoding="utf-8")
 
     def test_summarize_frozen_out_root_raises(self):
         """monkeypatch 冻结前缀，构造 frozen out_root → 计算后写盘前 raise。"""

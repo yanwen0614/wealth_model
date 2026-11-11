@@ -62,11 +62,21 @@ from pathlib import Path
 from typing import Any
 
 from scripts.research import run_fingerprint as rf
+from scripts.research.protocol_identity import (
+    assert_continuous_artifact_protocol,
+    assert_fold_artifact_protocol,
+    assert_out_root_writable,
+    assert_preds_meta_protocol,
+    assert_protocol_matches_run_identity,
+)
+from scripts.research.walkforward_folds import TRAIN_PROTOCOLS
 from scripts.research.walkforward_folds_v2 import (
     COVERAGE_END_V2,
     COVERAGE_START_V2,
     FOLD_NAMES_V2,
     MIN_PASS_FOLDS_V2,
+    folds_v2_for_protocol,
+    validate_folds_v2_for_protocol,
 )
 
 __all__ = [
@@ -106,6 +116,67 @@ DEFAULT_BT_ROOT = REPO_ROOT / "logs" / "walkforward_v2_fullcalendar_bt"
 DEFAULT_BT_STFILTER_ROOT = REPO_ROOT / "logs" / "walkforward_v2_fullcalendar_bt_stfilter"
 DEFAULT_CONTINUOUS_ROOT = REPO_ROOT / "logs" / "walkforward_v2_continuous_fullcalendar"
 DEFAULT_NEIGHBORHOOD_ROOT = REPO_ROOT / "logs" / "walkforward_v2_neighborhood"
+
+# 半年协议下的 v2 全流程产物根：与 expanding 的 ``walkforward_v2*`` 目录完全隔离，
+# 绝不覆写既有产物。``expanding`` 时一律使用上面的原默认值（行为零漂移）。
+HALF_YEAR_ROOTS: dict[str, Path] = {
+    "train": REPO_ROOT / "logs" / "walkforward_v2_halfyear",
+    "infer": REPO_ROOT / "logs" / "walkforward_v2_halfyear_fullcalendar",
+    "backtest": REPO_ROOT / "logs" / "walkforward_v2_halfyear_fullcalendar_bt",
+    "backtest_stfilter":
+        REPO_ROOT / "logs" / "walkforward_v2_halfyear_fullcalendar_bt_stfilter",
+    "continuous": REPO_ROOT / "logs" / "walkforward_v2_halfyear_continuous_fullcalendar",
+    "neighborhood": REPO_ROOT / "logs" / "walkforward_v2_halfyear_neighborhood",
+}
+
+
+def resolve_roots(train_protocol: str = "expanding", *,
+                  train_root: Path | None = None,
+                  infer_root: Path | None = None,
+                  bt_root: Path | None = None,
+                  continuous_root: Path | None = None,
+                  neighborhood_root: Path | None = None) -> dict[str, Path]:
+    """按训练协议解析各阶段产物根：显式值优先，否则 expanding 用原默认、half_year 用隔离目录。"""
+    if train_protocol not in TRAIN_PROTOCOLS:
+        raise ValueError(
+            f"未知训练协议 {train_protocol!r}，可选 {list(TRAIN_PROTOCOLS)}")
+    defaults = {
+        "train": DEFAULT_TRAIN_ROOT,
+        "infer": DEFAULT_FULLCALENDAR_ROOT,
+        "backtest": DEFAULT_BT_ROOT,
+        "continuous": DEFAULT_CONTINUOUS_ROOT,
+        "neighborhood": DEFAULT_NEIGHBORHOOD_ROOT,
+    }
+    explicit = {
+        "train": train_root,
+        "infer": infer_root,
+        "backtest": bt_root,
+        "continuous": continuous_root,
+        "neighborhood": neighborhood_root,
+    }
+    resolved: dict[str, Path] = {}
+    for key, default in defaults.items():
+        if explicit[key] is not None:
+            resolved[key] = Path(explicit[key])
+        elif train_protocol == "half_year":
+            resolved[key] = HALF_YEAR_ROOTS[key]
+        else:
+            resolved[key] = default
+        # 写路径身份保护：显式 out-root 不再无条件放行。请求协议与目标目录身份
+        # 必须一致（half_year 不得写进该折集的默认 expanding 根，反之亦然）。
+        assert_out_root_writable(resolved[key], train_protocol,
+                                 expanding_root=default)
+    return resolved
+
+
+def _resolve_protocol(protocol: str | None) -> str:
+    """协议缺省回落 expanding（与既有调用点/测试的默认行为一致）。"""
+    return "expanding" if protocol is None else str(protocol)
+
+
+def _optional_path(value: str | Path | None) -> Path | None:
+    """CLI 可选路径：``None`` 原样返回，交给协议默认解析。"""
+    return None if value is None else Path(value)
 
 # cap 候选档（预注册 §4.1）；标签同时用于 cap_probe 目录名 ``<fold>_cap<label>``。
 CAP_CANDIDATES: tuple[tuple[int | None, str], ...] = ((250, "250"), (500, "500"), (None, "None"))
@@ -342,6 +413,15 @@ def _resolve_folds(folds: list[str] | None) -> list[str]:
     if unknown:
         raise ValueError(f"未知折名 {unknown}，可选 {list(FOLD_NAMES_V2)}")
     return [name.upper() for name in folds]
+
+
+def _check_protocol(protocol: str) -> str:
+    """校验协议并断言该协议下的 v2 折表自洽（折名集合 + 窗口）。"""
+    resolved = _resolve_protocol(protocol)
+    if resolved not in TRAIN_PROTOCOLS:
+        raise ValueError(f"未知训练协议 {resolved!r}，可选 {list(TRAIN_PROTOCOLS)}")
+    validate_folds_v2_for_protocol(folds_v2_for_protocol(resolved), protocol=resolved)
+    return resolved
 
 
 def _cap_label(cap: int | None) -> str:
@@ -855,24 +935,34 @@ def _stage_fingerprint_status(root: Path) -> dict[str, Any]:
 # train / infer / backtest / continuous / neighborhood
 # --------------------------------------------------------------------------- #
 def run_train(*, cap: int | None, seed: int = 42, folds: list[str] | None = None,
-              num_workers: int = 2, out_root: Path = DEFAULT_TRAIN_ROOT,
+              num_workers: int = 2, out_root: Path | None = None,
               batch_size: int = 1024, lr: float = 1.2e-3,
               epochs: int | None = None, patience: int | None = None,
-              min_free_gb: float = 4.0, dry_run: bool = False) -> dict[str, Any]:
+              min_free_gb: float = 4.0, dry_run: bool = False,
+              train_protocol: str | None = None) -> dict[str, Any]:
     """逐折串行训练（一次一个 fold）；``run_identity.json`` 存在即跳过。"""
+    protocol = _resolve_protocol(train_protocol)
     selected = _resolve_folds(folds)
-    out_root = Path(out_root)
+    out_root = Path(out_root) if out_root is not None else resolve_roots(protocol)["train"]
     _assert_not_d0(out_root)
+    # 写路径身份保护：显式 ``out_root`` 同样受约束（不得 half_year 写 expanding 根、
+    # 不得 expanding 写 half_year 根）。
+    assert_out_root_writable(out_root, protocol, expanding_root=DEFAULT_TRAIN_ROOT)
     progress_path = out_root / "train_progress.json"
     progress: dict[str, Any] = {
         "cap": cap, "cap_label": _cap_label(cap), "seed": seed,
         "started_at": _now(), "folds": {},
     }
+    if protocol != "expanding":
+        # 仅非默认协议追加身份字段：expanding 产物保持既有结构不变。
+        progress["train_protocol"] = protocol
 
     for fold_name in selected:
         run_dir = out_root / fold_name / f"run_s{seed}"
         identity = run_dir / "run_identity.json"
         if identity.is_file():
+            # 续跑/跳过分支：既有产物身份必须与请求协议一致，否则拒绝复用。
+            assert_protocol_matches_run_identity(identity, protocol, fold_set="v2")
             best = _best_metrics(run_dir) or {}
             print(f"[{fold_name}] 已完成，跳过（best_epoch={best.get('best_epoch')} "
                   f"val_rank_ic={best.get('best_val_rank_ic')}）", flush=True)
@@ -893,7 +983,7 @@ def run_train(*, cap: int | None, seed: int = 42, folds: list[str] | None = None
         cmd: list[str | Path] = [
             sys.executable, "-m", "scripts.research.walkforward_train",
             "--fold", fold_name, "--fold-set", "v2", "--seed", str(seed),
-            "--train_protocol", "expanding",
+            "--train_protocol", protocol,
             "--batch_size", str(batch_size), "--lr", str(lr),
             "--num_workers", str(num_workers),
             "--max_windows_per_code", _cap_cli_value(cap),
@@ -926,24 +1016,34 @@ def run_train(*, cap: int | None, seed: int = 42, folds: list[str] | None = None
 
 
 def run_infer(*, seed: int = 42, folds: list[str] | None = None,
-              old_root: Path = DEFAULT_TRAIN_ROOT,
-              out_root: Path = DEFAULT_FULLCALENDAR_ROOT,
+              old_root: Path | None = None,
+              out_root: Path | None = None,
               batch_size: int = 1024, num_workers: int = 0,
-              dry_run: bool = False) -> list[str]:
+              dry_run: bool = False,
+              train_protocol: str | None = None) -> list[str]:
     """逐折完整日历推理（``require_labels=False``）；preds+meta 齐备即跳过。"""
+    protocol = _check_protocol(train_protocol)
     selected = _resolve_folds(folds)
-    out_root = Path(out_root)
+    roots = resolve_roots(protocol, infer_root=out_root)
+    old_root = Path(old_root) if old_root is not None else resolve_roots(protocol)["train"]
+    out_root = roots["infer"]
     _assert_not_d0(out_root)
     completed: list[str] = []
     for fold_name in selected:
         fold_dir = out_root / fold_name
         if (fold_dir / "preds.npz").is_file() and (fold_dir / "preds_meta.json").is_file():
+            # 跳过分支：必须先确认既有推理产物身份与请求协议一致（旧 meta 无协议
+            # 字段时溯源到权威 run_identity.json）。
+            assert_preds_meta_protocol(
+                fold_dir / "preds_meta.json", protocol,
+                train_root=old_root, fold_set="v2")
             print(f"[{fold_name}] 推理已完成，跳过", flush=True)
             completed.append(fold_name)
             continue
         cmd: list[str | Path] = [
             sys.executable, "-m", "scripts.research.walkforward_fullcalendar",
-            "--fold-set", "v2", "--old-root", str(old_root), "--out-root", str(out_root),
+            "--fold-set", "v2", "--train_protocol", protocol,
+            "--old-root", str(old_root), "--out-root", str(out_root),
             "--run-dir", f"run_s{seed}", "--folds", fold_name,
             "--batch_size", str(batch_size), "--num_workers", str(num_workers),
         ]
@@ -967,18 +1067,24 @@ def backtest_root(with_st_filter: bool, out_root: Path | None = None) -> Path:
 
 
 def run_backtest(*, folds: list[str] | None = None,
-                 preds_root: Path = DEFAULT_FULLCALENDAR_ROOT,
+                 preds_root: Path | None = None,
                  out_root: Path | None = None, with_st_filter: bool = False,
-                 dry_run: bool = False) -> list[str]:
+                 dry_run: bool = False,
+                 train_protocol: str | None = None) -> list[str]:
     """逐折回测；``backtest.json`` 存在即跳过。主口径默认不开 ST 过滤。"""
+    protocol = _check_protocol(train_protocol)
     selected = _resolve_folds(folds)
-    preds_root = Path(preds_root)
-    target_root = backtest_root(with_st_filter, out_root)
+    roots = resolve_roots(protocol, infer_root=preds_root)
+    preds_root = roots["infer"]
+    target_root = backtest_root(with_st_filter, out_root or roots["backtest"])
     _assert_not_d0(target_root)
     done: list[str] = []
     for fold_name in selected:
         result_path = target_root / fold_name / "backtest.json"
         if result_path.is_file():
+            # 跳过分支：backtest.json 的 train_protocol 是 CLI 自描述，需用其
+            # fold 窗口（可核内容）交叉验证；不一致或无法溯源即拒绝复用。
+            assert_fold_artifact_protocol(result_path, protocol, fold_set="v2")
             print(f"[{fold_name}] 回测已完成，跳过（{result_path}）", flush=True)
             done.append(fold_name)
             continue
@@ -987,7 +1093,8 @@ def run_backtest(*, folds: list[str] | None = None,
             raise FileNotFoundError(f"[{fold_name}] 缺完整日历 preds：{preds}")
         cmd: list[str | Path] = [
             sys.executable, "-m", "scripts.research.walkforward_eval",
-            "--fold-set", "v2", "--fold", fold_name, "--backtest",
+            "--fold-set", "v2", "--train_protocol", protocol,
+            "--fold", fold_name, "--backtest",
             "--preds", str(preds), "--out-root", str(target_root),
         ]
         if with_st_filter:
@@ -1044,7 +1151,9 @@ def declared_trading_window(
 
 
 def _verify_continuous(out_path: Path, expected_start: str, expected_end: str,
-                       *, calendar: Sequence[str] | None = None) -> dict[str, Any]:
+                       *, calendar: Sequence[str] | None = None,
+                       train_protocol: str | None = None,
+                       preds_root: str | Path | None = None) -> dict[str, Any]:
     """核对连续账户产物确为 v2 折表口径，并核对账户执行日/NAV 实际覆盖。
 
     信号跨度按**实际交易日**而不是声明窗日历日：折表用日历日定义 test 窗
@@ -1064,6 +1173,10 @@ def _verify_continuous(out_path: Path, expected_start: str, expected_end: str,
        附近（``expected_start`` 与首个实际交易日之间）。
     """
     payload = json.loads(out_path.read_text(encoding="utf-8"))
+    if train_protocol is not None:
+        # 身份核验：连续账户产物已写协议时以它为准；未写则溯源到各折源预测。
+        assert_continuous_artifact_protocol(out_path, train_protocol, fold_set="v2",
+                                           preds_root=preds_root)
     start = payload.get("signal_start")
     end = payload.get("signal_end")
     first_trading_day, last_trading_day = declared_trading_window(
@@ -1125,22 +1238,31 @@ def _verify_continuous(out_path: Path, expected_start: str, expected_end: str,
 
 
 def run_continuous(*, folds: list[str] | None = None,
-                   preds_root: Path = DEFAULT_FULLCALENDAR_ROOT,
-                   out_root: Path = DEFAULT_CONTINUOUS_ROOT,
+                   preds_root: Path | None = None,
+                   out_root: Path | None = None,
                    index_dir: str | Path | None = None,
-                   dry_run: bool = False) -> Path:
+                   dry_run: bool = False,
+                   train_protocol: str | None = None) -> Path:
     """连续账户（折间不重置资金）；``continuous_account.json`` 存在即跳过。
 
     ``index_dir`` 只用于覆盖核验的交易日历（``None`` 走平台默认索引目录）。
     """
+    protocol = _check_protocol(train_protocol)
     selected = _resolve_folds(folds)
-    preds_root = Path(preds_root)
-    out_root = Path(out_root)
+    roots = resolve_roots(protocol, infer_root=preds_root, continuous_root=out_root)
+    preds_root = roots["infer"]
+    out_root = roots["continuous"]
     _assert_not_d0(out_root)
     out_path = out_root / "continuous_account.json"
     if out_path.is_file():
+        # 跳过分支：连续账户产物的身份必须与请求协议一致。
+        assert_continuous_artifact_protocol(out_path, protocol, fold_set="v2")
         print(f"[continuous] 已完成，跳过（{out_path}）", flush=True)
         return out_path
+    if not dry_run:
+        # 新增写入前：既有连续账户产物（若有）不得被跨协议覆写。
+        assert_out_root_writable(out_root, protocol,
+                                 expanding_root=DEFAULT_CONTINUOUS_ROOT)
     preds_paths = [preds_root / name / "preds.npz" for name in selected]
     if not dry_run:
         missing = [str(path) for path in preds_paths if not path.is_file()]
@@ -1148,14 +1270,15 @@ def run_continuous(*, folds: list[str] | None = None,
             raise FileNotFoundError(f"[continuous] 缺 preds：{missing}")
     cmd: list[str | Path] = [
         sys.executable, "-m", "scripts.research.walkforward_continuous",
-        "--fold-set", "v2",
+        "--fold-set", "v2", "--train_protocol", protocol,
         "--preds", *[str(path) for path in preds_paths],
         "--out-root", str(out_root),
     ]
     run_command(cmd, dry_run=dry_run)
     if not dry_run:
         _verify_continuous(out_path, COVERAGE_START_V2, COVERAGE_END_V2,
-                           calendar=load_index_trading_days(index_dir=index_dir))
+                           calendar=load_index_trading_days(index_dir=index_dir),
+                           train_protocol=protocol, preds_root=preds_root)
     return out_path
 
 
@@ -1165,18 +1288,22 @@ NEIGHBORHOOD_PRIMARY = 600
 
 
 def run_neighborhood(*, folds: list[str] | None = None,
-                     preds_root: Path = DEFAULT_FULLCALENDAR_ROOT,
-                     out_root: Path = DEFAULT_NEIGHBORHOOD_ROOT,
-                     dry_run: bool = False) -> list[str]:
+                     preds_root: Path | None = None,
+                     out_root: Path | None = None,
+                     dry_run: bool = False,
+                     train_protocol: str | None = None) -> list[str]:
     """网格 2（阈值局部邻域）逐折回测；``backtest.json`` 存在即跳过。"""
+    protocol = _check_protocol(train_protocol)
     selected = _resolve_folds(folds)
-    preds_root = Path(preds_root)
-    out_root = Path(out_root)
+    roots = resolve_roots(protocol, infer_root=preds_root, neighborhood_root=out_root)
+    preds_root = roots["infer"]
+    out_root = roots["neighborhood"]
     _assert_not_d0(out_root)
     done: list[str] = []
     for fold_name in selected:
         result_path = out_root / fold_name / "backtest.json"
         if result_path.is_file():
+            assert_fold_artifact_protocol(result_path, protocol, fold_set="v2")
             print(f"[{fold_name}] 邻域已完成，跳过", flush=True)
             done.append(fold_name)
             continue
@@ -1185,7 +1312,8 @@ def run_neighborhood(*, folds: list[str] | None = None,
             raise FileNotFoundError(f"[{fold_name}] 缺完整日历 preds：{preds}")
         cmd: list[str | Path] = [
             sys.executable, "-m", "scripts.research.walkforward_eval",
-            "--fold-set", "v2", "--fold", fold_name, "--backtest",
+            "--fold-set", "v2", "--train_protocol", protocol,
+            "--fold", fold_name, "--backtest",
             "--preds", str(preds), "--out-root", str(out_root),
             "--thresholds", *[str(value) for value in NEIGHBORHOOD_THRESHOLDS],
             "--neighborhood-band", str(NEIGHBORHOOD_BAND),
@@ -1285,10 +1413,11 @@ def collect_causality_evidence() -> dict[str, Any]:
     }
 
 
-def run_summary(*, bt_root: Path = DEFAULT_BT_ROOT,
-                neighborhood_root: Path = DEFAULT_NEIGHBORHOOD_ROOT,
+def run_summary(*, bt_root: Path | None = None,
+                neighborhood_root: Path | None = None,
                 causality_verified: bool = False,
-                dry_run: bool = False) -> dict[str, Any] | None:
+                dry_run: bool = False,
+                train_protocol: str | None = None) -> dict[str, Any] | None:
     """调用 ``walkforward_eval.summarize`` 并打印 #1–#10。
 
     预注册 §5.1/§5.2 的 #7/#8/#9 只在显式阈值网格（590…610, band=5）上成立，
@@ -1299,10 +1428,13 @@ def run_summary(*, bt_root: Path = DEFAULT_BT_ROOT,
     ``--causality-verified`` 置位时必须同时提供 4 个固定因果性用例的实际运行结果：
     脚本会逐个运行并记录；任一模块失败即拒绝置位。
     """
-    bt_root = Path(bt_root)
-    neighborhood_root = Path(neighborhood_root)
+    protocol = _check_protocol(train_protocol)
+    roots = resolve_roots(protocol, bt_root=bt_root, neighborhood_root=neighborhood_root)
+    bt_root = roots["backtest"]
+    neighborhood_root = roots["neighborhood"]
     if dry_run:
-        print(f"[dry-run] summarize(out_root={bt_root}, fold_set='v2')", flush=True)
+        print(f"[dry-run] summarize(out_root={bt_root}, fold_set='v2', "
+              f"train_protocol='{protocol}')", flush=True)
         print(f"[dry-run] 邻域硬门禁根={neighborhood_root}；"
               f"因果性证据 {list(CAUSALITY_EVIDENCE_MODULES)}", flush=True)
         return None
@@ -1331,11 +1463,13 @@ def run_summary(*, bt_root: Path = DEFAULT_BT_ROOT,
               f"无法计算判据；请先跑 backtest 阶段", file=sys.stderr)
         return None
 
-    main_summary = wf.summarize(out_root=str(bt_root), fold_set="v2")
+    main_summary = wf.summarize(out_root=str(bt_root), fold_set="v2",
+                                train_protocol=protocol)
     print("\n[summary] 按预注册 §5.1/§5.2 的阈值局部带汇总邻域网格")
     pre_summary = wf.summarize(
         out_root=str(neighborhood_root), fold_set="v2",
-        neighborhood_band=NEIGHBORHOOD_BAND, primary_threshold=NEIGHBORHOOD_PRIMARY)
+        neighborhood_band=NEIGHBORHOOD_BAND, primary_threshold=NEIGHBORHOOD_PRIMARY,
+        train_protocol=protocol)
 
     causality = collect_causality_evidence()
     if causality_verified and not causality["all_ok"]:
@@ -1351,6 +1485,7 @@ def run_summary(*, bt_root: Path = DEFAULT_BT_ROOT,
         "protocol": "v2",
         "generated_at": _now(),
         "fold_set": "v2",
+        "train_protocol": protocol,
         "prereg": {"path": str(PREREG_PATH), "sha256": prereg_sha},
         "prereg_path": str(PREREG_PATH),
         "prereg_sha256": prereg_sha,
@@ -1424,19 +1559,24 @@ def run_summary(*, bt_root: Path = DEFAULT_BT_ROOT,
 # --------------------------------------------------------------------------- #
 # status
 # --------------------------------------------------------------------------- #
-def stage_status(*, train_root: Path = DEFAULT_TRAIN_ROOT,
-                 infer_root: Path = DEFAULT_FULLCALENDAR_ROOT,
-                 bt_root: Path = DEFAULT_BT_ROOT,
-                 neighborhood_root: Path = DEFAULT_NEIGHBORHOOD_ROOT,
-                 continuous_root: Path = DEFAULT_CONTINUOUS_ROOT,
+def stage_status(*, train_root: Path | None = None,
+                 infer_root: Path | None = None,
+                 bt_root: Path | None = None,
+                 neighborhood_root: Path | None = None,
+                 continuous_root: Path | None = None,
                  selection_path: Path = DEFAULT_CAP_SELECTION,
-                 seed: int = 42) -> dict[str, Any]:
+                 seed: int = 42,
+                 train_protocol: str | None = None) -> dict[str, Any]:
     """只读扫描各阶段完成度；空目录下返回全 0 而不抛异常。"""
-    train_root = Path(train_root)
-    infer_root = Path(infer_root)
-    bt_root = Path(bt_root)
-    neighborhood_root = Path(neighborhood_root)
-    continuous_root = Path(continuous_root)
+    protocol = _check_protocol(train_protocol)
+    roots = resolve_roots(
+        protocol, train_root=train_root, infer_root=infer_root, bt_root=bt_root,
+        neighborhood_root=neighborhood_root, continuous_root=continuous_root)
+    train_root = roots["train"]
+    infer_root = roots["infer"]
+    bt_root = roots["backtest"]
+    neighborhood_root = roots["neighborhood"]
+    continuous_root = roots["continuous"]
     selection_path = Path(selection_path)
 
     def _names(root: Path, *markers: str) -> list[str]:
@@ -1452,6 +1592,27 @@ def stage_status(*, train_root: Path = DEFAULT_TRAIN_ROOT,
     summary_done = (bt_root / "summary.json").is_file()
     verdict_done = (bt_root / "verdict.json").is_file()
 
+    # 只读状态同样做身份核验：已存在的各阶段产物必须与请求协议一致，
+    # 否则状态报告会把 half_year 产物当成 expanding 产物来统计。
+    for name in train_done:
+        assert_protocol_matches_run_identity(
+            train_root / name / f"run_s{seed}" / "run_identity.json",
+            protocol, fold_set="v2")
+    for name in infer_done:
+        assert_preds_meta_protocol(
+            infer_root / name / "preds_meta.json", protocol,
+            train_root=train_root, fold_set="v2")
+    for root, names in ((bt_root, bt_done), (neighborhood_root, nb_done)):
+        for name in names:
+            assert_fold_artifact_protocol(
+                root / name / "backtest.json", protocol, fold_set="v2",
+                run_identity_path=(train_root / name / f"run_s{seed}"
+                                   / "run_identity.json"))
+    if continuous_done:
+        assert_continuous_artifact_protocol(
+            continuous_root / "continuous_account.json", protocol, fold_set="v2",
+            preds_root=infer_root)
+
     selected_label = None
     decided = False
     pending_path = selection_path.with_name(
@@ -1465,6 +1626,8 @@ def stage_status(*, train_root: Path = DEFAULT_TRAIN_ROOT,
             decided = False
 
     status = {
+        "train_protocol": protocol,
+        "roots": {key: str(value) for key, value in roots.items()},
         "cap_selection": {"path": str(selection_path), "exists": selection_path.is_file(),
                           "decided": decided, "selected_cap_label": selected_label,
                           "pending_path": str(pending_path),
@@ -1533,13 +1696,23 @@ def run_all(*, seed: int = 42, num_workers: int = 2, dry_run: bool = False,
             selection_path: Path = DEFAULT_CAP_SELECTION,
             cap_probe_root: Path = DEFAULT_CAP_PROBE_ROOT,
             window_counts_dir: Path = DEFAULT_WINDOW_COUNTS_DIR,
-            train_root: Path = DEFAULT_TRAIN_ROOT,
-            infer_root: Path = DEFAULT_FULLCALENDAR_ROOT,
-            bt_root: Path = DEFAULT_BT_ROOT,
-            continuous_root: Path = DEFAULT_CONTINUOUS_ROOT,
-            neighborhood_root: Path = DEFAULT_NEIGHBORHOOD_ROOT,
-            causality_verified: bool = False) -> int:
+            train_root: Path | None = None,
+            infer_root: Path | None = None,
+            bt_root: Path | None = None,
+            continuous_root: Path | None = None,
+            neighborhood_root: Path | None = None,
+            causality_verified: bool = False,
+            train_protocol: str | None = None) -> int:
     """按选 cap → 训练 → 推理 → 回测 → 连续账户 → 邻域 → 汇总顺序执行。"""
+    protocol = _check_protocol(train_protocol)
+    roots = resolve_roots(
+        protocol, train_root=train_root, infer_root=infer_root, bt_root=bt_root,
+        continuous_root=continuous_root, neighborhood_root=neighborhood_root)
+    train_root = roots["train"]
+    infer_root = roots["infer"]
+    bt_root = roots["backtest"]
+    continuous_root = roots["continuous"]
+    neighborhood_root = roots["neighborhood"]
     selection = _load_selection(Path(selection_path))
     if selection is None or not selection.get("decided"):
         selection = select_cap(
@@ -1570,16 +1743,21 @@ def run_all(*, seed: int = 42, num_workers: int = 2, dry_run: bool = False,
                                  primary=NEIGHBORHOOD_PRIMARY)
 
     run_train(cap=cap, seed=seed, num_workers=num_workers, out_root=train_root,
-              dry_run=dry_run)
-    run_infer(seed=seed, old_root=train_root, out_root=infer_root, dry_run=dry_run)
+              dry_run=dry_run, train_protocol=protocol)
+    run_infer(seed=seed, old_root=train_root, out_root=infer_root, dry_run=dry_run,
+              train_protocol=protocol)
     run_backtest(preds_root=infer_root,
                  out_root=backtest_root(with_st_filter, bt_root),
-                 with_st_filter=with_st_filter, dry_run=dry_run)
-    run_continuous(preds_root=infer_root, out_root=continuous_root, dry_run=dry_run)
-    run_neighborhood(preds_root=infer_root, out_root=neighborhood_root, dry_run=dry_run)
+                 with_st_filter=with_st_filter, dry_run=dry_run,
+                 train_protocol=protocol)
+    run_continuous(preds_root=infer_root, out_root=continuous_root, dry_run=dry_run,
+                   train_protocol=protocol)
+    run_neighborhood(preds_root=infer_root, out_root=neighborhood_root, dry_run=dry_run,
+                     train_protocol=protocol)
     run_summary(bt_root=backtest_root(with_st_filter, bt_root),
                 neighborhood_root=neighborhood_root,
-                causality_verified=causality_verified, dry_run=dry_run)
+                causality_verified=causality_verified, dry_run=dry_run,
+                train_protocol=protocol)
     return 0
 
 
@@ -1588,6 +1766,9 @@ def run_all(*, seed: int = 42, num_workers: int = 2, dry_run: bool = False,
 # --------------------------------------------------------------------------- #
 def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--seed", type=int, default=42, help="全局随机种子（默认 42）")
+    p.add_argument("--train_protocol", choices=list(TRAIN_PROTOCOLS), default="expanding",
+                   help="训练窗协议：expanding（默认，历史口径）/ half_year"
+                        "（半年训练窗；产物根整体切到 logs/walkforward_v2_halfyear*）")
     p.add_argument("--dry-run", action="store_true", help="只打印将执行的命令，不实际运行")
 
 
@@ -1615,7 +1796,9 @@ def _build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--cap", default=None,
                     help="cap（250/500/none）；缺省从 logs/v2_cap_selection.json 取选定值")
     tr.add_argument("--num-workers", type=int, default=2)
-    tr.add_argument("--out-root", default=str(DEFAULT_TRAIN_ROOT))
+    tr.add_argument("--out-root", default=None,
+                    help="缺省按 --train_protocol 取（expanding=logs/walkforward_v2，"
+                         "half_year=logs/walkforward_v2_halfyear）")
     tr.add_argument("--selection", default=str(DEFAULT_CAP_SELECTION))
     tr.add_argument("--batch-size", type=int, default=1024)
     tr.add_argument("--lr", type=float, default=1.2e-3)
@@ -1626,15 +1809,15 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_common(tr)
 
     inf = sub.add_parser("infer", help="完整日历推理（preds+meta 齐备即跳过）")
-    inf.add_argument("--old-root", default=str(DEFAULT_TRAIN_ROOT))
-    inf.add_argument("--out-root", default=str(DEFAULT_FULLCALENDAR_ROOT))
+    inf.add_argument("--old-root", default=None, help="缺省按 --train_protocol 取训练产物根")
+    inf.add_argument("--out-root", default=None, help="缺省按 --train_protocol 取完整日历产物根")
     inf.add_argument("--batch-size", type=int, default=1024)
     inf.add_argument("--num-workers", type=int, default=0)
     _add_folds(inf)
     _add_common(inf)
 
     bt = sub.add_parser("backtest", help="逐折回测（backtest.json 存在即跳过）")
-    bt.add_argument("--preds-root", default=str(DEFAULT_FULLCALENDAR_ROOT))
+    bt.add_argument("--preds-root", default=None, help="缺省按 --train_protocol 取完整日历产物根")
     bt.add_argument("--out-root", default=None,
                     help="显式产物根；缺省按 --with-st-filter 取主口径/ST 口径独立目录")
     bt.add_argument("--with-st-filter", action="store_true",
@@ -1643,32 +1826,34 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_common(bt)
 
     cont = sub.add_parser("continuous", help="连续账户（折间不重置资金）")
-    cont.add_argument("--preds-root", default=str(DEFAULT_FULLCALENDAR_ROOT))
-    cont.add_argument("--out-root", default=str(DEFAULT_CONTINUOUS_ROOT))
+    cont.add_argument("--preds-root", default=None, help="缺省按 --train_protocol 取完整日历产物根")
+    cont.add_argument("--out-root", default=None, help="缺省按 --train_protocol 取连续账户产物根")
     _add_folds(cont)
     _add_common(cont)
 
     nb = sub.add_parser("neighborhood", help="网格 2：阈值局部邻域")
-    nb.add_argument("--preds-root", default=str(DEFAULT_FULLCALENDAR_ROOT))
-    nb.add_argument("--out-root", default=str(DEFAULT_NEIGHBORHOOD_ROOT))
+    nb.add_argument("--preds-root", default=None, help="缺省按 --train_protocol 取完整日历产物根")
+    nb.add_argument("--out-root", default=None, help="缺省按 --train_protocol 取邻域产物根")
     _add_folds(nb)
     _add_common(nb)
 
     sm = sub.add_parser("summary", help="判据汇总与 #1–#10 打印")
-    sm.add_argument("--bt-root", default=str(DEFAULT_BT_ROOT))
-    sm.add_argument("--neighborhood-root", default=str(DEFAULT_NEIGHBORHOOD_ROOT))
+    sm.add_argument("--bt-root", default=None, help="缺省按 --train_protocol 取回测产物根")
+    sm.add_argument("--neighborhood-root", default=None, help="缺省按 --train_protocol 取邻域产物根")
     sm.add_argument("--causality-verified", action="store_true",
                     help="#10 置位；脚本会实际运行固定 4 个因果性用例，任一失败即拒绝")
     _add_common(sm)
 
     st = sub.add_parser("status", help="只读打印各阶段完成度")
-    st.add_argument("--train-root", default=str(DEFAULT_TRAIN_ROOT))
-    st.add_argument("--infer-root", default=str(DEFAULT_FULLCALENDAR_ROOT))
-    st.add_argument("--bt-root", default=str(DEFAULT_BT_ROOT))
-    st.add_argument("--neighborhood-root", default=str(DEFAULT_NEIGHBORHOOD_ROOT))
-    st.add_argument("--continuous-root", default=str(DEFAULT_CONTINUOUS_ROOT))
+    st.add_argument("--train-root", default=None, help="缺省按 --train_protocol 取")
+    st.add_argument("--infer-root", default=None, help="缺省按 --train_protocol 取")
+    st.add_argument("--bt-root", default=None, help="缺省按 --train_protocol 取")
+    st.add_argument("--neighborhood-root", default=None, help="缺省按 --train_protocol 取")
+    st.add_argument("--continuous-root", default=None, help="缺省按 --train_protocol 取")
     st.add_argument("--selection", default=str(DEFAULT_CAP_SELECTION))
     st.add_argument("--seed", type=int, default=42)
+    st.add_argument("--train_protocol", choices=list(TRAIN_PROTOCOLS), default="expanding",
+                    help="训练窗协议：expanding（默认）/ half_year（扫描 logs/walkforward_v2_halfyear*）")
 
     al = sub.add_parser("all", help="全流程顺序执行；cap 未定选则立即退出")
     al.add_argument("--num-workers", type=int, default=2)
@@ -1676,11 +1861,11 @@ def _build_parser() -> argparse.ArgumentParser:
     al.add_argument("--selection", default=str(DEFAULT_CAP_SELECTION))
     al.add_argument("--cap-probe-root", default=str(DEFAULT_CAP_PROBE_ROOT))
     al.add_argument("--window-counts-dir", default=str(DEFAULT_WINDOW_COUNTS_DIR))
-    al.add_argument("--train-root", default=str(DEFAULT_TRAIN_ROOT))
-    al.add_argument("--infer-root", default=str(DEFAULT_FULLCALENDAR_ROOT))
-    al.add_argument("--bt-root", default=str(DEFAULT_BT_ROOT))
-    al.add_argument("--continuous-root", default=str(DEFAULT_CONTINUOUS_ROOT))
-    al.add_argument("--neighborhood-root", default=str(DEFAULT_NEIGHBORHOOD_ROOT))
+    al.add_argument("--train-root", default=None, help="缺省按 --train_protocol 取")
+    al.add_argument("--infer-root", default=None, help="缺省按 --train_protocol 取")
+    al.add_argument("--bt-root", default=None, help="缺省按 --train_protocol 取")
+    al.add_argument("--continuous-root", default=None, help="缺省按 --train_protocol 取")
+    al.add_argument("--neighborhood-root", default=None, help="缺省按 --train_protocol 取")
     al.add_argument("--causality-verified", action="store_true")
     _add_common(al)
 
@@ -1712,74 +1897,98 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "train":
         cap = _resolve_cap_arg(args)
+        out_root = _optional_path(args.out_root)
         if not args.dry_run:
-            _write_stage_fingerprint(Path(args.out_root), "train",
-                                     cap=_cap_label(cap), seed=args.seed,
-                                     folds=args.folds or list(FOLD_NAMES_V2))
+            _write_stage_fingerprint(
+                resolve_roots(args.train_protocol, train_root=out_root)["train"],
+                "train", cap=_cap_label(cap), seed=args.seed,
+                folds=args.folds or list(FOLD_NAMES_V2))
         run_train(cap=cap, seed=args.seed, folds=args.folds,
-                  num_workers=args.num_workers, out_root=Path(args.out_root),
+                  num_workers=args.num_workers, out_root=out_root,
                   batch_size=args.batch_size, lr=args.lr, epochs=args.epochs,
                   patience=args.patience, min_free_gb=args.min_free_gb,
-                  dry_run=args.dry_run)
+                  dry_run=args.dry_run, train_protocol=args.train_protocol)
         return 0
 
     if args.command == "infer":
+        old_root = _optional_path(args.old_root)
+        out_root = _optional_path(args.out_root)
         if not args.dry_run:
-            _write_stage_fingerprint(Path(args.out_root), "infer", seed=args.seed,
+            roots = resolve_roots(args.train_protocol, train_root=old_root,
+                                  infer_root=out_root)
+            _write_stage_fingerprint(roots["infer"], "infer", seed=args.seed,
                                      folds=args.folds or list(FOLD_NAMES_V2),
-                                     old_root=str(Path(args.old_root)))
-        run_infer(seed=args.seed, folds=args.folds, old_root=Path(args.old_root),
-                  out_root=Path(args.out_root), batch_size=args.batch_size,
-                  num_workers=args.num_workers, dry_run=args.dry_run)
+                                     old_root=str(roots["train"]))
+        run_infer(seed=args.seed, folds=args.folds, old_root=old_root,
+                  out_root=out_root, batch_size=args.batch_size,
+                  num_workers=args.num_workers, dry_run=args.dry_run,
+                  train_protocol=args.train_protocol)
         return 0
 
     if args.command == "backtest":
-        out_root = Path(args.out_root) if args.out_root else None
+        out_root = _optional_path(args.out_root)
+        preds_root = _optional_path(args.preds_root)
         if not args.dry_run:
-            _write_stage_fingerprint(backtest_root(args.with_st_filter, out_root),
+            roots = resolve_roots(args.train_protocol, infer_root=preds_root,
+                                  bt_root=out_root)
+            _write_stage_fingerprint(backtest_root(args.with_st_filter, roots["backtest"]),
                                      "backtest",
                                      folds=args.folds or list(FOLD_NAMES_V2),
                                      with_st_filter=args.with_st_filter,
-                                     preds_root=str(Path(args.preds_root)))
-        run_backtest(folds=args.folds, preds_root=Path(args.preds_root),
+                                     preds_root=str(roots["infer"]))
+        run_backtest(folds=args.folds, preds_root=preds_root,
                      out_root=out_root,
-                     with_st_filter=args.with_st_filter, dry_run=args.dry_run)
+                     with_st_filter=args.with_st_filter, dry_run=args.dry_run,
+                     train_protocol=args.train_protocol)
         return 0
 
     if args.command == "continuous":
+        out_root = _optional_path(args.out_root)
+        preds_root = _optional_path(args.preds_root)
         if not args.dry_run:
-            _write_stage_fingerprint(Path(args.out_root), "continuous",
+            roots = resolve_roots(args.train_protocol, infer_root=preds_root,
+                                  continuous_root=out_root)
+            _write_stage_fingerprint(roots["continuous"], "continuous",
                                      folds=args.folds or list(FOLD_NAMES_V2),
-                                     preds_root=str(Path(args.preds_root)))
-        run_continuous(folds=args.folds, preds_root=Path(args.preds_root),
-                       out_root=Path(args.out_root), dry_run=args.dry_run)
+                                     preds_root=str(roots["infer"]))
+        run_continuous(folds=args.folds, preds_root=preds_root,
+                       out_root=out_root, dry_run=args.dry_run,
+                       train_protocol=args.train_protocol)
         return 0
 
     if args.command == "neighborhood":
+        out_root = _optional_path(args.out_root)
+        preds_root = _optional_path(args.preds_root)
         if not args.dry_run:
-            _write_stage_fingerprint(Path(args.out_root), "neighborhood",
+            roots = resolve_roots(args.train_protocol, infer_root=preds_root,
+                                  neighborhood_root=out_root)
+            _write_stage_fingerprint(roots["neighborhood"], "neighborhood",
                                      folds=args.folds or list(FOLD_NAMES_V2),
                                      thresholds=list(NEIGHBORHOOD_THRESHOLDS),
                                      band=NEIGHBORHOOD_BAND,
                                      primary=NEIGHBORHOOD_PRIMARY)
-        run_neighborhood(folds=args.folds, preds_root=Path(args.preds_root),
-                         out_root=Path(args.out_root), dry_run=args.dry_run)
+        run_neighborhood(folds=args.folds, preds_root=preds_root,
+                         out_root=out_root, dry_run=args.dry_run,
+                         train_protocol=args.train_protocol)
         return 0
 
     if args.command == "summary":
-        verdict = run_summary(bt_root=Path(args.bt_root),
-                              neighborhood_root=Path(args.neighborhood_root),
+        verdict = run_summary(bt_root=_optional_path(args.bt_root),
+                              neighborhood_root=_optional_path(args.neighborhood_root),
                               causality_verified=args.causality_verified,
-                              dry_run=args.dry_run)
+                              dry_run=args.dry_run,
+                              train_protocol=args.train_protocol)
         # 无产物/邻域不齐时 run_summary 返回 None：非零退出，区分「没算」与「算了未过」。
         return 0 if (verdict is not None or args.dry_run) else 2
 
     if args.command == "status":
-        stage_status(train_root=Path(args.train_root), infer_root=Path(args.infer_root),
-                     bt_root=Path(args.bt_root),
-                     neighborhood_root=Path(args.neighborhood_root),
-                     continuous_root=Path(args.continuous_root),
-                     selection_path=Path(args.selection), seed=args.seed)
+        stage_status(train_root=_optional_path(args.train_root),
+                     infer_root=_optional_path(args.infer_root),
+                     bt_root=_optional_path(args.bt_root),
+                     neighborhood_root=_optional_path(args.neighborhood_root),
+                     continuous_root=_optional_path(args.continuous_root),
+                     selection_path=Path(args.selection), seed=args.seed,
+                     train_protocol=args.train_protocol)
         return 0
 
     if args.command == "all":
@@ -1788,10 +1997,13 @@ def main(argv: list[str] | None = None) -> int:
                        selection_path=Path(args.selection),
                        cap_probe_root=Path(args.cap_probe_root),
                        window_counts_dir=Path(args.window_counts_dir),
-                       train_root=Path(args.train_root), infer_root=Path(args.infer_root),
-                       bt_root=Path(args.bt_root), continuous_root=Path(args.continuous_root),
-                       neighborhood_root=Path(args.neighborhood_root),
-                       causality_verified=args.causality_verified)
+                       train_root=_optional_path(args.train_root),
+                       infer_root=_optional_path(args.infer_root),
+                       bt_root=_optional_path(args.bt_root),
+                       continuous_root=_optional_path(args.continuous_root),
+                       neighborhood_root=_optional_path(args.neighborhood_root),
+                       causality_verified=args.causality_verified,
+                       train_protocol=args.train_protocol)
 
     raise SystemExit(f"未知子命令 {args.command!r}")
 

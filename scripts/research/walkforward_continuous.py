@@ -33,6 +33,7 @@ import pandas as pd
 from backtest.cnn_adapter.account_semantics import build_account_semantics
 from backtest.cnn_adapter.ca.raw_execution_states import RawExecutionStateLookup
 from backtest.cnn_adapter.runner import run_cnn_backtest
+from scripts.research import protocol_identity as pp
 from scripts.research.neighborhood_validation import INITIAL_CAPITAL, load_index
 from scripts.research.walkforward_actions import build_execution_calendar, load_action_bundle
 from scripts.research.walkforward_eval import (
@@ -46,17 +47,19 @@ from scripts.research.walkforward_eval import (
     annualized_from_total_return,
     benchmark_window,
 )
-from scripts.research.walkforward_folds import ACCEPTANCE_FOLDS
-from scripts.research.walkforward_folds_v2 import ACCEPTANCE_FOLDS_V2, FOLD_NAMES_V2
+from scripts.research.walkforward_folds import ACCEPTANCE_FOLDS, TRAIN_PROTOCOLS
+from scripts.research.walkforward_folds_v2 import FOLD_NAMES_V2, folds_v2_for_protocol
 
 __all__ = [
     "DEFAULT_OUT",
     "DEFAULT_OUT_BY_FOLD_SET",
     "FOLD_SETS",
+    "HALF_YEAR_OUT_BY_FOLD_SET",
     "build_union_cache",
     "continuous_account",
     "fold_names_of",
     "resolve_fold_set",
+    "resolve_out_root",
     "slice_fold_boundaries",
 ]
 
@@ -67,7 +70,10 @@ DEFAULT_OUT_BY_FOLD_SET: dict[str, str] = {
     "d0": "logs/walkforward",
     "v2": "logs/walkforward_v2_continuous_fullcalendar",
 }
-_FOLDS_BY_SET: dict[str, tuple] = {"d0": ACCEPTANCE_FOLDS, "v2": ACCEPTANCE_FOLDS_V2}
+# 半年协议下的 v2 产物根：与 expanding 的连续账户产物完全隔离。
+HALF_YEAR_OUT_BY_FOLD_SET: dict[str, str] = {
+    "v2": "logs/walkforward_v2_halfyear_continuous_fullcalendar",
+}
 _FOLD_NAMES_BY_SET: dict[str, tuple[str, ...]] = {
     "d0": tuple(fold.name for fold in ACCEPTANCE_FOLDS),
     "v2": FOLD_NAMES_V2,
@@ -75,19 +81,37 @@ _FOLD_NAMES_BY_SET: dict[str, tuple[str, ...]] = {
 _CACHE_KEYS = ("exp_ret", "true_ret", "dates", "codes")
 
 
-def resolve_fold_set(fold_set: str) -> tuple:
-    """按折集名取折表；未知折集显式报错并列出可选值。"""
-    try:
-        return _FOLDS_BY_SET[fold_set]
-    except KeyError:
+def resolve_fold_set(fold_set: str, train_protocol: str = "expanding") -> tuple:
+    """按折集名 + 训练协议取折表；未知折集/协议显式报错并列出可选值。
+
+    连续账户只消费各折 test 窗，故 ``half_year`` 派生的折表 val/test 与
+    ``expanding`` 逐位相同（只有 ``train_start`` 不同）。
+    """
+    if fold_set not in FOLD_SETS:
         raise ValueError(
-            f"未知折集 {fold_set!r}，可选 {list(FOLD_SETS)}") from None
+            f"未知折集 {fold_set!r}，可选 {list(FOLD_SETS)}")
+    if train_protocol not in TRAIN_PROTOCOLS:
+        raise ValueError(
+            f"未知训练协议 {train_protocol!r}，可选 {list(TRAIN_PROTOCOLS)}")
+    if fold_set == "v2":
+        return folds_v2_for_protocol(train_protocol)
+    return ACCEPTANCE_FOLDS
 
 
-def fold_names_of(fold_set: str) -> tuple[str, ...]:
+def fold_names_of(fold_set: str, train_protocol: str = "expanding") -> tuple[str, ...]:
     """按折集名取折名序列（供缺省 preds 路径推导与披露字段）。"""
-    resolve_fold_set(fold_set)
+    resolve_fold_set(fold_set, train_protocol)
     return _FOLD_NAMES_BY_SET[fold_set]
+
+
+def resolve_out_root(fold_set: str, train_protocol: str = "expanding",
+                     out_root: str | Path | None = None) -> Path:
+    """产物根：显式值优先，否则按折集 + 协议取默认（只有 v2+half_year 换目录）。"""
+    if out_root is not None:
+        return Path(out_root)
+    if train_protocol == "half_year" and fold_set in HALF_YEAR_OUT_BY_FOLD_SET:
+        return Path(HALF_YEAR_OUT_BY_FOLD_SET[fold_set])
+    return Path(DEFAULT_OUT_BY_FOLD_SET[fold_set])
 
 
 def build_union_cache(paths: Sequence[Path]) -> dict[str, np.ndarray]:
@@ -205,6 +229,7 @@ def continuous_account(
     sell_buffer: int = 500,
     top_n: int = 10,
     fold_set: str = "d0",
+    train_protocol: str = "expanding",
 ) -> dict[str, Any]:
     """一次引擎调用跑完整段：折间不重置资金、不把余仓折现。
 
@@ -218,9 +243,23 @@ def continuous_account(
 
     if mode not in ("target", "rolling"):
         raise ValueError(f"mode must be 'target' or 'rolling', got {mode!r}")
-    folds = resolve_fold_set(fold_set)
-    root = Path(out_root) if out_root is not None else Path(DEFAULT_OUT_BY_FOLD_SET[fold_set])
+    folds = resolve_fold_set(fold_set, train_protocol)
+    root = resolve_out_root(fold_set, train_protocol, out_root)
+    # 写入前身份保护：既有连续账户产物与显式 out-root 不得跨协议覆写。
+    out_path = root / "continuous_account.json"
+    if out_path.is_file():
+        pp.assert_fold_artifact_protocol(out_path, train_protocol, fold_set=fold_set)
+    pp.assert_out_root_writable(
+        root, train_protocol,
+        expanding_root=(Path(DEFAULT_OUT_BY_FOLD_SET[fold_set])
+                        if fold_set in DEFAULT_OUT_BY_FOLD_SET else None))
     paths = [Path(item) for item in preds_paths]
+    if train_protocol != "expanding":
+        # 跨折读取预测时，源推理 meta 也必须与请求协议一致（防止拼错协议的 preds）。
+        for path in paths:
+            meta = path.parent / "preds_meta.json"
+            if meta.is_file():
+                pp.assert_preds_meta_protocol(meta, train_protocol, fold_set=fold_set)
     cache = build_union_cache(paths)
     signal_days = np.unique(np.asarray(cache["dates"]).astype("datetime64[D]"))
     if len(signal_days) == 0:
@@ -319,6 +358,9 @@ def continuous_account(
         "actions": dict(bundle.diagnostics),
         "tax_basis": "pretax_dividends_raw_plus_historical_fees_NOT_complete_after_tax",
     }
+    if train_protocol != "expanding":
+        # 仅非默认协议追加身份字段：expanding 产物保持既有字节结构不变。
+        payload["train_protocol"] = train_protocol
     out_path = root / "continuous_account.json"
     assert_writable(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -349,8 +391,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fold-set", choices=FOLD_SETS, default="d0",
                    help="折集：d0=历史 8 折验收表（默认，行为不变）；"
                         "v2=新一代 10 折（2020-10-01~2025-09-30）")
+    p.add_argument("--train_protocol", choices=list(TRAIN_PROTOCOLS), default="expanding",
+                   help="训练窗协议：expanding（默认）/ half_year"
+                        "（v2+half_year 默认写 logs/walkforward_v2_halfyear_continuous_fullcalendar）")
     p.add_argument("--out-root", default=None,
-                   help=f"产物根目录；默认按折集取 {DEFAULT_OUT_BY_FOLD_SET}")
+                   help=f"产物根目录；默认按折集 + 协议取 {DEFAULT_OUT_BY_FOLD_SET} / "
+                        f"{HALF_YEAR_OUT_BY_FOLD_SET}")
     p.add_argument("--parquet", default=None, help="训练 parquet（原始价链路只用日历/标签）")
     p.add_argument("--index-dir", default=None)
     p.add_argument("--raw-market-dir", default=DEFAULT_RAW_MARKET_DIR)
@@ -366,8 +412,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    root = Path(args.out_root) if args.out_root else Path(DEFAULT_OUT_BY_FOLD_SET[args.fold_set])
-    folds = resolve_fold_set(args.fold_set)
+    root = resolve_out_root(args.fold_set, args.train_protocol, args.out_root)
+    folds = resolve_fold_set(args.fold_set, args.train_protocol)
     paths = [Path(item) for item in args.preds] if args.preds else [
         root / fold.name / "preds.npz" for fold in folds
     ]
@@ -380,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
         raw_market_dir=args.raw_market_dir, status_db=args.status_db,
         st_policy=args.st_policy, initial_capital=args.initial_capital,
         mode=args.mode, target_size=args.target_size, sell_buffer=args.sell_buffer,
-        top_n=args.top_n, fold_set=args.fold_set,
+        top_n=args.top_n, fold_set=args.fold_set, train_protocol=args.train_protocol,
     )
     print(f"[continuous] fold_set={payload['fold_set']} "
           f"折数={len(payload['fold_names'])} ({payload['fold_names'][0]}.."

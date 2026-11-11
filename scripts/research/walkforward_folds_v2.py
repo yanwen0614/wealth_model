@@ -1,9 +1,12 @@
-"""滚动验证折集 v2（10 折；训练窗统一 2015-07-01 起 expanding）。
+"""滚动验证折集 v2（10 折；训练窗支持 expanding 与 half_year 两套协议）。
 
 与 ``scripts.research.walkforward_folds``（D0 折集）的关系：
 - **只复用 ``Fold`` dataclass**，折定义、聚合常量、校验全部独立，不触碰 D0 的任何常量；
-- v2 的训练窗起点固定 ``2015-07-01``（R 组财务因子 2015-07 起非空率 97%+），
-  每折从该起点 expanding 到 ``train_end``；
+- ``FOLDS_V2`` 常量本身是 **expanding 历史身份**：训练窗起点固定 ``2015-07-01``
+  （R 组财务因子 2015-07 起非空率 97%+），每折从该起点膨胀到 ``train_end``；
+- 半年协议不修改 ``FOLDS_V2``，而是经 ``folds_v2_for_protocol("half_year")`` 派生：
+  ``train_start = half_year_train_start(train_end)``（复用 D0 折表同一实现），
+  ``val``/``test`` 与 expanding **逐位相同**；
 - **v2 的 F3–F10 与 D0 的 F1–F8 的 ``val``/``test`` 窗逐位相同**（``D0_TO_V2``），
   这是同 test 窗配对比较的前提。
 
@@ -19,9 +22,14 @@ v2 的 10 个 test 窗两两不重叠、首尾相接，覆盖 ``2020-10-01~2025-
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
 
-from scripts.research.walkforward_folds import Fold
+from scripts.research.walkforward_folds import (
+    TRAIN_PROTOCOLS,
+    Fold,
+    half_year_train_start,
+)
 
 __all__ = [
     "ACCEPTANCE_FOLD_NAMES_V2",
@@ -34,9 +42,13 @@ __all__ = [
     "FOLDS_V2",
     "MIN_PASS_FOLDS_V2",
     "TRAIN_START_V2",
+    "fold_v2_for_protocol",
     "folds_v2",
+    "folds_v2_for_protocol",
     "get_fold_v2",
+    "get_fold_v2_for_protocol",
     "validate_folds_v2",
+    "validate_folds_v2_for_protocol",
 ]
 
 TRAIN_START_V2 = "2015-07-01"
@@ -44,7 +56,7 @@ TRAIN_START_V2 = "2015-07-01"
 COVERAGE_START_V2 = "2020-10-01"
 COVERAGE_END_V2 = "2025-09-30"
 FOLD_SET_V2 = "v2"
-# v2 训练窗恒为 expanding，因此协议固定，不接受 half_year 派生。
+# ``FOLDS_V2`` 常量是 expanding 历史身份；half_year 由派生函数生成，不改常量。
 MIN_PASS_FOLDS_V2 = 8
 # test_end 早于该日期的折才是验收折（v2 全部 10 折满足）。
 BURNED_SAMPLE_START_V2 = "2026-01-01"
@@ -101,8 +113,74 @@ def get_fold_v2(name: str) -> Fold:
     raise ValueError(f"未知 v2 折名 {name!r}，可选 {list(FOLD_NAMES_V2)}")
 
 
+def fold_v2_for_protocol(fold: Fold, protocol: str = "expanding") -> Fold:
+    """按训练协议派生单折 v2；``expanding`` 原样返回（不复制、不改窗口）。
+
+    ``half_year`` 只改 ``train_start``（复用 ``half_year_train_start``），
+    ``train_end``/``val``/``test`` 与 expanding 逐位相同。
+    """
+    if protocol not in TRAIN_PROTOCOLS:
+        raise ValueError(f"未知训练协议 {protocol!r}，可选 {list(TRAIN_PROTOCOLS)}")
+    if protocol == "expanding":
+        return fold
+    return replace(fold, train_start=half_year_train_start(fold.train_end))
+
+
+def folds_v2_for_protocol(protocol: str = "expanding") -> tuple[Fold, ...]:
+    """按训练协议派生全部 10 折；``expanding`` 返回 ``FOLDS_V2`` 对象本身。"""
+    if protocol not in TRAIN_PROTOCOLS:
+        raise ValueError(f"未知训练协议 {protocol!r}，可选 {list(TRAIN_PROTOCOLS)}")
+    if protocol == "expanding":
+        return FOLDS_V2
+    return tuple(fold_v2_for_protocol(fold, protocol) for fold in FOLDS_V2)
+
+
+def get_fold_v2_for_protocol(name: str, protocol: str = "expanding") -> Fold:
+    """按折名 + 训练协议取 v2 折定义。"""
+    return fold_v2_for_protocol(get_fold_v2(name), protocol)
+
+
+def _expected_train_start(fold: Fold, protocol: str) -> str:
+    return (TRAIN_START_V2 if protocol == "expanding"
+            else half_year_train_start(fold.train_end))
+
+
+def validate_folds_v2_for_protocol(folds: tuple[Fold, ...], protocol: str = "expanding") -> None:
+    """按训练协议断言 v2 折定义自洽；任一条不满足即 raise ValueError 并指明折名。
+
+    在 ``validate_folds_v2`` 的窗口/覆盖检查之上追加两条协议相关断言：
+    1. ``train_start`` 与协议口径一致（expanding 恒 ``TRAIN_START_V2``；
+       half_year = ``half_year_train_start(train_end)``）；
+    2. ``train_end``/``val``/``test`` 与 ``FOLDS_V2`` 同折**逐位相同**
+       （协议只允许改训练窗起点）。
+    """
+    if protocol not in TRAIN_PROTOCOLS:
+        raise ValueError(f"未知训练协议 {protocol!r}，可选 {list(TRAIN_PROTOCOLS)}")
+    if len(folds) != 10:
+        raise ValueError(f"v2 折数必须为 10，实际 {len(folds)}")
+    names = [fold.name for fold in folds]
+    if len(set(names)) != len(names):
+        raise ValueError(f"v2 折名重复: {names}")
+    if set(names) != set(FOLD_NAMES_V2):
+        raise ValueError(f"v2 折名集合应为 {list(FOLD_NAMES_V2)}，实际 {names}")
+    for fold in folds:
+        expected_start = _expected_train_start(fold, protocol)
+        if fold.train_start != expected_start:
+            raise ValueError(
+                f"{fold.name}: protocol={protocol} 要求 train_start={expected_start}，"
+                f"实际 {fold.train_start!r}")
+        baseline = get_fold_v2(fold.name)
+        if (fold.train_end, fold.val_start, fold.val_end, fold.test_start, fold.test_end) != (
+                baseline.train_end, baseline.val_start, baseline.val_end,
+                baseline.test_start, baseline.test_end):
+            raise ValueError(
+                f"{fold.name}: protocol={protocol} 只允许改 train_start，"
+                f"train_end/val/test 必须与 FOLDS_V2 逐位相同")
+    _validate_v2_windows(folds)
+
+
 def validate_folds_v2(folds: tuple[Fold, ...] = FOLDS_V2) -> None:
-    """断言 v2 折定义自洽；任一条不满足即 raise ValueError 并指明是哪个折。
+    """断言 v2 折定义自洽（expanding 口径，``train_start`` 恒为 ``TRAIN_START_V2``）。
 
     检查项：
     1. 折数为 10、折名唯一、``train_start`` 恒为 ``TRAIN_START_V2``；
@@ -119,6 +197,12 @@ def validate_folds_v2(folds: tuple[Fold, ...] = FOLDS_V2) -> None:
         if fold.train_start != TRAIN_START_V2:
             raise ValueError(
                 f"{fold.name}: v2 要求 train_start={TRAIN_START_V2}，实际 {fold.train_start!r}")
+    _validate_v2_windows(folds)
+
+
+def _validate_v2_windows(folds: tuple[Fold, ...]) -> None:
+    """协议无关的窗口自洽检查：段序、test 窗首尾相接、覆盖区间端点。"""
+    for fold in folds:
         if not _as_date(fold.train_start) < _as_date(fold.train_end):
             raise ValueError(
                 f"{fold.name}: train_start={fold.train_start} 必须早于 train_end={fold.train_end}")
@@ -150,17 +234,26 @@ def validate_folds_v2(folds: tuple[Fold, ...] = FOLDS_V2) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    validate_folds_v2()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="v2 折定义（expanding / half_year 两套训练窗）")
+    parser.add_argument("--protocol", choices=TRAIN_PROTOCOLS, default="expanding",
+                        help="训练窗协议：expanding（默认，历史口径）/ half_year")
+    args = parser.parse_args(argv)
+
+    folds = folds_v2_for_protocol(args.protocol)
+    validate_folds_v2_for_protocol(folds, protocol=args.protocol)
     header = f"{'折':<4} {'train':<27} {'val':<27} {'test':<27}"
     print(header)
     print("-" * len(header))
-    for fold in FOLDS_V2:
+    for fold in folds:
         train = f"{fold.train_start}~{fold.train_end}"
         val = f"{fold.val_start}~{fold.val_end}"
         test = f"{fold.test_start}~{fold.test_end}"
         print(f"{fold.name:<4} {train:<27} {val:<27} {test:<27}")
-    print(f"\n折集={FOLD_SET_V2}；共 {len(FOLDS_V2)} 折，test 窗覆盖 {COVERAGE_START_V2} ~ "
-          f"{COVERAGE_END_V2}（两两不重叠、首尾相接）；验收折 {len(ACCEPTANCE_FOLDS_V2)} 折，"
+    print(f"\n折集={FOLD_SET_V2} protocol={args.protocol}；共 {len(folds)} 折，test 窗覆盖 "
+          f"{COVERAGE_START_V2} ~ {COVERAGE_END_V2}（两两不重叠、首尾相接）；"
+          f"验收折 {len(ACCEPTANCE_FOLDS_V2)} 折，"
           f"阈值 {MIN_PASS_FOLDS_V2}/{len(ACCEPTANCE_FOLDS_V2)}")
     return 0
 

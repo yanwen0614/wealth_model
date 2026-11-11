@@ -134,6 +134,15 @@ class TestLeaveOneOutSpearman(unittest.TestCase):
         self.assertEqual(meta["undefined_reasons"][1], "too_few_valid_params")
 
 
+def _fold_identity(fold_set: str, name: str) -> dict:
+    """真实产物必带的身份块：供应商按折集派生的 fold 窗口（expanding 口径）。"""
+    from scripts.research.walkforward_folds import get_fold
+    from scripts.research.walkforward_folds_v2 import get_fold_v2
+
+    fold = get_fold_v2(name) if fold_set == "v2" else get_fold(name)
+    return {"fold_set": fold_set, "fold": fold.as_dict()}
+
+
 def _payload(excess_by_param: dict[tuple[int, int], float]) -> dict:
     rows = [
         {"target_size": size, "sell_buffer": buffer, "excess": excess, "top_n": None}
@@ -166,12 +175,14 @@ def _monotone_values(fold_index: int) -> dict[tuple[int, int], float]:
             for param, key in enumerate(_GRID_KEYS)}
 
 
-def _write_folds(root: Path, values_by_fold: dict[str, dict[tuple[int, int], float]]) -> None:
+def _write_folds(root: Path, values_by_fold: dict[str, dict[tuple[int, int], float]],
+                 fold_set: str = "d0") -> None:
     for name, values in values_by_fold.items():
         fold_dir = root / name
         fold_dir.mkdir(parents=True, exist_ok=True)
+        payload = {**_payload(values), **_fold_identity(fold_set, name)}
         (fold_dir / "backtest.json").write_text(
-            json.dumps(_payload(values)), encoding="utf-8")
+            json.dumps(payload), encoding="utf-8")
 
 
 class TestSummaryD0(unittest.TestCase):
@@ -219,7 +230,7 @@ class TestSummaryV2(unittest.TestCase):
                           for index, name in enumerate(self._NAMES)}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_folds(root, values_by_fold)
+            _write_folds(root, values_by_fold, fold_set="v2")
             summary = summarize(str(root), fold_set="v2")
         target = summary["criteria"]["target"]
         self.assertEqual(target["c8_method"], "leave_one_out_average_rank")
@@ -249,7 +260,7 @@ class TestSummaryV2(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_folds(root, values_by_fold)
+            _write_folds(root, values_by_fold, fold_set="v2")
             summary = summarize(str(root), fold_set="v2")
         target = summary["criteria"]["target"]
         self.assertAlmostEqual(target["c8_spearman_mean"], expected_mean, places=12)
@@ -264,7 +275,7 @@ class TestSummaryV2(unittest.TestCase):
         values_by_fold["F3"] = {key: 0.05 for key in _GRID_KEYS}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_folds(root, values_by_fold)
+            _write_folds(root, values_by_fold, fold_set="v2")
             summary = summarize(str(root), fold_set="v2")
         target = summary["criteria"]["target"]
         self.assertEqual(target["c8_n_folds_used"], 9)
@@ -278,7 +289,7 @@ class TestSummaryV2(unittest.TestCase):
                           for index, name in enumerate(self._NAMES[:9])}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_folds(root, values_by_fold)
+            _write_folds(root, values_by_fold, fold_set="v2")
             summary = summarize(str(root), fold_set="v2")
         target = summary["criteria"]["target"]
         self.assertEqual(target["c8_required_folds"], 10)

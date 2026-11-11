@@ -42,8 +42,9 @@ VAL 只用于早停；TEST 窗在本脚本中完全不读取。
 
 折集（``--fold-set``）：
   d0（默认）  历史 D0 折表（``walkforward_folds``），行为与既有完全一致；
-  v2          ``walkforward_folds_v2`` 折表（10 折，训练窗均 2015-07-01 起 expanding），
-              只支持 expanding 协议，配合 half_year 直接报错。
+  v2          ``walkforward_folds_v2`` 折表（10 折）。``expanding`` 下训练窗均
+              2015-07-01 起（历史身份）；``half_year`` 下按同一 ``half_year_train_start``
+              派生半年训练窗，``val``/``test`` 与 expanding 逐位相同。
 
 性能可选项（默认全关，开启与否记录在 run_identity.json）：
   --loss_on_device  criterion 搬到训练设备，消除每步损失计算的 D2H/H2D 往返；
@@ -72,6 +73,10 @@ from backtest.cnn_adapter.predictions import PREDICTED_HORIZON
 from config.defaults import DEFAULT_CENTERS, make_default_config
 from data.dataset import ParquetDataset
 from data.labels import rank_ic
+from scripts.research.protocol_identity import (
+    assert_out_root_writable,
+    assert_run_dir_identity,
+)
 from scripts.research.walkforward_folds import (
     TRAIN_PROTOCOLS,
     Fold,
@@ -81,9 +86,9 @@ from scripts.research.walkforward_folds import (
     validate_folds,
 )
 from scripts.research.walkforward_folds_v2 import (
-    folds_v2,
-    get_fold_v2,
-    validate_folds_v2,
+    folds_v2_for_protocol,
+    get_fold_v2_for_protocol,
+    validate_folds_v2_for_protocol,
 )
 from scripts.research.walkforward_sample_counts import RISK_MIN_WINDOWS
 from training import checkpoint as ckpt_io
@@ -104,6 +109,24 @@ DEFAULT_OUT_ROOT_BY_FOLD_SET: dict[str, str] = {
     "d0": "logs/walkforward",
     "v2": "logs/walkforward_v2",
 }
+# 半年协议下的 v2 产物根：与 expanding 的 ``logs/walkforward_v2`` 完全隔离，
+# 避免两套训练窗产物混放或误读（d0 默认目录不随协议变化，保持既有行为）。
+HALF_YEAR_OUT_ROOT_BY_FOLD_SET: dict[str, str] = {
+    "v2": "logs/walkforward_v2_halfyear",
+}
+
+
+def resolve_out_root(fold_set: str, protocol: str, out_root: str | None = None) -> str:
+    """按折集 + 训练协议解析产物根：显式 ``out_root`` 优先，否则用折集默认。
+
+    只有 ``v2`` + ``half_year`` 走独立目录；``d0`` 与 ``v2`` + ``expanding``
+    保持原默认值（行为零漂移）。
+    """
+    if out_root:
+        return out_root
+    if protocol == "half_year" and fold_set in HALF_YEAR_OUT_ROOT_BY_FOLD_SET:
+        return HALF_YEAR_OUT_ROOT_BY_FOLD_SET[fold_set]
+    return DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set]
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -116,13 +139,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--epochs", type=int, default=50, help="max_epochs（预注册 50）")
     p.add_argument("--parquet", default=DEFAULT_PARQUET, help="训练 parquet 路径")
     p.add_argument("--out-root", default=None,
-                   help="产物根目录；默认按折集取（d0=logs/walkforward，v2=logs/walkforward_v2），"
-                        "避免 v2 与 D0 产物混在同一目录")
+                   help="产物根目录；默认按折集 + 协议取（d0=logs/walkforward，"
+                        "v2=logs/walkforward_v2，v2+half_year=logs/walkforward_v2_halfyear），"
+                        "避免不同折集/协议产物混在同一目录")
     p.add_argument("--train_protocol", choices=list(TRAIN_PROTOCOLS), default="expanding",
                    help="训练窗协议：expanding=2013-01-01 膨胀（默认，历史口径）；"
                         "half_year=train_end 前 6 个日历月（NEXT_EXPERIMENT_PLAN §8.1）")
     p.add_argument("--fold-set", choices=("d0", "v2"), default="d0",
-                   help="折集：d0=历史 D0 折表（默认）；v2=新一代 10 折（2015-07-01 起，仅 expanding）")
+                   help="折集：d0=历史 D0 折表（默认）；v2=新一代 10 折（expanding 起点 2015-07-01，"
+                        "half_year 为半年训练窗）")
     p.add_argument("--run-suffix", default=None, help="run 目录后缀，默认 _s<seed>")
     p.add_argument("--num_workers", type=int, default=4, help="DataLoader workers")
     p.add_argument("--max_codes", type=int, default=None, help="调试：仅取前 N 只股票")
@@ -383,17 +408,27 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     protocol = getattr(opts, "train_protocol", "expanding")
     fold_set = getattr(opts, "fold_set", "d0")
     if fold_set == "v2":
-        # v2 折表本身已固定 2015-07-01 起点，协议只能是 expanding；用 v2 校验。
-        expected = get_fold_v2(fold.name)
-        if protocol != "expanding":
-            raise ValueError(
-                f"fold_set=v2 只支持 expanding 协议，实际 train_protocol={protocol!r}")
+        # v2 折表按协议派生：expanding 原样返回，half_year 只改 train_start。
+        expected = get_fold_v2_for_protocol(fold.name, protocol)
     else:
         expected = fold_for_protocol(get_fold(fold.name), protocol)
     if expected != fold:
         raise ValueError(
             f"{fold.name}: 折窗口与集合 {fold_set} / 协议 {protocol} 不符（期望 train_start="
             f"{expected.train_start}，实际 {fold.train_start}）")
+    suffix = opts.run_suffix if opts.run_suffix is not None else f"_s{opts.seed}"
+    # --out-root 缺省时按折集 + 协议取默认目录（d0 / v2+expanding 保持原值）。
+    out_root = resolve_out_root(fold_set, protocol, opts.out_root)
+    run_dir = Path(out_root) / fold.name / f"run{suffix}"
+    # 写路径身份保护：任何写入之前先核对目录既有身份，拒绝跨协议覆写与无身份目录。
+    # d0 的 half_year 与 expanding 共用 logs/walkforward（历史现状、产物自带身份），
+    # 故只有 v2 传自己的 expanding 默认根，交给 run 目录身份保护兜底。
+    assert_out_root_writable(
+        out_root, protocol,
+        expanding_root=(DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set]
+                        if fold_set == "v2" else None))
+    assert_run_dir_identity(run_dir, protocol, fold_set=fold_set)
+
     # 0 = 不限（全量窗口），与 ParquetDataConfig 的 None 语义对齐。
     windows_cap = None if not opts.max_windows_per_code else int(opts.max_windows_per_code)
     args = build_fold_args(base_args, fold, seed=opts.seed, patience=opts.patience,
@@ -401,10 +436,6 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
                            num_workers=opts.num_workers, max_codes=opts.max_codes,
                            max_windows_per_code=windows_cap,
                            label_mode=getattr(opts, "label_mode", "excess"))
-    suffix = opts.run_suffix if opts.run_suffix is not None else f"_s{opts.seed}"
-    # --out-root 缺省时按折集取默认目录（d0 保持 logs/walkforward 不变）。
-    out_root = opts.out_root or DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set]
-    run_dir = Path(out_root) / fold.name / f"run{suffix}"
 
     cfg = make_default_config()
     train_entry.apply_args_to_config(cfg, args)
@@ -643,16 +674,11 @@ def main(argv: list[str] | None = None) -> int:
     fold_set = getattr(opts, "fold_set", "d0")
     protocol = opts.train_protocol
     if fold_set == "v2":
-        if protocol != "expanding":
-            print(f"[error] --fold-set v2 只支持 expanding 协议（v2 折表已含 2015-07-01 起点），"
-                  f"实际 --train_protocol {protocol}", file=sys.stderr)
-            return 2
-        validate_folds_v2()
-        all_folds = list(folds_v2())
+        validate_folds_v2_for_protocol(folds_v2_for_protocol(protocol), protocol=protocol)
         if opts.all:
-            folds = all_folds
+            folds = list(folds_v2_for_protocol(protocol))
         else:
-            folds = [get_fold_v2(opts.fold)]
+            folds = [get_fold_v2_for_protocol(opts.fold, protocol)]
     else:
         validate_folds()
         if protocol != "expanding":

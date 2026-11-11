@@ -189,7 +189,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--protocol", choices=("expanding", "half_year"), default="half_year")
     p.add_argument("--fold-set", choices=("d0", "v2"), default="d0",
                    help="折集：d0=历史 D0 折表（默认，配合 --protocol）；"
-                        "v2=新一代 10 折（2015-07-01 起，忽略 --protocol）")
+                        "v2=新一代 10 折（--protocol 决定 expanding 2015-07-01 起 / half_year 半年窗）")
     p.add_argument("--compare", action="store_true", help="同时打印 expanding 对照")
     p.add_argument("--seq_len", type=int, default=60)
     p.add_argument("--horizon", type=int, default=10)
@@ -199,11 +199,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def resolve_folds(fold_set: str, protocol: str = "expanding") -> tuple:
-    """按折集取折表：``d0`` 走协议派生，``v2`` 走 v2 折表（协议不参与）。"""
+    """按折集 + 协议取折表：``d0`` 走 D0 折表，``v2`` 走 v2 折表（两者都按协议派生）。"""
     from scripts.research.walkforward_folds import folds_for_protocol
-    from scripts.research.walkforward_folds_v2 import folds_v2
+    from scripts.research.walkforward_folds_v2 import folds_v2_for_protocol
 
-    return folds_v2() if fold_set == "v2" else folds_for_protocol(protocol)
+    return (folds_v2_for_protocol(protocol) if fold_set == "v2"
+            else folds_for_protocol(protocol))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -220,8 +221,9 @@ def main(argv: list[str] | None = None) -> int:
     report = sample_report(args.parquet, folds, seq_len=args.seq_len, horizon=args.horizon,
                            max_windows_per_code=cap, comparisons=comparisons)
     report["fold_set"] = args.fold_set
-    report["train_protocol"] = "expanding" if args.fold_set == "v2" else args.protocol
-    label = args.fold_set if args.fold_set == "v2" else args.protocol
+    # 报告必须如实写本次实际派生的协议（v2 也按 --protocol 派生，不得写死 expanding）。
+    report["train_protocol"] = args.protocol
+    label = f"{args.fold_set}-{args.protocol}"
     print(format_table(report, label))
     if comparisons:
         for other_name, payload in report["comparison"].items():
