@@ -371,7 +371,7 @@ D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe -m scripts.research.halfy
 | 校验和 | `SHA256SUMS.csv`（`sha256,bytes,relpath`） | 1 |
 | 清单 | `MANIFEST.md` | 1 |
 
-体积约 750 MiB（模型权重 430.2 MB + `preds.npz` 321.7 MB + 其余少量）。
+体积约 **757 MiB**（模型权重 430.2 MiB + `preds.npz` 321.7 MiB + 其余约 5 MiB）。
 复制后逐文件与源 SHA256 比对：8 类 × 10 折 = 80 个文件 **0 不符**。
 权重与预测本体**已实际复制**，源目录同时保留；`best_model.pth` 与 `preds.npz` 的逐位重训可复原性**未验证**
 （F1–F10 训练启动时 `git_head` 共 9 个不同提交，CUDA/硬件非确定性未排除）。
