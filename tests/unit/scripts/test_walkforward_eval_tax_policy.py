@@ -120,7 +120,7 @@ class TestWriteGuard(unittest.TestCase):
             fold = root / "F1"
             with self.assertRaises(ValueError):
                 _assert_tax_policy_writable(
-                    root, fold, fold / "backtest.json",
+                    root, fold / "backtest.json",
                     "cash_dividend_20pct_stress", default_root=root)
 
     def test_pretax_allowed_on_default_root(self):
@@ -128,14 +128,14 @@ class TestWriteGuard(unittest.TestCase):
             root = Path(tmp) / "walkforward_v2_halfyear"
             fold = root / "F1"
             _assert_tax_policy_writable(
-                root, fold, fold / "backtest.json", "pretax", default_root=root)
+                root, fold / "backtest.json", "pretax", default_root=root)
 
     def test_stress_allowed_on_independent_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "tax_probe"
             fold = root / "F1"
             _assert_tax_policy_writable(
-                root, fold, fold / "backtest.json",
+                root, fold / "backtest.json",
                 "cash_dividend_20pct_stress", default_root=Path(tmp) / "other")
 
     def test_overwrite_with_different_policy_rejected(self):
@@ -145,7 +145,7 @@ class TestWriteGuard(unittest.TestCase):
             artifact = self._write(fold / "backtest.json", "pretax")
             with self.assertRaises(ValueError):
                 _assert_tax_policy_writable(
-                    root, fold, artifact, "cash_dividend_20pct_stress",
+                    root, artifact, "cash_dividend_20pct_stress",
                     default_root=Path(tmp) / "other")
 
     def test_overwrite_with_same_policy_allowed(self):
@@ -154,7 +154,7 @@ class TestWriteGuard(unittest.TestCase):
             fold = root / "F1"
             artifact = self._write(fold / "backtest.json", "cash_dividend_20pct_stress")
             _assert_tax_policy_writable(
-                root, fold, artifact, "cash_dividend_20pct_stress",
+                root, artifact, "cash_dividend_20pct_stress",
                 default_root=Path(tmp) / "other")
 
 

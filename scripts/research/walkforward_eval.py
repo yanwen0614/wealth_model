@@ -742,7 +742,7 @@ def _artifact_dividend_tax_policy(artifact_path: str | Path) -> str:
     return str(payload.get("dividend_tax_policy", DEFAULT_DIVIDEND_TAX_POLICY))
 
 
-def _assert_tax_policy_writable(out_root: str | Path, fold_dir: Path,
+def _assert_tax_policy_writable(out_root: str | Path,
                                 existing_backtest: Path, requested: str, *,
                                 default_root: str | Path) -> None:
     """税务口径写入保护（``protocol_identity`` 只验训练协议，不验税务口径）。
@@ -848,7 +848,7 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         assert_fold_artifact_protocol(existing_backtest, train_protocol,
                                       fold_set=fold_set)
     _assert_tax_policy_writable(
-        out_root, fold_dir, existing_backtest, dividend_tax_policy,
+        out_root, existing_backtest, dividend_tax_policy,
         default_root=_resolve_out_root(None, fold_set, train_protocol))
     existing_meta = fold_dir / "preds_meta.json"
     if existing_meta.is_file():
