@@ -375,7 +375,11 @@ rolling 口径逐折（`primary.rolling`，`top_n=10`）：
 
 ## 6. 与 expanding 十折的对照
 
-两份产物 test 窗逐折相同（基准累计逐折相同），差异只在训练窗与训练规模。
+两份产物 test 窗逐折相同（基准累计逐折相同），但**训练窗与训练规模不同**；
+此外 early-stop 选中的 `best_epoch`、优化轨迹与逐折 `git_head` 也都不同
+（`best_epoch` half_year F1..F10 = 8/6/14/15/1/1/1/3/9/9 vs expanding = 6/5/8/11/2/3/9/8/4/1；
+`git_head` half_year 跨 9 个提交）。
+因此本文**不作单因解释**：不把 Δ 归因于训练窗长度（或样本量、或 epoch 数）中的任何单一因素。
 
 | 折 | half_year 年化 | half_year 超额 | expanding 年化 | expanding 超额 | Δ年化(pp) | Δ超额(pp) | n_train half_year | n_train expanding | 比例 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -524,7 +528,7 @@ foreach ($f in 'F1','F2','F3','F4','F5','F6','F7','F8','F9','F10') {
 | 复核脚本与输出 | `verify/`（6 脚本 + 4 输出） | 10 |
 | 校验和 / 清单 | `SHA256SUMS.csv`（46 行）、`MANIFEST.md` | 2 |
 
-- 体积约 **3.54 MiB**（48 文件 / 3,716,016 B；其中 `logs/` + `tmp/` 35 文件 / 3,654,925 B，
+- 体积约 **3.54 MiB**（48 文件 / 3,716,162 B；其中 `logs/` + `tmp/` 35 文件 / 3,654,925 B，
   `input_identity.csv` + `verify/` 11 文件 / 40,284 B，清单文件 2 个）。
 - 双向核对：清单→磁盘 **46/46**、磁盘→清单未登记 0、归档→源目录 **35/35** 逐位相同。
 - **不重复归档权重与 `preds.npz`**：同一批预测已在 `halfyear_10fold_20261112/`。`input_identity.csv`
