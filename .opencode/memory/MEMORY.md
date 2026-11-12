@@ -297,6 +297,13 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 - 四臂：A=v2主档原样/B=只分批买/C=只分批卖/D=两者。状态机由成交回报驱动，幂等键`event_id/sequence_no`。
 - 第一门（退化逐日逐笔复现）F10单折B臂vsA臂已通过。代码已合main（`21ed2b1`），**未新增实验门通过**。
 
+### 引擎事实：同日卖出回款**可以**用于同日买入（2026-11-12 源码实测，重要）
+- `backtest_core/engine/account.py` `apply_sell` 成交分支：`available_cash=state.available_cash + net`（`net = amount − total_fee`）→ **卖出立即增加可用现金**。
+- `backtest_core/engine/account_runner.py` 批量执行函数 docstring 原文：「执行一批已排程订单：**固定先卖后买（引擎不变量）**」；代码 `sells=[...SELL]; buys=[...BUY]; ordered=(*sells,*buys)`。
+- **⟹ 「当日卖出回款 → 当日买入」在引擎里可行，不是物理不可能。**
+- 若某实验选择「不把同日卖单预计回款计入买入预算」，那是**保守策略选择**（卖单可能被拒/跌停/停牌/整手 0），必须作为冻结参数显式记录（如 `rebalance_use_same_day_proceeds=False`），**不得**写成「引擎不允许」。
+- `AccountView.available_cash` 已排除待成交卖单冻结与 T+1 锁定（`account_runner.py` 每日开盘前解锁 T+1 并释放 `pending_cash`）。
+
 ### 运行纪律（2026-11-09/11确立）
 - 训练启动直接调用`.venv\Scripts\python.exe`，**禁用`uv run`**。
 - 后台托管用 `tmp/v2_train_guard.py` 的 `O_EXCL` 文件锁；`ProbeResult ok=False` 永不当dead重启。
