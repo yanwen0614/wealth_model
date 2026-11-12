@@ -447,8 +447,13 @@ D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe -m unittest \
 `preds_meta`/权重/`preds.npz` 的 SHA 对照、`protocol_identity` 交叉请求、每 code 窗口数 `win_max/win_median`、
 `run_identity.parquet` 的 stat 比对、十折 `git_head` 集合）。逐条缺口清单见归档
 `MANIFEST.md` §4.2：**这些数字按文档记载的判定条件可复现，但不存在当时的脚本原件，重写探针不得冒充原件。**
-其中 `overlap_probe.py` 的 F10 val 硬编码 key 对应 `cap=500` 的等价缓存（非 F10 训练实际命中的 `cap=250` key），
-见同一 `MANIFEST.md` §4.3。
+其中 `overlap_probe.py` 的 F10 val 硬编码 key 指向的是**同窗、同 `n_windows`（539,928）的另一份 `cap=500` 缓存**，
+不是 F10 训练实际命中的 `cap=250` key（`9642ef81bfb6cd7e`）。**仅凭同窗与同窗口数不能推出两者内容等价**
+（`features`/`window_starts`/`code_ids` 未做对照），因此**该探针的结果只支持它实际读取的那份副本**，
+不能作为「F10 训练实际 key」或「内容等价」的证据。见同一 `MANIFEST.md` §4.3。
+
+`audit_halfyear.py` 按其实际读取的配置派生 key 所得的其他结论（如十折 val 缓存 8 数组 SHA256 相同）
+**不依赖** `overlap_probe.py` 的硬编码 key，故不受本节影响。
 
 运行要求：
 
