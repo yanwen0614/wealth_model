@@ -19,7 +19,12 @@
 | 探针脚本 | `tmp/audit_halfyear.py` 等（`tmp/` 被 gitignore，脚本不入库；输入/输出要点见 §7） |
 | 审计时点 | 2026-11-12 |
 
-### 0.1 half_year 与 expanding 的唯一代码差异
+### 0.1 折窗派生函数的语义差异（不涵盖身份/CLI/路径改动）
+
+本节只说明**折窗派生函数**的语义差异；half_year 的引入同时涉及协议身份校验（`scripts/research/protocol_identity.py`）、
+CLI（`scripts/research/walkforward_train.py:145` 的 `--train_protocol`）、独立 out-root（`walkforward_train.py:108-141`
+`HALF_YEAR_OUT_ROOT_BY_FOLD_SET` / `resolve_out_root`，并由 `assert_out_root_writable` 守卫）与缓存 key
+（`data/feature_cache.py:109` 把 `max_windows_per_code` 写入 key）等其他改动，那些不在本节范围内，由 §3/§4 分别处理。
 
 `scripts/research/walkforward_folds_v2.py:116-135`：`half_year` 只把 `train_start` 换成
 `half_year_train_start(train_end)`，`train_end`/`val`/`test` 原样保留。
@@ -44,7 +49,7 @@ def fold_v2_for_protocol(fold, protocol="expanding"):
 |---|---|---|---|
 | 1 | warmup context 行是否进入标签 | **通过**（20 个训练/验证帧 context 标签数均为 0） | `data/reader.py:586-593`；§2.1 实测 |
 | 2 | train/val/test 三窗严格不重叠、时间有序 | **通过**（10/10 折） | §2.2 逐折实测 |
-| 3 | 训练是否读到 val/test 窗 | **通过**（test 物理上不下传；val 只用于早停，属设计内） | §2.3 代码 + 产物 |
+| 3 | 训练是否读到 val/test 窗 | **静态路径/元数据未见 test 读取**（`TEST_START/END=null`、`test_window.read=false`、日志关键字零命中、`build_fold_args` 不下传）；**实际 IO 未追踪**（无 strace/ETW/reader 钩子）→ 见 §6.1 | §2.3 + §6.1 |
 | 4 | early stop 是否只看 val | **通过**（10/10 折 `argmax(val_rank_ic) == best_epoch`） | §2.4 实测 |
 | 5 | 是否引入跨折未来信息 | **通过**（未来折重叠 0；train 窗复用前折 val / 前二折 test 是滚动语义） | §2.5 实测 |
 | 6 | `folds_v2_for_protocol('half_year')` 的 val/test 与 expanding 逐位相同 | **通过**（代码断言 + 10 折产物窗 + val 缓存逐字节） | §2.6 实测 |
@@ -52,8 +57,8 @@ def fold_v2_for_protocol(fold, protocol="expanding"):
 附加核验（非题目 6 点，但属同一链路）：§3.1 训练窗内逐位等同 expanding 同窗数据；§3.2 标签
 horizon 用价不越窗；§3.3 账本/推理侧身份可回溯。两条**协议级观察**（非泄漏）见 §4。
 
-**未通过或无法验证的项**：见 §6，其中「运行时 IO 追踪」「源数据层 PIT」两项**本次未做**，
-不得读作通过。
+**未通过或无法验证的项**：6 项中 5 项有静态/产物证据支撑（#1/#2/#4/#5/#6）；第 3 项仅**静态路径/元数据未见 test 读取**，
+其**运行时 IO 未追踪**，属「未验证」。源数据层 PIT 同样未做，见 §6，两项均不得读作通过。
 
 ---
 
@@ -388,6 +393,8 @@ D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe -m unittest \
 
 ## 6. 覆盖边界（逐条，必须与结论一起读）
 
+> 编号约定：下文 `§6.k` 指本节第 k 条（如 `§6.1` = 第 1 条「未重跑训练/推理/回测 + 未做运行时 IO 追踪」）。
+
 1. **未重跑训练 / 推理 / 回测。** 所有结论来自代码路径 + 既有产物 + 只读缓存。
    「训练从不物理读取 test 窗」是**代码路径 + `TEST_*=None` + `run_identity.test_window.read=false`
    + `training.log` 无 test 关键字**四重静态/元数据证据，**未做运行时 IO 追踪**
@@ -432,8 +439,16 @@ D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe -m unittest \
 | 折派生负例 | 会话内 `python -` 内联脚本 | 无 | 4 组负例全部 raise |
 | 身份 fail-closed | 会话内 `python -` 内联脚本 | 真实产物 5 组 | half_year↔expanding 交叉请求全部 raise |
 
-三个内联脚本未落盘（`tmp/` 只保留 `audit_halfyear.py`）；其判定条件与阈值均已写在上表，
-需按同一 `config.json` 派生 key + 逐列 `>1e-6` 比对口径重建。
+四个内联脚本未落盘；`tmp/` 保留的是 `audit_halfyear.py` / `causality_probe.py` / `cache_label_probe.py` /
+`label_context_probe.py` / `overlap_probe.py` 五个只读探针（外加 `FINAL_STATUS` 改动前后的 `orig_fs.md`/`new_fs.md`
+快照，共 7 文件），已原样归档至 `D:\code\cnn_evidence\halfyear_causality_20261112\tmp\` 并带 `SHA256SUMS.csv`。
+
+除上表四个内联项外，本文另有若干「实测」在 `tmp/` 中**同样没有脚本原件**（如 `training.log` 关键字计数、
+`preds_meta`/权重/`preds.npz` 的 SHA 对照、`protocol_identity` 交叉请求、每 code 窗口数 `win_max/win_median`、
+`run_identity.parquet` 的 stat 比对、十折 `git_head` 集合）。逐条缺口清单见归档
+`MANIFEST.md` §4.2：**这些数字按文档记载的判定条件可复现，但不存在当时的脚本原件，重写探针不得冒充原件。**
+其中 `overlap_probe.py` 的 F10 val 硬编码 key 对应 `cap=500` 的等价缓存（非 F10 训练实际命中的 `cap=250` key），
+见同一 `MANIFEST.md` §4.3。
 
 运行要求：
 
@@ -460,5 +475,6 @@ expanding 与 half_year 的 val 缓存虽有不同 key，内容 SHA 仍可逐字
 | 源数据 PIT / IO 追踪 | 未覆盖 | **同样未覆盖** |
 | ST / 行业 PIT / 税务 | 未解除 | **未解除** |
 
-两文结论不互相替代：v2 审计证明 expanding 链路无泄漏，本文证明 half_year **派生**未引入新的泄漏
-（且训练窗内数据与 expanding 逐位相同）。
+两文结论不互相替代，且**均不构成通用因果证明**：v2 审计在**其声明的代码路径 / 既有产物 / 缓存审查范围内未发现**
+expanding 链路的泄漏；本文在同一范围内**未发现** half_year 派生引入新的泄漏（且训练窗内数据与 expanding 逐位相同）。
+源数据 PIT、运行时 IO 追踪、`context_limit_for` 选行的独立重算**均未覆盖**，故不作「已证明无泄漏」的宣告。
