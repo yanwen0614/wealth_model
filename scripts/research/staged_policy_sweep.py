@@ -11,9 +11,23 @@
 ``w1_prefix/prefix_attestor`` 源码 SHA pin 覆盖（故意保留的红项）。本脚本改用
 ``BatchedOrderStrategy`` + core 订单引擎，零改动既有语义。
 
+折集 / 训练协议（``--fold-set`` / ``--train_protocol``）：
+
+- ``d0``（默认）+ ``expanding``：既有 D0 八折行为，产物根 ``logs/walkforward``；
+- ``v2`` + ``expanding``：v2 十折，产物根 ``logs/walkforward_v2``；
+- ``v2`` + ``half_year``：v2 十折半年训练协议，产物根 ``logs/walkforward_v2_halfyear``，
+  权重根 ``logs/walkforward_v2_halfyear``、预测缓存通常在
+  ``logs/walkforward_v2_halfyear_fullcalendar``（用 ``--preds`` 显式指向）。
+
+写入前有三道保护：目标 ``staged_backtest.json`` 已存在即拒绝；产物根与折集身份
+不符即拒绝；D0 八折既有分批产物只在显式 ``--allow-overwrite`` 时才允许覆盖（并打印警告）。
+
 用法：
   uv run --project . python -m scripts.research.staged_policy_sweep --fold F1
   uv run --project . python -m scripts.research.staged_policy_sweep --fold F1 --only A_N3_k3_equal
+  uv run --project . python -m scripts.research.staged_policy_sweep --fold F1 --fold-set v2 \
+      --train_protocol half_year --checkpoint-root logs/walkforward_v2_halfyear \
+      --preds logs/walkforward_v2_halfyear_fullcalendar/F1/preds.npz
 """
 
 from __future__ import annotations
@@ -53,6 +67,10 @@ from scripts.research.neighborhood_validation import (
     load_index,
     slice_window,
 )
+from scripts.research.protocol_identity import (
+    HALF_YEAR_DIR_MARKERS,
+    assert_out_root_writable,
+)
 from scripts.research.walkforward_eval import (
     DEFAULT_BENCHMARK,
     PRIMARY_TARGET,
@@ -61,14 +79,208 @@ from scripts.research.walkforward_eval import (
     annualized_from_nav,
     verify_labels_horizon,
 )
-from scripts.research.walkforward_folds import get_fold
+from scripts.research.walkforward_folds import (
+    ACCEPTANCE_FOLD_NAMES,
+    TRAIN_PROTOCOLS,
+    Fold,
+    fold_for_protocol,
+    get_fold,
+)
+from scripts.research.walkforward_folds_v2 import (
+    ACCEPTANCE_FOLD_NAMES_V2,
+    get_fold_v2_for_protocol,
+)
 
-__all__ = ["build_grid", "run_staged_fold", "run_strategy", "summarize_fold"]
+__all__ = [
+    "DEFAULT_CHECKPOINT_ROOT",
+    "FOLD_SETS",
+    "acceptance_fold_names",
+    "assert_writable_target",
+    "build_grid",
+    "default_checkpoint_root",
+    "default_out_root",
+    "is_legacy_d0_staged_artifact",
+    "resolve_fold",
+    "run_staged_fold",
+    "run_strategy",
+    "summarize_fold",
+    "validate_fold_set_protocol",
+]
 
 DEFAULT_INDEX_DIR_WIN = "Z:/prd/kline_index/day"
 DEFAULT_INDEX_DIR_POSIX = "data/test/kline_index/day"
 # 预注册 §8.2：主参数事后只读，不得因 test 数字调整。
 PRIMARY_STAGED = "A_N3_k3_equal"
+
+# 折集名（与 walkforward_train / walkforward_eval 的 --fold-set 同值）。
+FOLD_SETS: tuple[str, ...] = ("d0", "v2")
+# D0 八折 checkpoint / 产物根的既有默认值（不因新增折集而改变）。
+DEFAULT_CHECKPOINT_ROOT = "logs/walkforward"
+# 各折集 + 协议下的权重根与产物根；v2 与 D0 完全隔离，half_year 再单独一层。
+DEFAULT_OUT_ROOT_BY_FOLD_SET: dict[str, str] = {
+    "d0": "logs/walkforward",
+    "v2": "logs/walkforward_v2",
+}
+CHECKPOINT_ROOT_BY_FOLD_SET: dict[str, str] = {
+    "d0": DEFAULT_CHECKPOINT_ROOT,
+    "v2": "logs/walkforward_v2",
+}
+HALF_YEAR_ROOT_BY_FOLD_SET: dict[str, str] = {
+    "v2": "logs/walkforward_v2_halfyear",
+}
+# D0 八折已有的分批产物（受保护，不允许被默认覆盖）。
+D0_LEGACY_STAGED_FOLDS: tuple[str, ...] = tuple(f"F{i}" for i in range(1, 9))
+
+
+def validate_fold_set_protocol(fold_set: str, train_protocol: str) -> None:
+    """折集 × 协议组合合法性（D0 折集没有半年训练方案的产物身份）。"""
+    if fold_set not in FOLD_SETS:
+        raise ValueError(f"未知折集 {fold_set!r}，可选 {list(FOLD_SETS)}")
+    if train_protocol not in TRAIN_PROTOCOLS:
+        raise ValueError(f"未知训练协议 {train_protocol!r}，可选 {list(TRAIN_PROTOCOLS)}")
+    if fold_set == "d0" and train_protocol != "expanding":
+        raise ValueError(
+            f"折集 d0 不支持 train_protocol={train_protocol!r}（D0 折表无该协议产物）；"
+            f"半年协议请用 --fold-set v2 --train_protocol half_year")
+
+
+def resolve_fold(fold_name: str, fold_set: str = "d0",
+                 train_protocol: str = "expanding") -> Fold:
+    """按折集 + 训练协议取折定义。
+
+    ``d0``（默认）只走既有 ``get_fold`` + ``fold_for_protocol``，路径与改动前逐字相同；
+    ``d0`` 不接受 ``half_year``（D0 折表无半年训练方案的产物身份），显式传入即 raise。
+    """
+    validate_fold_set_protocol(fold_set, train_protocol)
+    if fold_set == "d0":
+        return fold_for_protocol(get_fold(fold_name), train_protocol)
+    return get_fold_v2_for_protocol(fold_name, train_protocol)
+
+
+def acceptance_fold_names(fold_set: str = "d0") -> tuple[str, ...]:
+    """折集对应的验收折名（summary 的 ``missing_folds`` 分母）。"""
+    if fold_set not in FOLD_SETS:
+        raise ValueError(f"未知折集 {fold_set!r}，可选 {list(FOLD_SETS)}")
+    return ACCEPTANCE_FOLD_NAMES_V2 if fold_set == "v2" else ACCEPTANCE_FOLD_NAMES
+
+
+def default_out_root(fold_set: str = "d0", train_protocol: str = "expanding") -> str:
+    """折集 + 协议对应的默认产物根（与 walkforward_eval 的根布局一致）。"""
+    if fold_set == "v2" and train_protocol == "half_year":
+        return HALF_YEAR_ROOT_BY_FOLD_SET["v2"]
+    return DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set]
+
+
+def default_checkpoint_root(fold_set: str = "d0",
+                            train_protocol: str = "expanding") -> str:
+    """折集 + 协议对应的默认权重根（``<root>/<fold>/run_s42/best_model.pth``）。"""
+    if fold_set == "v2" and train_protocol == "half_year":
+        return HALF_YEAR_ROOT_BY_FOLD_SET["v2"]
+    return CHECKPOINT_ROOT_BY_FOLD_SET[fold_set]
+
+
+def _same_dir(left: str | Path, right: str | Path) -> bool:
+    """目录等价比较：先比字面，再尝试 ``resolve``（目录可能还不存在）。"""
+    left_path, right_path = Path(left), Path(right)
+    if left_path == right_path:
+        return True
+    try:
+        return left_path.resolve() == right_path.resolve()
+    except OSError:
+        return False
+
+
+def _looks_like_half_year_root(path: str | Path) -> bool:
+    name = Path(path).name.lower()
+    return any(marker in name for marker in HALF_YEAR_DIR_MARKERS)
+
+
+def _is_walkforward_d0_root(path: str | Path) -> bool:
+    """是否 D0 的验收产物根 ``logs/walkforward``（既有 8 个分批产物所在）。"""
+    return _same_dir(path, DEFAULT_OUT_ROOT_BY_FOLD_SET["d0"])
+
+
+def is_legacy_d0_staged_artifact(fold: str, fold_set: str = "d0",
+                                 out_root: str | Path | None = None) -> bool:
+    """该目标路径是否命中 D0 八折既有分批产物（受保护文件）。"""
+    root = Path(out_root) if out_root is not None else Path(DEFAULT_OUT_ROOT_BY_FOLD_SET["d0"])
+    return fold_set == "d0" and _is_walkforward_d0_root(root) and fold in D0_LEGACY_STAGED_FOLDS
+
+
+def _assert_fold_set_root(fold_set: str, out_root: str | Path,
+                          train_protocol: str = "expanding") -> None:
+    """第二道：产物根不得跨折集/协议（v2 不得写 D0 根，D0 不得写任何 v2 根）。
+
+    复用 :func:`protocol_identity.assert_out_root_writable` 的目录名/根级语义：
+    ``expanding`` 拒绝带 half_year 标识的根；``half_year`` 拒绝折集自己的 expanding 根。
+    """
+    v2_roots = (DEFAULT_OUT_ROOT_BY_FOLD_SET["v2"], *HALF_YEAR_ROOT_BY_FOLD_SET.values())
+    if fold_set == "v2":
+        if _is_walkforward_d0_root(out_root):
+            raise ValueError(
+                f"拒绝写入：fold_set='v2' 的产物根不得是 D0 根 {out_root}；"
+                f"请改用 {default_out_root('v2', train_protocol)}")
+        assert_out_root_writable(
+            out_root, train_protocol,
+            expanding_root=DEFAULT_OUT_ROOT_BY_FOLD_SET["v2"])
+        return
+    for root in v2_roots:
+        if _same_dir(out_root, root):
+            raise ValueError(
+                f"拒绝写入：fold_set='d0' 的产物根不得指向 v2 根 {out_root}；"
+                f"D0 产物根为 {DEFAULT_OUT_ROOT_BY_FOLD_SET['d0']}")
+    if _looks_like_half_year_root(out_root):
+        raise ValueError(
+            f"拒绝写入：fold_set='d0' 不得写入目录名含 half_year 标识的根 {out_root}")
+
+
+def assert_writable_target(out_path: str | Path, *, fold: str, fold_set: str = "d0",
+                           out_root: str | Path | None = None,
+                           allow_overwrite: bool = False) -> None:
+    """第三道：目标文件已存在时默认拒绝（含 D0 既有 8 个分批产物的额外保护）。"""
+    path = Path(out_path)
+    if not path.is_file():
+        return
+    legacy = is_legacy_d0_staged_artifact(fold, fold_set, out_root)
+    if not allow_overwrite:
+        suffix = "（D0 既有分批产物，受保护）" if legacy else ""
+        raise ValueError(
+            f"拒绝覆盖已存在的分批产物 {path}{suffix}；"
+            f"确认需要重跑请显式传 --allow-overwrite")
+    if legacy:
+        print(f"警告：覆盖 D0 既有分批产物 {path}（--allow-overwrite 显式授权）")
+
+
+def _assert_checkpoint_root(fold_set: str, train_protocol: str,
+                            checkpoint_root: str | Path | None) -> str:
+    """权重根身份校验。
+
+    缺省值保持 D0 的 ``logs/walkforward``（行为零漂移）；``fold_set='v2'`` 下该缺省值
+    就是错配（v2 权重不在 D0 根），必须显式改指 v2 根；half_year 必须落在 half_year 根。
+    """
+    resolved = (str(checkpoint_root) if checkpoint_root is not None
+                else DEFAULT_CHECKPOINT_ROOT)
+    if fold_set == "v2" and _is_walkforward_d0_root(resolved):
+        raise ValueError(
+            f"拒绝使用：fold_set='v2' 的 --checkpoint-root 不能是 D0 根 {resolved}；"
+            f"请显式传 --checkpoint-root {default_checkpoint_root(fold_set, train_protocol)}")
+    if fold_set == "d0" and _looks_like_half_year_root(resolved):
+        raise ValueError(
+            f"拒绝使用：fold_set='d0' 的 --checkpoint-root 不得指向 half_year 根 {resolved}；"
+            f"D0 权重根为 {DEFAULT_CHECKPOINT_ROOT}")
+    if (fold_set == "v2" and train_protocol == "expanding"
+            and _looks_like_half_year_root(resolved)):
+        raise ValueError(
+            f"拒绝使用：fold_set='v2' + train_protocol='expanding' 的 "
+            f"--checkpoint-root 不得指向 half_year 根 {resolved}；"
+            f"expanding 权重根为 {CHECKPOINT_ROOT_BY_FOLD_SET['v2']}")
+    if (fold_set == "v2" and train_protocol == "half_year"
+            and not _looks_like_half_year_root(resolved)):
+        raise ValueError(
+            f"拒绝使用：fold_set='v2' + train_protocol='half_year' 的 --checkpoint-root "
+            f"必须指向 half_year 根（如 {HALF_YEAR_ROOT_BY_FOLD_SET['v2']}），"
+            f"实际 {resolved}")
+    return resolved
 
 
 def build_grid() -> tuple[BatchedPolicy, ...]:
@@ -87,10 +299,10 @@ def build_grid() -> tuple[BatchedPolicy, ...]:
     return tuple(rows)
 
 
-def _adapter(preds: dict, fold_name: str) -> CnnPredictionAdapter:
+def _adapter(preds: dict, checkpoint: str) -> CnnPredictionAdapter:
     return CnnPredictionAdapter(
         preds, model_name="cnn_transformer",
-        checkpoint=f"logs/walkforward/{fold_name}/run_s42/best_model.pth",
+        checkpoint=checkpoint,
         bins_version="BINS52_v1", eval_script_version="walkforward_eval@v1")
 
 
@@ -124,12 +336,20 @@ def _as_date(day: Any) -> date:
     return day
 
 
+def _checkpoint_path(root: str | Path, fold_name: str) -> str:
+    """``<root>/<fold>/run_s42/best_model.pth``（POSIX 分隔，与既有产物字符串一致）。"""
+    return (Path(root) / fold_name / "run_s42" / "best_model.pth").as_posix()
+
+
 def run_strategy(preds: dict, fold_name: str, policy: BatchedPolicy, *,
                  parquet: str = DEFAULT_PARQUET,
                  days: Sequence[date] | None = None,
-                 market: CnnMarketDataProvider | None = None) -> dict[str, Any]:
+                 market: CnnMarketDataProvider | None = None,
+                 checkpoint: str | None = None) -> dict[str, Any]:
     """单策略单折：core 订单引擎跑完整窗 + 逐日持仓复核。"""
-    adapter = _adapter(preds, fold_name)
+    resolved_checkpoint = (checkpoint if checkpoint is not None
+                           else _checkpoint_path(DEFAULT_CHECKPOINT_ROOT, fold_name))
+    adapter = _adapter(preds, resolved_checkpoint)
     signal_days = (_to_dates(days) if days is not None
                    else tuple(adapter.available_dates))
     provider = market if market is not None else CnnMarketDataProvider(parquet)
@@ -172,7 +392,8 @@ def _reference_peak_holdings(cache: dict, parquet: str, **kwargs: Any) -> int:
     return peak_holdings(outcome.result.account_snapshots)
 
 
-def _horizon_status(fold_dir: Path, npz: Path, verify: bool) -> dict[str, Any]:
+def _horizon_status(fold: Fold, npz: Path, checkpoint: Path,
+                    verify: bool) -> dict[str, Any]:
     """确定本次使用的 horizon 自证口径（不重复跑整套 dataset 重建）。
 
     ``walkforward_eval`` 已把 ``label_mode`` 与 ``verified_horizon`` 写进
@@ -186,32 +407,53 @@ def _horizon_status(fold_dir: Path, npz: Path, verify: bool) -> dict[str, Any]:
     verified = (bool(meta.get("verified"))
                 and meta.get("verified_horizon") == PREDICTED_HORIZON)
     if verify and not verified:
-        checkpoint = Path(str(meta.get("checkpoint")
-                               or fold_dir / "run_s42" / "best_model.pth"))
-        if checkpoint.is_file():
-            verify_labels_horizon(str(npz), str(checkpoint), get_fold(fold_dir.name),
+        resolved = Path(str(meta.get("checkpoint") or checkpoint))
+        if resolved.is_file():
+            verify_labels_horizon(str(npz), str(resolved), fold,
                                   parquet=DEFAULT_PARQUET)
             verified = True
         else:
-            print(f"[{fold_dir.name}] 缺 checkpoint，跳过 horizon 自证（结果标 UNVERIFIED）")
+            print(f"[{fold.name}] 缺 checkpoint，跳过 horizon 自证（结果标 UNVERIFIED）")
     if verified:
-        print(f"[{fold_dir.name}] horizon 自证沿用 preds_meta.json"
+        print(f"[{fold.name}] horizon 自证沿用 preds_meta.json"
               f"（label_mode={label_mode}, H={PREDICTED_HORIZON}）")
     return {"label_mode": label_mode, "verified": verified}
 
 
 def run_staged_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
-                    out_root: str = "logs/walkforward",
+                    out_root: str | None = None,
                     preds_path: str | None = None, index_dir: str | None = None,
                     only: str | None = None,
-                    verify_horizon: bool = True) -> Path:
-    """在 fold 的 test 窗跑 §8.2 全网格（含 3 个外部对照）并落盘。"""
-    fold = get_fold(fold_name)
-    fold_dir = Path(out_root) / fold.name
+                    verify_horizon: bool = True,
+                    fold_set: str = "d0",
+                    train_protocol: str = "expanding",
+                    checkpoint_root: str | None = None,
+                    allow_overwrite: bool = False) -> Path:
+    """在 fold 的 test 窗跑 §8.2 全网格（含 3 个外部对照）并落盘。
+
+    ``fold_set`` / ``train_protocol`` 决定折表、产物根与权重根；``d0``（默认）的
+    行为与改动前逐字一致。写盘前过三道保护：产物根跨折集拒绝、目标已存在拒绝、
+    D0 既有八折分批产物额外保护。
+    """
+    fold = resolve_fold(fold_name, fold_set, train_protocol)
+    resolved_out_root = str(out_root) if out_root is not None else default_out_root(
+        fold_set, train_protocol)
+    _assert_fold_set_root(fold_set, resolved_out_root, train_protocol)
+    resolved_checkpoint_root = _assert_checkpoint_root(
+        fold_set, train_protocol, checkpoint_root)
+    fold_dir = Path(resolved_out_root) / fold.name
+    out_path = fold_dir / "staged_backtest.json"
+    assert_writable_target(out_path, fold=fold.name, fold_set=fold_set,
+                           out_root=resolved_out_root, allow_overwrite=allow_overwrite)
     npz = Path(preds_path) if preds_path else fold_dir / "preds.npz"
     if not npz.is_file():
         raise FileNotFoundError(f"预测缓存不存在: {npz}（先跑 walkforward_eval 导出）")
-    horizon_status = _horizon_status(fold_dir, npz, verify_horizon)
+    checkpoint = _checkpoint_path(resolved_checkpoint_root, fold.name)
+    # horizon 自证缺省仍按「产物根下 run_s42」查找（D0 历史行为），显式给了
+    # --checkpoint-root 才改用该根；preds_meta.json 里的 checkpoint 优先级最高。
+    legacy_checkpoint = (Path(resolved_out_root) / fold.name / "run_s42" / "best_model.pth"
+                         if checkpoint_root is None else Path(checkpoint))
+    horizon_status = _horizon_status(fold, npz, legacy_checkpoint, verify_horizon)
 
     from backtest.cnn_adapter.cache import load_prediction_cache
 
@@ -247,7 +489,7 @@ def run_staged_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     rows: list[dict] = []
     for policy in policies:
         row = run_strategy(preds, fold.name, policy, parquet=parquet,
-                           days=days, market=provider)
+                           days=days, market=provider, checkpoint=str(checkpoint))
         row["excess"] = row["annualized_return"] - bench_annual
         row["benchmark_annual"] = bench_annual
         row["staged"] = True
@@ -298,7 +540,14 @@ def run_staged_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         "primary": _primary_entry(rows, reference_rows),
         "criteria": _fold_criteria(rows, reference_rows, bench_annual),
     }
-    out_path = fold_dir / "staged_backtest.json"
+    if fold_set != "d0" or train_protocol != "expanding":
+        # 非 D0 默认身份才落折集/协议字段，保证 D0 产物结构与改动前逐字一致。
+        payload["fold_set"] = fold_set
+        payload["train_protocol"] = train_protocol
+        payload["checkpoint_root"] = str(resolved_checkpoint_root)
+    # 写盘前再验一次（本次运行期间目标可能已被别的进程写入）。
+    assert_writable_target(out_path, fold=fold.name, fold_set=fold_set,
+                           out_root=resolved_out_root, allow_overwrite=allow_overwrite)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[{fold.name}] 分批结果已保存: {out_path}")
@@ -373,44 +622,70 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fold", default=None, help="折名，如 F1（--summary 时可省略）")
     p.add_argument("--summary", action="store_true", help="汇总全部折的 §8.4 第 13 条")
     p.add_argument("--parquet", default=DEFAULT_PARQUET)
-    p.add_argument("--out-root", default="logs/walkforward")
+    p.add_argument("--out-root", default=None,
+                   help="产物根；缺省按折集/协议取 d0=logs/walkforward、"
+                        "v2=logs/walkforward_v2、v2+half_year=logs/walkforward_v2_halfyear")
     p.add_argument("--preds", default=None)
     p.add_argument("--index-dir", default=None)
     p.add_argument("--only", default=None, help="只跑一个策略名（调试用）")
     p.add_argument("--no-verify-horizon", action="store_true")
+    p.add_argument("--fold-set", choices=list(FOLD_SETS), default="d0",
+                   help="折集：d0（默认，D0 八折）/ v2（十折）")
+    p.add_argument("--train_protocol", choices=list(TRAIN_PROTOCOLS), default="expanding",
+                   help="训练窗协议：expanding（默认）/ half_year（仅 --fold-set v2）")
+    p.add_argument("--checkpoint-root", default=None,
+                   help="权重根（<root>/<fold>/run_s42/best_model.pth）；缺省为 "
+                        "logs/walkforward（D0 历史行为），fold_set=v2 时必须显式指向 "
+                        "logs/walkforward_v2 或 logs/walkforward_v2_halfyear")
+    p.add_argument("--allow-overwrite", action="store_true",
+                   help="允许覆盖已存在的 staged_backtest.json（含 D0 既有八折分批产物）")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    if args.fold_set == "d0" and args.train_protocol != "expanding":
+        raise SystemExit(
+            f"--fold-set d0 不支持 --train_protocol {args.train_protocol}；"
+            f"半年协议只能用 --fold-set v2 --train_protocol half_year")
     if args.summary:
-        return _print_summary(args.out_root)
+        return _print_summary(args.out_root, fold_set=args.fold_set,
+                              train_protocol=args.train_protocol)
     if not args.fold:
         raise SystemExit("需要 --fold（或 --summary）")
     run_staged_fold(args.fold, parquet=args.parquet, out_root=args.out_root,
                     preds_path=args.preds, index_dir=args.index_dir, only=args.only,
-                    verify_horizon=not args.no_verify_horizon)
+                    verify_horizon=not args.no_verify_horizon,
+                    fold_set=args.fold_set, train_protocol=args.train_protocol,
+                    checkpoint_root=args.checkpoint_root,
+                    allow_overwrite=args.allow_overwrite)
     return 0
 
 
-def _print_summary(out_root: str) -> int:
+def _print_summary(out_root: str | None, *, fold_set: str = "d0",
+                   train_protocol: str = "expanding") -> int:
     """只汇总已完成折；缺折如实列出，不插值也不宣布通过。"""
-    from scripts.research.walkforward_folds import ACCEPTANCE_FOLD_NAMES
-
-    root = Path(out_root)
+    fold_names = acceptance_fold_names(fold_set)
+    root = Path(out_root) if out_root is not None else Path(
+        default_out_root(fold_set, train_protocol))
     payloads: dict[str, dict] = {}
-    for name in ACCEPTANCE_FOLD_NAMES:
+    for name in fold_names:
         path = root / name / "staged_backtest.json"
         if path.is_file():
             payloads[name] = json.loads(path.read_text(encoding="utf-8"))
     if not payloads:
         raise FileNotFoundError(f"{root} 下没有任何验收折 staged_backtest.json")
     summary = summarize_fold(payloads)
+    if fold_set != "d0" or train_protocol != "expanding":
+        # 同 payload 口径：D0 默认身份的 summary 结构保持与改动前一致。
+        summary["fold_set"] = fold_set
+        summary["train_protocol"] = train_protocol
     summary["folds_present"] = list(payloads)
-    summary["missing_folds"] = [name for name in ACCEPTANCE_FOLD_NAMES if name not in payloads]
+    summary["missing_folds"] = [name for name in fold_names if name not in payloads]
     (root / "staged_summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"\n§8.4 第 13 条（主参数 {summary['primary']} 邻域 {summary['neighbors']}）")
+    print(f"\n§8.4 第 13 条（主参数 {summary['primary']} 邻域 {summary['neighbors']}；"
+          f"fold_set={fold_set}, train_protocol={train_protocol}）")
     for fold_name, item in sorted(summary["per_fold"].items()):
         print(f"  {fold_name}: 主={item['primary_excess']:+.4f} 邻域={item['neighbor_excess']} "
               f"同号={item['all_same_sign']} 极差={item['excess_range']:.4f}")
