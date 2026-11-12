@@ -804,6 +804,44 @@ class TestSummaryHardGate(unittest.TestCase):
             self.assertIn("causality_evidence", verdict)
             self.assertTrue((root / "bt" / "verdict.json").is_file())
 
+    def test_verdict_transcribes_tax_identity_from_summary(self):
+        """``verdict`` 原样转述 summary 的税口径，且不向 summarize 传断言。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _materialize_backtest(root / "bt")
+            _materialize_neighborhood(root / "nb")
+            main_summary = {**_fake_summary(pass_folds=10),
+                            "dividend_tax_policy": "pretax",
+                            "dividend_tax_policy_source": "fold_artifacts",
+                            "dividend_tax_policy_per_fold": {"F1": "pretax"},
+                            "dividend_tax_policy_assumed_default_folds": []}
+            pre_summary = {**_fake_summary(pass_folds=8),
+                           "dividend_tax_policy": "cash_dividend_20pct_stress",
+                           "dividend_tax_policy_source": "fold_artifacts",
+                           "dividend_tax_policy_per_fold": {"F1": "cash_dividend_20pct_stress"},
+                           "dividend_tax_policy_assumed_default_folds": []}
+            fake_causality = {
+                "modules": {module: {"module": module, "returncode": 0, "ok": True,
+                                     "tests_run": 1, "tail": []}
+                            for module in vp.CAUSALITY_EVIDENCE_MODULES},
+                "all_ok": True,
+            }
+            with (
+                mock.patch("scripts.research.walkforward_eval.summarize",
+                           side_effect=[main_summary, pre_summary]) as fake,
+                mock.patch.object(vp, "collect_causality_evidence",
+                                  return_value=fake_causality),
+            ):
+                verdict = vp.run_summary(bt_root=root / "bt",
+                                         neighborhood_root=root / "nb")
+            self.assertIsNotNone(verdict)
+            self.assertEqual(verdict["dividend_tax_policy"],
+                             "cash_dividend_20pct_stress")
+            self.assertEqual(verdict["dividend_tax_policy_source"], "fold_artifacts")
+            # 本工具只汇总不声明：不得向 summarize 传税口径断言。
+            for call in fake.call_args_list:
+                self.assertNotIn("dividend_tax_policy", call.kwargs)
+
     def test_causality_verified_rejected_when_module_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
