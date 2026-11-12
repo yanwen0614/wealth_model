@@ -1,4 +1,4 @@
-﻿# Project Memory
+# Project Memory
 
 ## Architecture & Decisions
 
@@ -166,8 +166,15 @@
   - **按「退市股归零」敏感性口径 5/10**：F8 累计 +16.9850% → +5.5610%（#1 仍为正）、年化超额 +11.8673pp → −13.3037pp（#2 翻负）→ F8 联合不通过；F9/F10 `stale_mark_count=0`，敏感性不改变其判定。
   - 两个口径都**不是**正式判据（正式税后 #1、`ExecutionOccupancy` 并集 #3 均未测）。
   - `summary.json` 完整性：`fold_set=v2`、`missing_folds=[]`、`folds_present=F1..F10`、`criteria.target.complete=true`、`min_pass_folds=8`、`max_negative_excess_folds=3`。
-  - target 口径判据：`c4_pass_folds=6`（`c4_ok=false`）、`c5_negative_excess_folds=4`（`c5_ok=false`）、`c6_mean_excess_drop_best=0.1535122204`（`c6_ok=true`）、`c7_neighborhood_all_same_sign=false`、`c8_spearman_mean=−0.1163033379`（`c8_status="fail"`、`c8_n_folds_used=10`、`c8_undefined_folds=[]`）、`c9_plateau_range_max=0.6676538177`（`c9_ok=false`）、`c10_causality="见 tests（本脚本不判定）"`。
-  - **#7/#8/#9 的预注册输入未测（重要）**：预注册 §5.1 要求 #7/#9 用固定 `target_size=100` 的局部带 `{595,598,600,602,605}`、§6.1 要求 #8 用 7 阈值 `{590,595,598,600,602,605,610}`；half_year 十折**没有**该 7 阈值重跑产物（`backtest.json` 无 `thresholds` 字段）。`summary.json` 上述三项是用 `grid.target` 的 **18 点笛卡尔网格**算出的**粗网格诊断**（`n_neighbors=6`、`rank_values=[80,80,100,100,120,120]`、`n_params_used_by_fold=18`）。**不得**按字段名宣告为预注册正式判据结果。另：`c7_neighborhood_all_same_sign` 语义是「带内每点超额**符号与主参数一致**」，**不是**「邻域全正」。
+  - target 口径判据：`c4_pass_folds=6`（`c4_ok=false`）、`c5_negative_excess_folds=4`（`c5_ok=false`）、`c6_mean_excess_drop_best=0.1535122204`（`c6_ok=true`）、`c10_causality="见 tests（本脚本不判定）"`；#7/#8/#9 见下条（七点实测）。
+  - **#7/#9 已用预注册七点阈值输入实测**（`logs/walkforward_v2_halfyear_7thr/`，`--thresholds 590 595 598 600 602 605 610`、固定 `target_size=100`，只回测不重训，preds 与主档同源；台账 `tmp/halfyear7_ledger.tsv` 十折全 `exit=0`）：
+    - **#7 不满足 = 8/10 折带内同号**，不同号折 = **F3、F10**（F3 的 595 +0.1857pp vs 600 −0.3607pp；F10 的 595/598 +0.3252pp vs 600 −5.6346pp）。
+    - **#9 满足**，最大极差 **9.4503pp**（F1，`c9_plateau_range_max=0.09450257405344553`）；各折 range：F1 9.45 / F2 5.39 / F3 0.55 / F4 5.53 / F5 2.06 / F6 0.92 / F7 1.59 / F8 0.00 / F9 0.00 / F10 5.96 pp。
+    - **#8 不满足 = −0.066005**（留一法 + 平均秩，10/10 折有定义、无未定义折；独立复算逐折与 `summary.json` 差 0.0，均值 −0.066004575675157）。
+    - 主档一致性：十折 `primary.target`（thr 600）的 `annual`/`excess` 与原 18 格产物**逐位相同**（差值 0.0）。
+    - **与 18 点粗网格对比**：#7「4 折不同号（F3/F6/F8/F10）」→「2 折不同号（F3/F10）」判定不变；#8 −0.116303 → −0.066005 判定不变（均 fail）；**#9 在预注册输入下 9.4503pp 满足**（18 点的 66.7654pp 属另一输入集、从未是 #9 的判定输入，不得写成「同一判据翻转」）。
+    - **读法**：#9 是「此前未按冻结输入测 → 现按冻结输入测且满足」，**不是**策略改善，也不是「18 格诊断错了」（同一批 preds，仅参数点集不同）。三项均为预注册输入口径实测值，**不等于**正式执行门禁通过（`formal_execution_gate_passed=false` 不变）。**#4 = 6/10 未通过不变。**
+  - **18 点粗网格诊断值（保留作对照，不再是 #7/#9 判定输入）**：`logs/walkforward_v2_halfyear/summary.json` 的 `c7=false`、`c8=−0.1163033379`、`c9=0.6676538177`（`n_neighbors=6`、`rank_values=[80,80,100,100,120,120]`、`n_params_used_by_fold=18`）。另：`c7_neighborhood_all_same_sign` 语义是「带内每点超额**符号与主参数一致**」，**不是**「邻域全正」。
   - rolling 口径（`top_n` 变体）：`c4_pass_folds=2`（F2/F5）、`c5_negative_excess_folds=5`、`c6=−0.074040`、`c7=false`、`c8_spearman_mean=0.53`、`c9=0.090725`；同样 #7/#8/#9 输入为 `top_n` 5 点网格，非预注册 7 阈值。
 - **协议身份 fail-open 收口已合入 main（`6b62362` merge `feat/ident-guard` @ `9349949`）**：
   - 反例 1：显式 `train_protocol` 分支新增**三字段交叉校验**（`train_window.start/end` 必须等于 `fold.train_start/train_end`），错配 raise。
@@ -177,13 +184,14 @@
 - **状态（2026-11-12 完结）**：F1–F10 全链路均已完成。F2–F10 的 `train`/`infer`/`bt` 台账均 `exit=0`；**F1 的 `bt` 台账行只有 `exit=1`**（首轮 `preds_meta` 契约缺陷 `2a2c177`），修复后手工重跑成功但未补写台账 → F1 结果按产物证据采信，**不倒写 `exit=0`**。`summary.json` 已生成，十折齐备（**`missing_folds=[]`**），可引用 `c4_pass_folds`。**联合判据 6/10 < 8/10，不可达。** 正式 #1（税后真实资金预算）、正式 #3（占用并集覆盖完整性）、#10 因果性宣告、ST/行业 PIT/税务门禁均未测。
   - **F8 遗留未决项**：`002089.SZ` 退市后按 `stale_mark` 0.24 计价 114,240 元（9.77% NAV），F8 的账面 #2 通过依赖该陈旧估值；退市股归零口径下 #2 转负、#1 仍为正（+5.5610%）。该敏感性**未**用独立可执行路径（真实清算价/无法成交）核实，「可执行性未证实」。
   - **证据归档**：`D:\code\cnn_evidence\halfyear_10fold_20261112\`（**完整副本**，87 文件 / 757 MiB，含十折 `best_model.pth`、`preds.npz`、`preds_meta.json`、`config.json`、`epoch_metrics.json`、`training.log`、`backtest.json`、`run_identity.json`、`summary.json`、启动器、台账；复制后 SHA256 逐文件 0 不符，源目录未删除）。`best_models.sha256` 记录十折权重身份。**逐位重训可复原性未验证**（十折训练 `git_head` 跨 9 个不同提交）。
+  - **七点回测归档**：`D:\code\cnn_evidence\halfyear_7thr_20261112\`（48 文件 / 3,715,775 B ≈ 3.54 MiB，含十折七点 `backtest.json`、`summary.json`、台账 `halfyear7_ledger.tsv`、启动器 `hy7_all.ps1`/`hy7_f1.ps1`、逐折日志、`input_identity.csv` 输入身份清单、`verify/` 复核脚本与输出；A 46/46、B 未登记 0、C 35/35 逐位一致）。**不重复归档权重与 `preds.npz`**：`input_identity.csv` 逐折钉 `preds_sha256`/`checkpoint_sha256` 及在 `halfyear_10fold_20261112/` 中的路径，并与该归档的 `SHA256SUMS.csv`/`best_models.sha256` 交叉核对 5 项×10 折全通过。原 18 点 `backtest.json` 与 `summary.json` 未被覆盖（SHA 与归档 10 折一致）。
 
 ### 验收判据口径
 - **D0（8折）**：分母F1–F8，`MIN_PASS_FOLDS=7`（7/8）。
 - **v2（10折）**：分母10折，`MIN_PASS_FOLDS=8`（8/10）。两套不可换算。
 - **#8秩口径**：v2=`leave_one_out_average_rank`（平均秩）；D0=`cross_fold_mean_inclusive`（序位秩，冻结0.391641，`average_rank=False` 见 `walkforward_eval.py:1431`）。
 - **v2 #8正式均值只在十折齐备且无未定义折时存在**；否则`c8_spearman_mean=null`+诊断字段。
-- **#7/#8/#9 的正式值还额外要求预注册冻结输入**：`#7`/`#9` 用固定 `target_size=100` 的局部带 `{595,598,600,602,605}`、`#8` 用 7 阈值 `{590,595,598,600,602,605,610}`（`walkforward_prereg_v2_20261109.md` §5.1/§6.1）。`backtest.json` 无 `thresholds` 字段时脚本退回 `grid` 笛卡尔网格（18 点 / 6 点邻域），此时结果只能记**粗网格诊断**。**half_year 十折（`logs/walkforward_v2_halfyear`）即属此类**：`c7=false`/`c8=−0.116303`/`c9=66.7654pp` 只是 18 点诊断，正式 #7/#8/#9 未测；expanding 的 `logs/walkforward_v2_neighborhood` 有 7 阈值产物，其 #7/#9 正式、#8 因 F8 常数窗口为 `undefined`。
+- **#7/#8/#9 的正式值还额外要求预注册冻结输入**：`#7`/`#9` 用固定 `target_size=100` 的局部带 `{595,598,600,602,605}`、`#8` 用 7 阈值 `{590,595,598,600,602,605,610}`（`walkforward_prereg_v2_20261109.md` §5.1/§6.1）。`backtest.json` 无 `thresholds` 字段时脚本退回 `grid` 笛卡尔网格（18 点 / 6 点邻域），此时结果只能记**粗网格诊断**。**half_year 已用七点产物补齐**（`logs/walkforward_v2_halfyear_7thr/`）：#7 不满足 8/10、#8 −0.066005 不满足、#9 满足 9.4503pp。expanding 的 `logs/walkforward_v2_neighborhood` 有 7 阈值产物，其 #7/#9 正式、#8 因 F8 常数窗口为 `undefined`。`logs/walkforward_v2_halfyear/summary.json` 的 `c7=false`/`c8=−0.116303`/`c9=66.7654pp` 保留为 18 点粗网格诊断。
 
 ### 基准口径：声明窗 vs 实际窗
 - 每折`backtest.json`同落`benchmark.declared`（判据主比较期）与`benchmark.actual`（诊断）。
@@ -434,7 +442,7 @@ F3:  D0 -0.3218%  top1% -0.6259%
 
 ## 未修复的缺陷/待办
 - **v2正式验收未通过**：联合账面代理6/10<8/10（expanding 与 half_year 两套协议均 6/10）。
-- **half_year 十折 #7/#8/#9 正式值未测**：缺预注册 §5.1/§6.1 的 7 阈值 `{590,595,598,600,602,605,610}` 重跑产物（`backtest.json` 无 `thresholds` 字段）；`summary.json` 的 `c7=false`/`c8=−0.116303`/`c9=66.7654pp` 只是 18 点粗网格诊断，局部邻域 `{595,598,600,602,605}` 七点未测，不符合预注册 §5.1/#6.1 规格，不可按正式预注册口径宣告。#4 6/10 不受影响（联合通过数不依赖邻域）。补齐需在 `logs/walkforward_v2_halfyear` 十折上各跑 7 阈值（未做）。`formal_execution_gate` 仍 False。
+- **half_year 十折 #7/#8/#9 已按预注册七点输入实测**（`logs/walkforward_v2_halfyear_7thr/`，`tmp/halfyear7_ledger.tsv` 十折 `exit=0`）：#7 不满足（8/10 同号，不同号 F3/F10）、#8 不满足（−0.066005）、#9 满足（9.4503pp）。三项均为预注册输入口径值，**不等于**正式执行门禁通过；#9 是「补齐冻结输入后满足」，不是策略改善。#4 6/10 不受影响。`formal_execution_gate` 仍 False。`logs/walkforward_v2_halfyear/summary.json` 的 18 点诊断值保持原样。
 - **#10因果性**：覆盖19项代码路径但未正式宣告。
 - **判据#3十折并集**：只有F10有ledger；九折结构性不可重建。
 - **税后真实预算/路径重跑**：未做。
