@@ -245,5 +245,102 @@ class TestTaxPolicyDisclosure(unittest.TestCase):
             self.assertIn("自相矛盾", hp.format_report(report))
 
 
+class TestUnknownTaxPolicy(unittest.TestCase):
+    """口径取值未知时不可安全解释：必须阻断，不得当作已知口径汇总。"""
+
+    def test_unknown_value_is_flagged_and_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_fold(root, "F1", tax_policy="some_future_policy")
+            report = hp.scan(root, expected_folds=("F1",), train_protocol="half_year")
+            self.assertEqual(report["unknown_tax_policy_folds"], ["F1"])
+            self.assertEqual(report["non_default_tax_policy_folds"], [])
+            self.assertFalse(report["book_proxy_joint_ok"])
+            self.assertTrue(report["blocking"])
+            self.assertIn("不可判定", report["joint_conclusion"])
+            self.assertIn("未知税口径", report["joint_conclusion"])
+
+    def test_uniform_unknown_value_blocks_even_without_mixing(self) -> None:
+        """十折都取同一未知值：不是「混口径」，但依然不可解释。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            names = tuple(f"F{i}" for i in range(1, 11))
+            for name in names:
+                _write_fold(root, name, tax_policy="some_future_policy")
+            report = hp.scan(root, expected_folds=names, train_protocol="half_year")
+            self.assertFalse(report["tax_policy_mixed"])
+            self.assertEqual(list(report["unknown_tax_policy_folds"]), list(names))
+            self.assertFalse(report["book_proxy_joint_ok"])
+            self.assertIn("不可判定", report["joint_conclusion"])
+
+
+class TestConflictBlocksJointConclusion(unittest.TestCase):
+    """自相矛盾的折不得参与联合判定（巡检发现的漏洞 A）。"""
+
+    _NAMES = tuple(f"F{i}" for i in range(1, 11))
+
+    def test_conflict_fold_blocks_ten_of_ten_joint_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in self._NAMES:
+                if name == "F1":
+                    _write_fold(root, name, tax_policy="pretax",
+                                tax_status="cash_dividend_20pct_stress")
+                else:
+                    _write_fold(root, name, tax_policy="pretax")
+            report = hp.scan(root, expected_folds=self._NAMES,
+                             train_protocol="half_year")
+            self.assertEqual(report["tax_policy_conflict_folds"], ["F1"])
+            self.assertFalse(report["tax_policy_mixed"])
+            self.assertEqual(report["book_pass_count"], 10)
+            self.assertFalse(report["book_proxy_joint_ok"])
+            self.assertTrue(report["blocking"])
+            self.assertIn("不可判定", report["joint_conclusion"])
+            self.assertIn("F1", report["joint_conclusion"])
+            self.assertNotIn("达到 10/10", report["joint_conclusion"])
+
+    def test_uniform_pretax_ten_folds_still_pass(self) -> None:
+        """回归：全 pretax、全正收益时不得误伤。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in self._NAMES:
+                _write_fold(root, name, tax_policy="pretax")
+            report = hp.scan(root, expected_folds=self._NAMES,
+                             train_protocol="half_year")
+            self.assertEqual(report["tax_policy_conflict_folds"], [])
+            self.assertEqual(report["unknown_tax_policy_folds"], [])
+            self.assertFalse(report["blocking"])
+            self.assertEqual(report["book_pass_count"], 10)
+            self.assertTrue(report["book_proxy_joint_ok"])
+            self.assertIn("达到 10/10", report["joint_conclusion"])
+
+    def test_mixed_policy_still_blocks(self) -> None:
+        """回归：折间口径不同（各自自洽）仍阻断。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in self._NAMES:
+                policy = ("pretax" if name == "F1"
+                          else "cash_dividend_20pct_stress")
+                _write_fold(root, name, tax_policy=policy)
+            report = hp.scan(root, expected_folds=self._NAMES,
+                             train_protocol="half_year")
+            self.assertTrue(report["tax_policy_mixed"])
+            self.assertFalse(report["book_proxy_joint_ok"])
+            self.assertIn("税务口径不一致", report["joint_conclusion"])
+
+    def test_cli_exit_code_reflects_tax_blocking(self) -> None:
+        """阻断即非零退出：只打印「不可判定」却退 0 会让调用方误判。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in self._NAMES:
+                if name == "F1":
+                    _write_fold(root, name, tax_policy="pretax",
+                                tax_status="cash_dividend_20pct_stress")
+                else:
+                    _write_fold(root, name, tax_policy="pretax")
+            exit_code = hp.main(["--out-root", str(root)])
+            self.assertEqual(exit_code, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

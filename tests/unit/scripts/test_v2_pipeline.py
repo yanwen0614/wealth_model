@@ -805,7 +805,7 @@ class TestSummaryHardGate(unittest.TestCase):
             self.assertTrue((root / "bt" / "verdict.json").is_file())
 
     def test_verdict_transcribes_tax_identity_from_summary(self):
-        """``verdict`` 原样转述 summary 的税口径，且不向 summarize 传断言。"""
+        """两根口径一致时 ``verdict`` 原样转述，且不向 summarize 传断言。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _materialize_backtest(root / "bt")
@@ -816,9 +816,9 @@ class TestSummaryHardGate(unittest.TestCase):
                             "dividend_tax_policy_per_fold": {"F1": "pretax"},
                             "dividend_tax_policy_assumed_default_folds": []}
             pre_summary = {**_fake_summary(pass_folds=8),
-                           "dividend_tax_policy": "cash_dividend_20pct_stress",
+                           "dividend_tax_policy": "pretax",
                            "dividend_tax_policy_source": "fold_artifacts",
-                           "dividend_tax_policy_per_fold": {"F1": "cash_dividend_20pct_stress"},
+                           "dividend_tax_policy_per_fold": {"F1": "pretax"},
                            "dividend_tax_policy_assumed_default_folds": []}
             fake_causality = {
                 "modules": {module: {"module": module, "returncode": 0, "ok": True,
@@ -835,12 +835,84 @@ class TestSummaryHardGate(unittest.TestCase):
                 verdict = vp.run_summary(bt_root=root / "bt",
                                          neighborhood_root=root / "nb")
             self.assertIsNotNone(verdict)
-            self.assertEqual(verdict["dividend_tax_policy"],
-                             "cash_dividend_20pct_stress")
+            self.assertEqual(verdict["dividend_tax_policy"], "pretax")
             self.assertEqual(verdict["dividend_tax_policy_source"], "fold_artifacts")
             # 本工具只汇总不声明：不得向 summarize 传税口径断言。
             for call in fake.call_args_list:
                 self.assertNotIn("dividend_tax_policy", call.kwargs)
+
+    def _run_with_policies(self, main_policy, pre_policy):
+        """两根各给一份 summary，返回 run_summary 的结果（异常原样冒出）。"""
+        fake_causality = {
+            "modules": {module: {"module": module, "returncode": 0, "ok": True,
+                                 "tests_run": 1, "tail": []}
+                        for module in vp.CAUSALITY_EVIDENCE_MODULES},
+            "all_ok": True,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _materialize_backtest(root / "bt")
+            _materialize_neighborhood(root / "nb")
+            main_summary = {**_fake_summary(pass_folds=10),
+                            "dividend_tax_policy": main_policy,
+                            "dividend_tax_policy_source": "fold_artifacts",
+                            "dividend_tax_policy_per_fold": {"F1": main_policy},
+                            "dividend_tax_policy_assumed_default_folds": []}
+            pre_summary = {**_fake_summary(pass_folds=8),
+                           "dividend_tax_policy": pre_policy,
+                           "dividend_tax_policy_source": "fold_artifacts",
+                           "dividend_tax_policy_per_fold": {"F1": pre_policy},
+                           "dividend_tax_policy_assumed_default_folds": []}
+            with (
+                mock.patch("scripts.research.walkforward_eval.summarize",
+                           side_effect=[main_summary, pre_summary]),
+                mock.patch.object(vp, "collect_causality_evidence",
+                                  return_value=fake_causality),
+            ):
+                return vp.run_summary(bt_root=root / "bt",
+                                      neighborhood_root=root / "nb")
+
+    def test_cross_root_tax_mismatch_main_pretax_raises(self):
+        with self.assertRaises(ValueError) as ctx:
+            self._run_with_policies("pretax", "cash_dividend_20pct_stress")
+        message = str(ctx.exception)
+        self.assertIn("pretax", message)
+        self.assertIn("cash_dividend_20pct_stress", message)
+        self.assertIn("main_root", message)
+        self.assertIn("pre_root", message)
+
+    def test_cross_root_tax_mismatch_main_stress_raises(self):
+        with self.assertRaises(ValueError) as ctx:
+            self._run_with_policies("cash_dividend_20pct_stress", "pretax")
+        message = str(ctx.exception)
+        self.assertIn("pretax", message)
+        self.assertIn("cash_dividend_20pct_stress", message)
+
+    def test_uniform_pretax_roots_write_verdict(self):
+        verdict = self._run_with_policies("pretax", "pretax")
+        self.assertIsNotNone(verdict)
+        for key in ("dividend_tax_policy", "dividend_tax_policy_source",
+                    "dividend_tax_policy_per_fold",
+                    "dividend_tax_policy_assumed_default_folds"):
+            self.assertIn(key, verdict)
+        self.assertEqual(verdict["dividend_tax_policy"], "pretax")
+
+    def test_uniform_stress_roots_write_verdict(self):
+        verdict = self._run_with_policies(
+            "cash_dividend_20pct_stress", "cash_dividend_20pct_stress")
+        self.assertIsNotNone(verdict)
+        self.assertEqual(verdict["dividend_tax_policy"],
+                         "cash_dividend_20pct_stress")
+
+    def test_same_root_does_not_raise_on_self_consistency(self):
+        """同一根仅有一份口径，不构成跨根混用，不得误报。"""
+        same = Path("logs") / "walkforward_v2_halfyear_fullcalendar_bt"
+        self.assertEqual(
+            vp._check_cross_root_tax_consistency(
+                {"dividend_tax_policy": "pretax"},
+                {"dividend_tax_policy": "pretax"},
+                same, same),
+            "pretax")
 
     def test_causality_verified_rejected_when_module_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
