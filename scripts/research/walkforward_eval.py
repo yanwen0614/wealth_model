@@ -143,6 +143,11 @@ DEFAULT_ST_FILTER_DB = "Z:/prd/quant_data_prd.db"
 DEFAULT_ST_FILTER_LOOKBACK_DAYS = 10
 # 期末清仓缓冲交易日数（runner 的 build_terminal_plan 硬编码 3，必须一致）
 TERMINAL_BUFFER_DAYS = 3
+# 现金分红税务口径（与 ``backtest.cnn_adapter.ca.corporate_actions.TaxPolicy`` 同值域）。
+# 默认 ``pretax``：现金分红按税前总额入账，历史结果逐位不变。
+# ``cash_dividend_20pct_stress`` 是**压力情景**（按毛股息 20% 预扣），不是实际个人税结果。
+DIVIDEND_TAX_POLICIES: tuple[str, ...] = ("pretax", "cash_dividend_20pct_stress")
+DEFAULT_DIVIDEND_TAX_POLICY = "pretax"
 
 # 预注册 §4 冻结网格（不得在代码里另立一套）。
 TARGET_SIZE_GRID: tuple[int, ...] = (60, 80, 100, 120, 150, 200)
@@ -447,6 +452,7 @@ class FoldExecutionContext:
     actions: Any
     period_id: str
     diagnostics: Mapping[str, Any]
+    dividend_tax_policy: str = DEFAULT_DIVIDEND_TAX_POLICY
 
 
 def build_fold_execution_context(
@@ -458,13 +464,21 @@ def build_fold_execution_context(
     status_db: str,
     st_policy: str = "roster",
     corporate_actions: bool = True,
+    dividend_tax_policy: str = DEFAULT_DIVIDEND_TAX_POLICY,
 ) -> FoldExecutionContext:
     """构造原始价执行上下文：交易日历（含锚点与期末 buffer）+ 名册 + 除权参考。
 
     日历必须含锚点日（信号首日前最后一个交易日）：core 用它承载初始资金，且要求
     首个执行日严格早于首个信号日；末尾必须有 3 个 buffer 交易日供 E 日后清仓成交
     （与 ``execution_audit.build_terminal_plan(buffer_days=3)`` 一致）。
+
+    ``dividend_tax_policy`` 只决定现金分红应收的预扣比例（``pretax`` 为默认、逐位
+    保持既有结果）；它不改变名册、除权参考或日历，因此上下文构造本身与该值无关。
     """
+    if dividend_tax_policy not in DIVIDEND_TAX_POLICIES:
+        raise ValueError(
+            f"dividend_tax_policy must be one of {DIVIDEND_TAX_POLICIES}, "
+            f"got {dividend_tax_policy!r}")
     days = np.unique(np.asarray(cache["dates"]).astype("datetime64[D]"))
     if len(days) == 0:
         raise ValueError(f"{fold_name}: 预测缓存无日期")
@@ -486,6 +500,12 @@ def build_fold_execution_context(
     )
     # 状态门禁口径显式落盘：roster 是闭世界假设，不能解除正式执行门禁。
     states_gate = states.diagnose(calendar=calendar)["states_gate"]
+    action_diagnostics = dict(bundle.diagnostics)
+    if dividend_tax_policy != DEFAULT_DIVIDEND_TAX_POLICY:
+        # 默认 ``pretax`` 时 bundle 的诊断已逐字记录同一事实，不改写以保持产物逐位不变。
+        action_diagnostics["dividend_tax_status"] = dividend_tax_policy
+        action_diagnostics["corporate_action_tax"] = (
+            f"{dividend_tax_policy}（按毛股息 20% 预扣的压力情景，非实际个人税结果）")
     diagnostics = {
         "price_basis": "raw",
         "raw_market_dir": raw_market_dir,
@@ -502,7 +522,7 @@ def build_fold_execution_context(
         "signal_end": signal_end.isoformat(),
         "terminal_buffer_days": TERMINAL_BUFFER_DAYS,
         "universe_codes": len(codes),
-        "actions": dict(bundle.diagnostics),
+        "actions": action_diagnostics,
         "roster": {
             "source": bundle.roster.source if bundle.roster else None,
             "row_count": bundle.roster.row_count if bundle.roster else 0,
@@ -517,11 +537,13 @@ def build_fold_execution_context(
                 bundle.roster.recorded_st_code_days if bundle.roster else 0),
         },
     }
+    if dividend_tax_policy != DEFAULT_DIVIDEND_TAX_POLICY:
+        diagnostics["dividend_tax_policy"] = dividend_tax_policy
     return FoldExecutionContext(
         calendar=calendar, evaluation_end=signal_end,
         execution_config=ExecutionConfig(final_liquidation="mark"), states=states,
         actions=bundle.provider, period_id=f"walkforward-{fold_name}",
-        diagnostics=diagnostics,
+        diagnostics=diagnostics, dividend_tax_policy=dividend_tax_policy,
     )
 
 
@@ -671,6 +693,9 @@ def _run_fold_backtest(cache: Mapping[str, Any], *, parquet: str, mode: str,
 
     ``ledger_path`` / ``raw_trades_path`` 原样透传给 :func:`run_cnn_backtest`（只影响
     证据落盘位置，不进引擎行为）；两者默认 ``None`` 时与旧路径逐位一致。
+
+    ``corporate_action_tax_policy`` 从执行上下文取（``context.dividend_tax_policy``），
+    默认 ``pretax``；非默认值会让现金分红应收按毛股息扣税，进而改变后续买入预算。
     """
     if context is None:
         return run_cnn_backtest(
@@ -685,6 +710,8 @@ def _run_fold_backtest(cache: Mapping[str, Any], *, parquet: str, mode: str,
         raw_market_path=raw_market_dir,
         verified_execution_states=context.states,
         corporate_action_provider=context.actions,
+        corporate_action_tax_policy=getattr(
+            context, "dividend_tax_policy", DEFAULT_DIVIDEND_TAX_POLICY),
         execution_config=context.execution_config,
         period_id=context.period_id,
         ledger_path=ledger_path, raw_trades_path=raw_trades_path,
@@ -709,6 +736,36 @@ def _primary_target_combo(target_combos: list[tuple[int, int]],
     return PRIMARY_TARGET
 
 
+def _artifact_dividend_tax_policy(artifact_path: str | Path) -> str:
+    """读既有 ``backtest.json`` 记录的税务口径；缺字段即历史 ``pretax`` 产物。"""
+    payload = json.loads(Path(artifact_path).read_text(encoding="utf-8"))
+    return str(payload.get("dividend_tax_policy", DEFAULT_DIVIDEND_TAX_POLICY))
+
+
+def _assert_tax_policy_writable(out_root: str | Path,
+                                existing_backtest: Path, requested: str, *,
+                                default_root: str | Path) -> None:
+    """税务口径写入保护（``protocol_identity`` 只验训练协议，不验税务口径）。
+
+    两道 fail-closed：
+    1. 请求非默认口径时，拒绝写该折集/协议的默认根（那里是历史 ``pretax`` 产物）；
+    2. 目标已有 ``backtest.json`` 且记录的税务口径与请求不同 → 拒绝覆写
+       （同协议、异税产物不得被静默替换）。
+    """
+    if requested != DEFAULT_DIVIDEND_TAX_POLICY:
+        if Path(out_root).resolve() == Path(default_root).resolve():
+            raise ValueError(
+                f"拒绝写入：{out_root} 是该折集/协议的默认产物根（历史 "
+                f"{DEFAULT_DIVIDEND_TAX_POLICY} 结果），但本次请求 "
+                f"dividend_tax_policy={requested!r}；请显式传独立的 --out-root")
+    if existing_backtest.is_file():
+        recorded = _artifact_dividend_tax_policy(existing_backtest)
+        if recorded != requested:
+            raise ValueError(
+                f"拒绝覆写：{existing_backtest} 记录的 dividend_tax_policy="
+                f"{recorded!r}，本次请求 {requested!r}；异税产物必须写到独立 --out-root")
+
+
 def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
                   out_root: str | None = None, preds_path: str | None = None,
                   index_dir: str | None = None, price_basis: str = "raw",
@@ -723,7 +780,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
                   st_filter_db: str = DEFAULT_ST_FILTER_DB,
                   st_filter_lookback_days: int = DEFAULT_ST_FILTER_LOOKBACK_DAYS,
                   train_protocol: str = "expanding",
-                  write_ledger: bool = False) -> Path:
+                  write_ledger: bool = False,
+                  dividend_tax_policy: str = DEFAULT_DIVIDEND_TAX_POLICY) -> Path:
     """在 fold 的 test 子窗口跑预注册 §4 全网格，落盘 backtest.json。
 
     ``price_basis``：
@@ -757,11 +815,20 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     供判据 #3 的占用并集重建（``scripts/research/c3_union_from_ledger.py``）。
     网格其余点不写 ledger（体积）；关闭时不产生 ``ledger.jsonl``，``backtest.json``
     与旧路径逐字节相同。
+
+    ``dividend_tax_policy``（默认 ``pretax``）：现金分红税务口径，可选
+    ``pretax`` / ``cash_dividend_20pct_stress``。后者按毛股息 20% 预扣，属于**压力
+    情景**（不是实际个人税结果），会减少到账现金、改变后续买入预算与持仓路径；
+    默认值下产物与历史结果逐位一致。
     """
     if price_basis not in ("raw", "adjusted"):
         raise ValueError(f"price_basis must be 'raw' or 'adjusted', got {price_basis!r}")
     if fee_mode not in FEE_MODES:
         raise ValueError(f"fee_mode must be one of {FEE_MODES}, got {fee_mode!r}")
+    if dividend_tax_policy not in DIVIDEND_TAX_POLICIES:
+        raise ValueError(
+            f"dividend_tax_policy must be one of {DIVIDEND_TAX_POLICIES}, "
+            f"got {dividend_tax_policy!r}")
     # CLI 默认 None（便于 summarize 回读 backtest.json 记录值）；回测入口统一归一化，
     # 与预注册 §5.1 主参数阈值 600 一致。18 点网格路径不读取该值。
     if primary_threshold is None:
@@ -780,6 +847,9 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     if existing_backtest.is_file():
         assert_fold_artifact_protocol(existing_backtest, train_protocol,
                                       fold_set=fold_set)
+    _assert_tax_policy_writable(
+        out_root, existing_backtest, dividend_tax_policy,
+        default_root=_resolve_out_root(None, fold_set, train_protocol))
     existing_meta = fold_dir / "preds_meta.json"
     if existing_meta.is_file():
         assert_preds_meta_protocol(existing_meta, train_protocol, fold_set=fold_set)
@@ -834,7 +904,7 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         context = build_fold_execution_context(
             cache, fold_name=fold.name, index_dates=index_dates,
             raw_market_dir=raw_market_dir, status_db=status_db, st_policy=st_policy,
-            corporate_actions=True,
+            corporate_actions=True, dividend_tax_policy=dividend_tax_policy,
         )
     print(f"\n[{fold.name}] fold_set={fold_set} 声明窗 {fold.test_start}~{fold.test_end} "
           f"({bench_declared['n_days']} 天) 基准 annual={bench_declared['annual']:+.4f} | "
@@ -984,6 +1054,9 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         # 显式阈值仅覆盖 target 网格；rolling 仍是全量 top_n 网格。
         payload["thresholds"] = [int(t) for t in dict.fromkeys(thresholds)]
         payload["primary_threshold"] = int(primary_threshold)
+    if dividend_tax_policy != DEFAULT_DIVIDEND_TAX_POLICY:
+        # 非默认税务口径才落显式字段：默认产物保持既有字节结构不变。
+        payload["dividend_tax_policy"] = dividend_tax_policy
     out_path = fold_dir / "backtest.json"
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[{fold.name}] 回测结果已保存: {out_path}")
@@ -1636,6 +1709,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fee-mode", choices=FEE_MODES, default="historical",
                    help="historical=按执行日解析印花税/过户费（默认）；"
                         "static=固定最新费率（仅复现旧对照）")
+    p.add_argument("--dividend-tax-policy", choices=DIVIDEND_TAX_POLICIES,
+                   default=DEFAULT_DIVIDEND_TAX_POLICY,
+                   help="现金分红税务口径：pretax=税前全额入账（默认，历史结果逐位不变）；"
+                        "cash_dividend_20pct_stress=按毛股息 20%% 预扣的压力情景"
+                        "（非实际个人税结果，会改变到账现金与后续买入预算）")
     p.add_argument("--fold-set", choices=FOLD_SETS, default="d0",
                    help="折集：d0=历史 D0 折表（默认）；v2=新一代 10 折（F1–F10）")
     p.add_argument("--train_protocol", choices=list(TRAIN_PROTOCOLS), default="expanding",
@@ -1711,7 +1789,8 @@ def main(argv: list[str] | None = None) -> int:
                       st_filter=args.st_filter, st_filter_db=args.st_filter_db,
                       st_filter_lookback_days=args.st_filter_lookback_days,
                       train_protocol=args.train_protocol,
-                      write_ledger=args.write_ledger)
+                      write_ledger=args.write_ledger,
+                      dividend_tax_policy=args.dividend_tax_policy)
     return 0
 
 
