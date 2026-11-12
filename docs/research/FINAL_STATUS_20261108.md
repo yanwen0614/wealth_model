@@ -1063,3 +1063,5 @@ v2 的因果性审计见 `causality_audit_v2_20261109.md`：**19 项检查覆盖
 - 本节不改动 §1–§9 与 10.1–10.9 的任何数值。详见 `docs/research/walkforward_v2_halfyear_results_20261112.md`；
   证据归档 `D:\code\cnn_evidence\halfyear_10fold_20261112\`（完整副本，含十折权重 / preds / config /
   epoch_metrics / preds_meta / 启动器 / 台账，源产物未删除）。
+- **half_year 协议已单独做因果性审计**，见 `docs/research/causality_audit_half_year_20261112.md`
+  （十折全产物 + 只读缓存实测；未解除 ST / 行业 PIT / 税务门禁，不改变本节判定）。
