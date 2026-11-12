@@ -23,6 +23,8 @@ from scripts.research.c3_union_from_ledger import (
     summarize_ledger,
 )
 from scripts.research.walkforward_eval import (
+    PRIMARY_TARGET,
+    _build_parser,
     _primary_target_combo,
     _run_fold_backtest,
 )
@@ -103,6 +105,39 @@ class TestPrimaryTargetCombo(unittest.TestCase):
                          (100, 500))
         self.assertEqual(_primary_target_combo(combos, [300, 600, 700], 690),
                          (100, 600))
+
+    def test_none_primary_threshold_falls_back_to_600(self):
+        thresholds = [590, 595, 598, 600, 602, 605, 610]
+        combos = [(100, t - 100) for t in thresholds]
+        self.assertEqual(_primary_target_combo(combos, thresholds, None), (100, 500))
+
+    def test_none_primary_threshold_picks_nearest_to_600(self):
+        # 网格无 600 时仍按 600 取最近（595 与 605 等距 → 取靠前者 595）。
+        combos = [(100, t - 100) for t in (590, 595, 605, 610)]
+        self.assertEqual(_primary_target_combo(combos, [590, 595, 605, 610], None),
+                         (100, 495))
+
+    def test_none_thresholds_ignores_primary_argument(self):
+        combos = [(size, buffer) for size in (60, 80, 100, 120, 150, 200)
+                  for buffer in (0, 200, 500)]
+        self.assertEqual(_primary_target_combo(combos, None, None), PRIMARY_TARGET)
+        self.assertEqual(_primary_target_combo(combos, None, 605), PRIMARY_TARGET)
+
+    def test_explicit_primary_threshold_605(self):
+        thresholds = [590, 595, 598, 600, 602, 605, 610]
+        combos = [(100, t - 100) for t in thresholds]
+        self.assertEqual(_primary_target_combo(combos, thresholds, 605), (100, 505))
+
+    def test_cli_parser_thresholds_without_primary_threshold(self):
+        # CLI 默认 --primary-threshold 为 None，不得在网格选取时崩溃。
+        args = _build_parser().parse_args(
+            ["--fold", "F1", "--backtest",
+             "--thresholds", "590", "595", "598", "600", "602", "605", "610"])
+        self.assertIsNone(args.primary_threshold)
+        combos = [(100, t - 100) for t in args.thresholds]
+        self.assertEqual(_primary_target_combo(combos, args.thresholds,
+                                               args.primary_threshold),
+                         (100, 500))
 
 
 class TestC3UnionFromLedger(unittest.TestCase):

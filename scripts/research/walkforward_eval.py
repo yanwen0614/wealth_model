@@ -151,6 +151,9 @@ TOPN_GRID: tuple[int, ...] = (8, 9, 10, 11, 12)
 # 预注册 §4 主参数。
 PRIMARY_TARGET: tuple[int, int] = (100, 500)
 PRIMARY_TOPN = 10
+# 预注册 §5.1 主参数退出阈值（= target_size 100 + sell_buffer 500）。
+# ``--thresholds`` 显式阈值模式下未显式给出主阈值时的回退值。
+DEFAULT_PRIMARY_THRESHOLD = 600
 # 预注册 §5.3 阈值。
 NEIGHBORHOOD_MAX_EXCESS_RANGE = 0.15
 MIN_RANK_SPEARMAN = 0.5
@@ -690,15 +693,19 @@ def _run_fold_backtest(cache: Mapping[str, Any], *, parquet: str, mode: str,
 
 def _primary_target_combo(target_combos: list[tuple[int, int]],
                           thresholds: list[int] | None,
-                          primary_threshold: int) -> tuple[int, int]:
+                          primary_threshold: int | None) -> tuple[int, int]:
     """target 网格里的主参数点 ``(target_size, sell_buffer)``。
 
     显式阈值模式下与 ``primary_target`` 行选取同口径（阈值最接近
     ``primary_threshold``，平局取网格中靠前者）；否则即预注册 ``PRIMARY_TARGET``。
+    ``primary_threshold is None`` 时回退 ``DEFAULT_PRIMARY_THRESHOLD``（600），
+    与 CLI ``--primary-threshold`` 未给出时的语义一致。
     """
     if thresholds:
+        target_threshold = (DEFAULT_PRIMARY_THRESHOLD if primary_threshold is None
+                            else int(primary_threshold))
         return min(target_combos,
-                   key=lambda combo: abs(int(combo[0] + combo[1]) - int(primary_threshold)))
+                   key=lambda combo: abs(int(combo[0] + combo[1]) - target_threshold))
     return PRIMARY_TARGET
 
 
@@ -711,7 +718,7 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
                   fee_mode: str = "historical",
                   fold_set: str = "d0",
                   thresholds: list[int] | None = None,
-                  primary_threshold: int = 600,
+                  primary_threshold: int | None = None,
                   st_filter: bool = False,
                   st_filter_db: str = DEFAULT_ST_FILTER_DB,
                   st_filter_lookback_days: int = DEFAULT_ST_FILTER_LOOKBACK_DAYS,
@@ -735,6 +742,10 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     ``target_size=100``、令 ``sell_buffer = threshold - 100`` 即可唯一表示一个阈值，
     避免同一阈值重复跑。为 ``None`` 时保持既有 18 点网格。
 
+    ``primary_threshold``：显式阈值模式下主参数点的阈值。``None``（CLI 未给出）时回退
+    ``DEFAULT_PRIMARY_THRESHOLD``（600，预注册 §5.1）；18 点网格路径不受影响，仍取
+    ``PRIMARY_TARGET``。
+
     ``st_filter``（默认 False，与 ``st_policy`` 无关）：开启后按 ``st_filter_db``
     的 ``history_status`` 事件表构建**策略层新买入资格**（``buy_eligible_lookup``，
     见 ``backtest/cnn_adapter/st_filter.py``），只过滤新买入候选，不强制卖出、不改
@@ -751,6 +762,12 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         raise ValueError(f"price_basis must be 'raw' or 'adjusted', got {price_basis!r}")
     if fee_mode not in FEE_MODES:
         raise ValueError(f"fee_mode must be one of {FEE_MODES}, got {fee_mode!r}")
+    # CLI 默认 None（便于 summarize 回读 backtest.json 记录值）；回测入口统一归一化，
+    # 与预注册 §5.1 主参数阈值 600 一致。18 点网格路径不读取该值。
+    if primary_threshold is None:
+        primary_threshold = DEFAULT_PRIMARY_THRESHOLD
+    else:
+        primary_threshold = int(primary_threshold)
     fold = _resolve_fold(fold_name, fold_set, train_protocol)
     out_root = _resolve_out_root(out_root, fold_set, train_protocol)
     fold_dir = Path(out_root) / fold.name
@@ -1629,8 +1646,9 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="显式退出阈值列表（rank > threshold 触发卖出）；固定 "
                         "target_size=100、sell_buffer=阈值-100。不给时用既有 18 点网格")
     p.add_argument("--primary-threshold", type=int, default=None,
-                   help="主参数退出阈值（默认取 backtest.json 记录值，缺失回退 600；"
-                        "与 target 100 + sell_buffer 500 等价）")
+                   help="主参数退出阈值（仅 --thresholds 模式生效）。不给时回测取 600"
+                        "（预注册 §5.1，与 target 100 + sell_buffer 500 等价）；"
+                        "--summary 时回读 backtest.json 记录值，缺失同样回退 600")
     p.add_argument("--neighborhood-band", type=int, default=5,
                    help="v2 + --thresholds 下邻域半宽（阈值差绝对值上限，默认 5）")
     p.add_argument("--write-ledger", action="store_true",
