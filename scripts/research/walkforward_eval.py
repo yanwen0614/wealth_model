@@ -853,6 +853,9 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
                   st_filter_lookback_days: int = DEFAULT_ST_FILTER_LOOKBACK_DAYS,
                   train_protocol: str = "expanding",
                   write_ledger: bool = False,
+                  board_cap: int | None = None,
+                  board_prefix: str = "688",
+                  arm_identity_path: str | Path | None = None,
                   dividend_tax_policy: str = DEFAULT_DIVIDEND_TAX_POLICY) -> Path:
     """在 fold 的 test 子窗口跑预注册 §4 全网格，落盘 backtest.json。
 
@@ -893,6 +896,12 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     情景**（不是实际个人税结果），会减少到账现金、改变后续买入预算与持仓路径；
     默认值下产物与历史结果逐位一致。该口径只能经原始价执行上下文下传，因此仅
     ``price_basis="raw"`` 支持非默认值；``adjusted`` 链路在参数校验区直接拒绝。
+
+    ``board_cap``（默认 ``None`` = 不变，零漂移）：板块暴露上限，只注入 **target
+    网格**（``rolling`` 行无等价语义，仍是未约束基线）。透传给 ``run_cnn_backtest``，
+    由 :class:`BoardCapTargetStrategy` 限制新买入的 ``board_prefix``（默认 ``688``）
+    只数。``backtest.json`` 结构不变；臂身份另落 ``arm_identity_path``（默认
+    ``<fold_dir>/arm_identity.json``，仅 ``board_cap`` 非 ``None`` 时写）。
     """
     if price_basis not in ("raw", "adjusted"):
         raise ValueError(f"price_basis must be 'raw' or 'adjusted', got {price_basis!r}")
@@ -911,6 +920,11 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
             f"dividend_tax_policy={dividend_tax_policy!r} 只在 price_basis='raw' 下生效；"
             f"adjusted 链路无执行上下文（context=None），不会应用税务口径。"
             f"请改用 --price-basis raw，或保持 pretax。")
+    if board_cap is not None:
+        if isinstance(board_cap, bool) or not isinstance(board_cap, int) or board_cap <= 0:
+            raise ValueError(f"board_cap must be a positive int or None, got {board_cap!r}")
+        if not isinstance(board_prefix, str) or not board_prefix.strip():
+            raise ValueError(f"board_prefix must be a non-empty string, got {board_prefix!r}")
     # CLI 默认 None（便于 summarize 回读 backtest.json 记录值）；回测入口统一归一化，
     # 与预注册 §5.1 主参数阈值 600 一致。18 点网格路径不读取该值。
     if primary_threshold is None:
@@ -1043,6 +1057,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
             raw_market_dir=raw_market_dir, fee_mode=fee_mode,
             target_size=target_size, sell_buffer=sell_buffer,
             buy_eligible_lookup=st_lookup,
+            **({"board_cap": board_cap, "board_prefix": board_prefix}
+               if board_cap is not None else {}),
             ledger_path=(ledger_file if (target_size, sell_buffer) == primary_combo
                          else None))
         row = _row(dict(outcome.account_evaluation), target_size=target_size,
@@ -1142,7 +1158,56 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     out_path = fold_dir / "backtest.json"
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[{fold.name}] 回测结果已保存: {out_path}")
+    if board_cap is not None:
+        _write_arm_identity(
+            fold_dir=fold_dir, npz=npz, fold=fold, fold_set=fold_set,
+            train_protocol=train_protocol, dividend_tax_policy=dividend_tax_policy,
+            board_prefix=board_prefix, board_cap=board_cap,
+            primary_target=dict(primary_target), path=arm_identity_path)
     return out_path
+
+
+def _sha256_file(path: str | Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _write_arm_identity(*, fold_dir: Path, npz: Path, fold: Fold, fold_set: str,
+                        train_protocol: str, dividend_tax_policy: str,
+                        board_prefix: str, board_cap: int,
+                        primary_target: Mapping[str, Any],
+                        path: str | Path | None = None) -> Path:
+    """臂身份 sidecar：``backtest.json`` 结构不变，板块口径与输入身份单独落盘。
+
+    为什么另立文件：``backtest.json`` 的 payload keys 已冻结（判据/汇总按它索引），
+    追加字段会破坏历史字节可比性；而板块臂与基线臂的 ``backtest.json`` 结构相同，
+    没有 sidecar 就无法从产物反推「这是哪个板块上限」。
+    """
+    target_path = Path(path) if path is not None else fold_dir / "arm_identity.json"
+    payload = {
+        "fold": fold.name,
+        "fold_set": fold_set,
+        "train_protocol": train_protocol,
+        "board_prefix": board_prefix,
+        "board_cap": int(board_cap),
+        "board_counting": "absolute_codes_planned_in_batch",
+        "board_at_cap": "skip_candidate_and_continue_band",
+        "board_forced_sell": False,
+        "dividend_tax_policy": dividend_tax_policy,
+        "preds": str(npz),
+        "preds_sha256": _sha256_file(npz),
+        "primary_target": dict(primary_target),
+        "test_window": {"start": fold.test_start, "end": fold.test_end},
+    }
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    target_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[{fold.name}] 臂身份已保存: {target_path}")
+    return target_path
 
 
 def _spearman(values: list[float], other: list[float]) -> float:
@@ -1871,6 +1936,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--st-filter-lookback-days", type=int,
                    default=DEFAULT_ST_FILTER_LOOKBACK_DAYS,
                    help="最近受限记录距信号日的自然日窗口（默认 10）")
+    p.add_argument("--board-cap", type=int, default=None,
+                   help="板块暴露上限（绝对只数，仅 --backtest 的 target 网格生效）；"
+                        "不传=不限制（零漂移）。达上限跳过该候选并沿买入带继续，"
+                        "已持仓超限不强制卖出；rolling 网格无注入点，仍是未约束基线")
+    p.add_argument("--board-prefix", default="688",
+                   help="板块代码前缀（默认 688 = 科创板）；仅 --board-cap 生效")
     p.add_argument("--allow-frozen-write", action="store_true",
                    help="显式允许写冻结产物目录（logs/walkforward_d0*、logs/KEEP）；"
                         "默认拒绝，冻结产物只读")
@@ -1926,6 +1997,7 @@ def main(argv: list[str] | None = None) -> int:
                       st_filter_lookback_days=args.st_filter_lookback_days,
                       train_protocol=args.train_protocol,
                       write_ledger=args.write_ledger,
+                      board_cap=args.board_cap, board_prefix=args.board_prefix,
                       dividend_tax_policy=(args.dividend_tax_policy
                                            or DEFAULT_DIVIDEND_TAX_POLICY))
     return 0
