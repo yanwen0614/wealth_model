@@ -684,8 +684,9 @@ def _print_summary(out_root: str | None, *, fold_set: str = "d0",
     summary["missing_folds"] = [name for name in fold_names if name not in payloads]
     (root / "staged_summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"\n§8.4 第 13 条（主参数 {summary['primary']} 邻域 {summary['neighbors']}；"
-          f"fold_set={fold_set}, train_protocol={train_protocol}）")
+    tag = "" if (fold_set == "d0" and train_protocol == "expanding") else (
+        f"；fold_set={fold_set}, train_protocol={train_protocol}")
+    print(f"\n§8.4 第 13 条（主参数 {summary['primary']} 邻域 {summary['neighbors']}{tag}）")
     for fold_name, item in sorted(summary["per_fold"].items()):
         print(f"  {fold_name}: 主={item['primary_excess']:+.4f} 邻域={item['neighbor_excess']} "
               f"同号={item['all_same_sign']} 极差={item['excess_range']:.4f}")
