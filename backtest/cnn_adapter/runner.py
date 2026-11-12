@@ -47,7 +47,7 @@ from backtest.cnn_adapter.market import CnnMarketDataProvider
 from backtest.cnn_adapter.occupancy import ExecutionOccupancy
 from backtest.cnn_adapter.order_strategy import CnnOrderStrategy
 from backtest.cnn_adapter.predictions import PREDICTED_HORIZON, CnnPredictionAdapter
-from backtest.cnn_adapter.target_strategy import CnnTargetOrderStrategy
+from backtest.cnn_adapter.target_strategy import BoardCapTargetStrategy, CnnTargetOrderStrategy
 
 __all__ = ["CnnBacktestOutcome", "StrategyBuildRequest", "StrategyBuildResult",
            "run_cnn_backtest", "write_cnn_result"]
@@ -304,8 +304,10 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                       stop_full: float | None = None,
                       rank_universe_lookup: Mapping[date, frozenset[str]] | Callable[[date], frozenset[str]] | None = None,
                       buy_eligible_lookup: Mapping[date, frozenset[str]] | Callable[[date], frozenset[str]] | None = None,
-                      buy_budget_denominator: str = "actual",
-                       ic_gate_window: int | None = None,
+                       buy_budget_denominator: str = "actual",
+                       board_prefix: str = "688",
+                       board_cap: int | None = None,
+                        ic_gate_window: int | None = None,
                        ic_gate_min_ic: float | None = None,
                         cost_config_resolver: Callable[[date, str], CostConfig] | None = None,
                         execution_config: ExecutionConfig | None = None,
@@ -354,6 +356,14 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     落 ``ledger.jsonl`` 可重放证据，``raw_trades_path`` 落 ``TradeEvent`` 全字段旁证
     （两条路径只影响产物位置，不进哈希）。以上参数默认 ``None`` 时 ``observer``
     与旧路径逐位一致（公司行动链路仍只挂 ``ExecutionOccupancy``）。
+
+    ``board_cap``（可选，默认 ``None`` = 不限板块暴露，零漂移）：仅 ``mode="target"``
+    生效，此时默认策略改为 :class:`BoardCapTargetStrategy`，按
+    ``board_prefix``（默认 ``688``）限制**新买入的板块只数**。上限是绝对只数，与
+    当日实际持仓数无关；同批买单在下单时累加计数（空仓建仓日也不会超限）；不强制
+    卖出已超限持仓。与 ``strategy_factory`` 互斥（工厂已接管构造）。启用时
+    ``config_hash`` 会追加 ``board_cap``（``backtest.json`` 不记录该字段，臂身份
+    由 sidecar 承担）。
     """
     if not isinstance(initial_capital, (int, float)) or not initial_capital > 0.0:
         raise ValueError(f"initial_capital must be positive, got {initial_capital!r}")
@@ -431,6 +441,18 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
         provider = CnnMarketDataProvider(parquet_path, ohlc_path=ohlc_path, st_codes=st_codes)
     if mode not in ("rolling", "target"):
         raise ValueError(f"mode must be 'rolling' or 'target', got {mode!r}")
+    if board_cap is not None:
+        # 板块上限只在 target 模式有注入点（rolling 无买入带/状态计数的等价语义）。
+        if mode != "target":
+            raise ValueError(f"board_cap requires mode='target', got {mode!r}")
+        if isinstance(board_cap, bool) or not isinstance(board_cap, int) or board_cap <= 0:
+            raise ValueError(f"board_cap must be a positive int or None, got {board_cap!r}")
+        if strategy_factory is not None:
+            raise ValueError(
+                "board_cap 与 strategy_factory 不可同时使用：工厂已完全接管策略构造，"
+                "板块上限需由工厂自行实现（避免两套策略语义静默叠加）")
+        if not isinstance(board_prefix, str) or not board_prefix.strip():
+            raise ValueError(f"board_prefix must be a non-empty string, got {board_prefix!r}")
     # 费用只覆盖显式值（None 即 core 默认，不依赖 core 默认值语义）；负阈值由策略 raise。
     cost_kwargs: dict = {}
     if commission_rate_buy is not None:
@@ -469,7 +491,8 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
         default_top_n = target_size if mode == "target" else top_n
         portfolio_top_n = built.portfolio_top_n if built.portfolio_top_n is not None else default_top_n
     elif mode == "target":
-        strategy = CnnTargetOrderStrategy(adapter, target_size=target_size,
+        strategy_cls = BoardCapTargetStrategy if board_cap is not None else CnnTargetOrderStrategy
+        strategy = strategy_cls(adapter, target_size=target_size,
                                           sell_buffer=sell_buffer,
                                           exit_on_nonpositive=exit_on_nonpositive,
                                           exit_threshold=exit_threshold,
@@ -481,7 +504,10 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                                           occupancy=occupancy,
                                           rank_universe_lookup=rank_universe_lookup,
                                           buy_eligible_lookup=buy_eligible_lookup,
-                                          buy_budget_denominator=buy_budget_denominator)
+                                          buy_budget_denominator=buy_budget_denominator,
+                                          **({"board_prefix": board_prefix,
+                                              "board_cap": board_cap}
+                                             if board_cap is not None else {}))
         portfolio_top_n = target_size
     else:
         if ic_gate_window is not None or ic_gate_min_ic is not None:
@@ -615,6 +641,9 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     # 策略工厂改变语义，必须进哈希；证据落盘路径只影响输出位置，不进哈希。
     if strategy_factory is not None:
         cost_payload["strategy_factory"] = _resolver_identity(strategy_factory)
+    # 板块上限同理：仅实际启用时进哈希，默认 None 保持旧 config_hash 逐位不变。
+    if board_cap is not None:
+        cost_payload["board_cap"] = {"prefix": board_prefix, "cap": int(board_cap)}
     config_hash = _config_hash({"top_n": top_n, "horizon": PREDICTED_HORIZON,
                                 "initial_capital": float(initial_capital), "model_name": model_name,
                                 "checkpoint": checkpoint, "epoch": epoch, "bins_version": bins_version,

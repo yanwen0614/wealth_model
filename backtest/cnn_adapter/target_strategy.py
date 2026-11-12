@@ -73,7 +73,7 @@ from backtest_core.contracts.validation import ensure_calendar_date, ensure_tz_a
 from backtest.cnn_adapter.common import signal_time_for
 from backtest.cnn_adapter.predictions import CnnPredictionAdapter
 
-__all__ = ["CnnTargetOrderCounters", "CnnTargetOrderStrategy"]
+__all__ = ["BoardCapTargetStrategy", "CnnTargetOrderCounters", "CnnTargetOrderStrategy"]
 
 _MAX_HOLDINGS = 10
 
@@ -488,3 +488,94 @@ class CnnTargetOrderStrategy:
         orders = [OrderIntent(instrument_id=code, side=Side.BUY, cash_amount=budget)
                   for code in candidates]
         return orders, skipped_strong_buy, skipped_min_edge, excluded_by_universe
+
+
+class BoardCapTargetStrategy(CnnTargetOrderStrategy):
+    """在父类基础上限制某板块（默认 ``688`` 前缀）的持仓只数上限。
+
+    上限是**绝对只数**（``board_cap``），与当日实际持仓数无关：分母恒为
+    ``_MAX_HOLDINGS`` 语义下的固定名额，低持仓折只会退化为「不约束」，不会出现
+    「688 占当前持仓 ≤30%」这种随持仓数收缩的口径。
+
+    计数在**下单时**完成（G6）：``planned = 已占用 688 只数 + 本批已保留的 688 只数``。
+    同批多笔买单要到次日开盘才成交，若只按已持仓判断，空仓建仓日会放行超过上限的
+    688 买单。这里沿买入带顺序保留前 ``board_cap`` 只 688（已占用的计入），其余
+    688 直接从候选带移除，名额顺延给带内后续非 688 候选——与父类「跳过 → 继续扫描」
+    语义一致，被移除的槽位份额流向实际成交者（不引入持现金政策）。
+
+    只影响**新买入**：父类 ``_sell_orders`` 完全不改，已持仓 688 超限不强制卖出，
+    只能等 ``rank > target_size + sell_buffer`` 自然退出；因此暴露下降是滞后的。
+
+    ``board_cap=None``（默认）时不做任何过滤，``_buy_orders`` 直接走父类，
+    订单与计数同参数未引入前逐位相同（零漂移）。``board_cap=0`` 显式拒绝而不是
+    当作「关闭」：0 的自然语义是「禁配 688」，把禁配静默降级成不约束会让臂身份说谎。
+
+    已知语义边界：``min_edge`` 尾部门槛按**过滤后的买入带**划分（父类从头计算
+    ``tail_start``）。板块臂冻结参数 ``min_edge=0.0`` 时无差异；同时启用两者时
+    门槛口径随板块过滤移动，需在实验中显式声明。
+    """
+
+    def __init__(self, *args, board_prefix: str = "688",
+                 board_cap: int | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        if isinstance(board_cap, bool) or not isinstance(board_cap, int | None):
+            raise TypeError(f"board_cap must be a positive int or None, got {board_cap!r}")
+        if board_cap is not None and board_cap <= 0:
+            raise ValueError(f"board_cap must be a positive int or None, got {board_cap!r}")
+        if not isinstance(board_prefix, str) or not board_prefix.strip():
+            raise ValueError(f"board_prefix must be a non-empty string, got {board_prefix!r}")
+        self._board_prefix = board_prefix
+        self._board_cap = board_cap
+        self._skipped_board_cap_count = 0
+
+    @property
+    def board_prefix(self) -> str:
+        return self._board_prefix
+
+    @property
+    def board_cap(self) -> int | None:
+        return self._board_cap
+
+    @property
+    def skipped_board_cap_count(self) -> int:
+        """被板块上限挤掉的候选数（实例生命周期累计，供回测对账）。"""
+        return self._skipped_board_cap_count
+
+    def warnings_summary(self) -> dict[str, str]:
+        summary = dict(super().warnings_summary())
+        summary["skipped_board_cap_count"] = str(self._skipped_board_cap_count)
+        return summary
+
+    def _is_board_code(self, code: str) -> bool:
+        return str(code).startswith(self._board_prefix)
+
+    def _cap_buy_band(self, account: AccountView, buy_band: Sequence[str]) -> list[str]:
+        """按带内顺序保留至多 ``board_cap`` 只板块候选（已占用计入），其余移除。
+
+        已在占用集内的代码**原样透传且不消耗名额**：父类会把它当作「已持有」跳过，
+        它不产生新买入；若这里也扣减名额就会把同一只 688 计两次，使上限比冻结值更紧。
+        透传也让这类持仓仍在带内占位，``min_edge`` 的尾部门次不会因它被移出而前移。
+        """
+        if self._board_cap is None:
+            return list(buy_band)
+        occupied = self._occupied_codes(account)
+        remaining = self._board_cap - sum(1 for code in occupied if self._is_board_code(code))
+        kept: list[str] = []
+        for code in buy_band:
+            if code in occupied or not self._is_board_code(code):
+                kept.append(code)
+                continue
+            if remaining > 0:
+                kept.append(code)
+                remaining -= 1
+            else:
+                self._skipped_board_cap_count += 1
+        return kept
+
+    def _buy_orders(self, account: AccountView, buy_band: Sequence[str], exp_map: dict,
+                    buy_eligible: frozenset[str] | None = None,
+                    ) -> tuple[list[OrderIntent], int, int, int]:
+        if self._board_cap is None:
+            return super()._buy_orders(account, buy_band, exp_map, buy_eligible)
+        capped_band = self._cap_buy_band(account, buy_band)
+        return super()._buy_orders(account, capped_band, exp_map, buy_eligible)
