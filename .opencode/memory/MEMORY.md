@@ -317,6 +317,22 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 - 若某实验选择「不把同日卖单预计回款计入买入预算」，那是**保守策略选择**（卖单可能被拒/跌停/停牌/整手 0），必须作为冻结参数显式记录（如 `rebalance_use_same_day_proceeds=False`），**不得**写成「引擎不允许」。
 - `AccountView.available_cash` 已排除待成交卖单冻结与 T+1 锁定（`account_runner.py` 每日开盘前解锁 T+1 并释放 `pending_cash`）。
 
+### 税务口径：能力、守卫与已修缺陷（2026-11-12 合入 main `724f7de`）
+- **CLI**：`--dividend-tax-policy {pretax,cash_dividend_20pct_stress}`（`cc638d5`），默认 `pretax` 零漂移；`DEFAULT_DIVIDEND_TAX_POLICY="pretax"`、`DEFAULT_PRIMARY_THRESHOLD=600`。
+- **组合守卫**（`be07736`+`c053233`→`bb75e8f`）：`adjusted`+非默认税口径**早拒绝**；非默认+`corporate_actions=False` **早拒绝**（预扣唯一载体）。`corporate_actions=False` 在 9 个生产调用点不可达（`backtest_fold` 硬编码 True），属纵深防御。
+- **summary/CLI 一致性**（`f3808ef`/`7c42673`/`b22d6e6`→`483e8fa`）：
+  - `summarize()` 新增 `_resolve_fold_tax_policy`：**双向校验**顶层 `dividend_tax_policy` 与 `execution.actions.dividend_tax_status`，矛盾 raise；各折口径不一致（混根）**在算判据前 fail-closed**；summary 追加 4 个税 metadata 键（既有字段逐位不变）。
+  - `_assert_tax_policy_writable` 升为**三道** fail-closed：新增「根内任一折口径与请求不符 → 拒绝」。
+  - CLI `--dividend-tax-policy` 默认改 **`None`**：`--summary` 不传=不断言、显式传=断言（**CLI 不得覆盖产物来源**）；`--backtest` 用 `or DEFAULT` 兜底，历史行为不变。
+  - `tax_note` 仅非默认口径被覆盖为压力情景文案；默认 pretax 逐字不动。
+- **helper 阻断**（`145de05`→`724f7de`）：
+  - `halfyear_preflight`：`tax_conflict_folds`（自相矛盾）与**未知口径**（`KNOWN_DIVIDEND_TAX_POLICIES` 外）进入 `blocking` → `book_proxy_joint_ok=False`、结论「不可判定」；CLI 退出码改为 `1 if blocking`（原先税阻断仍退 0）。
+  - **`uniform-unknown` 是独立 fail-open 洞**：十折同取同一未知值时 `mixed=False`，旧代码直接给 `joint_ok=True`。
+  - `v2_pipeline`：新增 `_check_cross_root_tax_consistency`，两根税口径不一致 → raise（verdict 只有一份税标却同时承载两根判据）；同根不同口径视为自相矛盾同样 raise、同根同口径不误报。原测试 `test_verdict_transcribes_tax_identity_from_summary` 曾锁定混语义行为，已改写。
+- **残留未收紧**：`undeclared`（十折都缺税字段）仍不阻断；verdict 的 `_source`/`_per_fold`/`_assumed_default_folds` 仍取 `pre_summary`（policy 一致但 source 不同时披露字段来自 pre）。
+- **仅 20% 固定压力情景，不是 objective 的「税后真实资金预算」**：未实现持股期差异税率、延迟追扣、现金税二次效应。`dividend_tax_policy_implemented=none`。**不关闭正式 #1。**
+- 测试：`tests/unit/scripts` 三套件 **122 项 OK**（v2_pipeline 60 / halfyear_preflight 22 / tax_policy 40）。
+
 ### 运行纪律（2026-11-09/11确立）
 - 训练启动直接调用`.venv\Scripts\python.exe`，**禁用`uv run`**。
 - 后台托管用 `tmp/v2_train_guard.py` 的 `O_EXCL` 文件锁；`ProbeResult ok=False` 永不当dead重启。
