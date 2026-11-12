@@ -1425,6 +1425,13 @@ def run_summary(*, bt_root: Path | None = None,
     否则返回 ``None``（CLI 非零退出）并提示先跑 ``neighborhood``；**不**回退到
     18 点 target×buffer 网格（那会重新引入 D0 语义混杂缺陷）。
 
+    税务口径：本工具**只汇总、不声明**税口径，``summarize`` 以各折产物自身记录的
+    ``dividend_tax_policy`` 为准（缺字段按默认 ``pretax``）；产物之间口径不一致时
+    ``summarize`` 直接 raise（不静默取其一）。本工具不提供切换税口径的开关，
+    也不会把非默认口径产物当作 ``pretax`` 汇总。``verdict.json`` 因此不携带
+    独立的税口径断言；税口径请读 ``summary.json`` 的
+    ``dividend_tax_policy`` / ``dividend_tax_policy_source`` 字段。
+
     ``--causality-verified`` 置位时必须同时提供 4 个固定因果性用例的实际运行结果：
     脚本会逐个运行并记录；任一模块失败即拒绝置位。
     """
@@ -1497,6 +1504,13 @@ def run_summary(*, bt_root: Path | None = None,
         "neighborhood_band": NEIGHBORHOOD_BAND,
         "primary_threshold": NEIGHBORHOOD_PRIMARY,
         "neighborhood_thresholds": list(NEIGHBORHOOD_THRESHOLDS),
+        # 税口径原样转述自 summary（本工具不声明、不切换税口径）。
+        "dividend_tax_policy": pre_summary.get("dividend_tax_policy"),
+        "dividend_tax_policy_source": pre_summary.get("dividend_tax_policy_source"),
+        "dividend_tax_policy_per_fold": pre_summary.get(
+            "dividend_tax_policy_per_fold"),
+        "dividend_tax_policy_assumed_default_folds": pre_summary.get(
+            "dividend_tax_policy_assumed_default_folds"),
         "main_summary": str(bt_root / "summary.json"),
         "neighborhood_summary": str(neighborhood_root / "summary.json"),
         "target": primary_view,

@@ -45,6 +45,13 @@
 在退市股归零敏感性口径下，half_year 为 **5/10**；expanding 在该口径下的等价重算未在本文给出，
 故**不得**把两个 6/10 之外的第二口径做跨协议比较。
 
+> **18 点网格的联合通过数（此前遗漏，见 §4.1.2）**：half_year 折集的 18 点交易参数网格中，
+> `(target_size=100, sell_buffer=0)` 的联合通过数为 **7/10**（未过 F3/F6/F7），是 18 点内最高；
+> 主档 `(100,500)` 为 **6/10**。分布：7/10=1、6/10=8、5/10=6、4/10=3。
+> 该 7/10 **不构成验收通过**（仍 < 8/10），其 F8 依赖 `stale_mark` 陈旧估值（归零口径下 `(100,0)` 降为 6/10），
+> 且 `threshold=100` 与主档 `threshold=600` **不是同一执行规则**；**不得**据此改冻结主参数。
+> 本事实**不改变** #4 = 6/10 的主结论。expanding 折集同一网格最高为 6/10，两者不可横向比较。
+
 > **#7/#8/#9 的读法**：三项是**预注册输入口径的实测值**（七点阈值 `590/595/598/600/602/605/610`，
 > 固定 `target_size=100`），**不等于**正式执行门禁通过——十折 `formal_execution_gate_passed=false`
 > 不变，ST / 行业 PIT / 税务门禁均未解除。#9 的「满足」只是把此前「未按冻结输入测」补齐，
@@ -129,7 +136,7 @@
 
 > **#7 / #8 / #9 已用预注册冻结输入实测**（`logs/walkforward_v2_halfyear_7thr/`，固定
 > `target_size=100`、7 阈值 `{590,595,598,600,602,605,610}`）。下表三项为**预注册口径正式值**；
-> 18 点粗网格诊断值只在 §4.1.1 作对照保留。
+> 18 点粗网格的 #7/#8/#9 诊断值只在 §4.1.1 作对照保留，18 点各点的联合通过数见 §4.1.2。
 
 ### 4.1 target（主档 `target_size=100, sell_buffer=500 → threshold=600`）
 
@@ -284,6 +291,95 @@ target 口径 #7 粗网格诊断逐折（邻域 = `target_size∈{80,100,120}` �
 > `threshold = target_size + sell_buffer` 因而非单一变量；它不是 §5.1 要求的「固定
 > `target_size=100`、只动阈值 600 附近 ±2/±5」的局部带。
 
+#### 4.1.2 18 点网格的联合通过数（此前遗漏，本次补齐）
+
+原 §4.1.1 只展示 18 点网格的 #7/#8/#9 诊断，**未报告各点的联合通过数**；本节补齐。
+数据源为 `logs/walkforward_v2_halfyear/F1..F10/backtest.json` 的 `grid.target`（每折 18 行），
+逐点统计十折中「`annual >= 0` **且** `excess > 0`」的折数（即预注册 #4 的单折联合定义）。
+只读 `backtest.json`，**未运行任何回测**。
+
+**结论**：`(target_size=100, sell_buffer=0)` 的联合通过数为 **7/10**，是 18 点中最高；
+主档 `(100, 500)`（`threshold=600`）为 **6/10**。
+
+完整分布（18 点合计）：
+
+| 联合通过数 | 点数 |
+|---:|---:|
+| 7/10 | 1 |
+| 6/10 | 8 |
+| 5/10 | 6 |
+| 4/10 | 3 |
+| 合计 | 18 |
+
+逐点明细（`threshold = target_size + sell_buffer`，18 个 threshold 互不重复）：
+
+| target_size | sell_buffer | threshold | 联合通过 | 未通过折 |
+|---:|---:|---:|---:|---|
+| **100** | **0** | **100** | **7/10** | **F3, F6, F7** |
+| 60 | 0 | 60 | 6/10 | F2, F3, F6, F7 |
+| 80 | 0 | 80 | 6/10 | F3, F6, F7, F8 |
+| 80 | 200 | 280 | 6/10 | F3, F6, F7, F8 |
+| **100** | **500** | **600** | **6/10** | **F3, F6, F7, F10**（主档） |
+| 120 | 500 | 620 | 6/10 | F3, F6, F7, F10 |
+| 150 | 0 | 150 | 6/10 | F3, F4, F6, F7 |
+| 150 | 500 | 650 | 6/10 | F1, F3, F6, F7 |
+| 200 | 0 | 200 | 6/10 | F3, F6, F7, F8 |
+| 60 | 200 | 260 | 5/10 | F3, F4, F6, F7, F8 |
+| 60 | 500 | 560 | 5/10 | F3, F4, F6, F7, F10 |
+| 80 | 500 | 580 | 5/10 | F3, F4, F6, F7, F10 |
+| 120 | 0 | 120 | 5/10 | F1, F3, F6, F7, F8 |
+| 200 | 200 | 400 | 5/10 | F3, F6, F7, F8, F10 |
+| 200 | 500 | 700 | 5/10 | F1, F3, F6, F7, F10 |
+| 100 | 200 | 300 | 4/10 | F3, F4, F6, F7, F8, F10 |
+| 120 | 200 | 320 | 4/10 | F3, F4, F6, F7, F8, F10 |
+| 150 | 200 | 350 | 4/10 | F3, F4, F6, F7, F8, F10 |
+
+`(100, 0)` 的逐折数值（`annual` 为年化收益，`excess` 为**年化**超额）：
+
+| 折 | annual | excess(pp) | 基准年化 | 联合通过 | stale_mark_count | peak_holdings |
+|---|---:|---:|---:|---|---:|---:|
+| F1 | +64.65% | +47.74 | +16.91% | 是 | 0 | 10 |
+| F2 | +8.31% | +17.50 | −9.19% | 是 | 0 | 10 |
+| F3 | −38.38% | −11.17 | −27.21% | 否（#1、#2 均未过） | 0 | 10 |
+| F4 | +33.17% | +53.70 | −20.53% | 是 | 0 | 10 |
+| F5 | +92.73% | +73.70 | +19.04% | 是 | 0 | 10 |
+| F6 | −15.87% | +2.64 | −18.51% | 否（仅 #1 未过） | 0 | 10 |
+| F7 | −42.18% | −34.09 | −8.09% | 否（#1、#2 均未过） | 0 | 10 |
+| F8 | +30.29% | +5.66 | +24.64% | 是（账面） | **1** | 10 |
+| F9 | +12.23% | +29.33 | −17.09% | 是 | 0 | 10 |
+| F10 | +79.53% | +38.65 | +40.88% | 是 | 0 | 10 |
+
+**边界声明（逐条）**：
+
+1. **`sell_buffer=0` 使 `threshold = target_size + sell_buffer = 100`，与主档 `threshold=600`
+   不是同一执行规则。** 在本 18 点内 `target_size` 与 `sell_buffer` 对 `threshold` 不可分离
+   （18 个 threshold 互不重复：60/80/100/120/150/200/260/280/300/320/350/400/560/580/600/620/650/700），
+   因此**不能**把 7/10 归因于「更小的买入带宽」或「更低的退出阈值」中的任一单独机制。
+2. **`(100,0)` 的 7/10 仍包含 F3/F6/F7 三折失败**（F6 仅 #1 未过：annual −15.87%、excess +2.64pp），
+   且 **7/10 < 8/10 门槛** → **不构成验收通过**；`#4 = 6/10` 的主结论（主档 `(100,500)`）不变。
+3. **该 7/10 含一折陈旧估值依赖（已实测）**：`grid.target` 行**记录**了 stale 字段，
+   `(100,0)` 的 F8 为 `stale_mark_count=1` / `delisted_or_suspended_count=1`，
+   唯一项 `002089.SZ` 476,000 股 @ 0.24 = 114,240 元，占期末 NAV（1,142,702.87）**9.9974%**。
+   按期末 stale 市值归零静态情景重算：F8 年化 **+30.29% → +5.72%**（#1 仍过）、
+   年化超额 **+5.66pp → −18.91pp**（#2 翻负）→ `(100,0)` 在归零口径下降为 **6/10**
+   （未通过折变为 F3/F6/F7/F8）。即 **7/10 是账面代理口径，归零敏感性口径为 6/10**。
+4. **口径覆盖范围**：18 点网格只产出 `annual`/`excess`/`peak_holdings`/`stale_mark_count` 等
+   summary 字段，**没有逐笔 ledger**（`--write-ledger` 只对 primary 主档落盘）；
+   因此该 7/10 只覆盖 #1+#2 的账面联合定义，**不覆盖 #3 的占用并集**。
+5. **不得据此改冻结主参数**：主档 `(target_size=100, sell_buffer=500)` / `threshold=600`
+   是预注册事前指定；本表是事后只读重算，事后择优不属本文范围。
+6. **不得与 expanding 折集的上限互换**：`logs/walkforward_v2_core013_fullcalendar_bt/` 的同一
+   18 点网格最高为 **6/10**（分布 6/10 有 12 点、5/10 有 6 点，见
+   `docs/research/grid18_param_stability_20261111.md` §3/§7）。两套协议训练窗不同，
+   `7/10` 与 `6/10` 不是同一折集上的两个数，**不可横向比较**。
+7. **此前遗漏说明**：本文原 §4.1.1 只报告 #7/#8/#9 的诊断值，未给出各点的联合通过数，
+   导致「half_year 折集在 18 点内存在 7/10」这一事实未被记录。本节只补齐事实与边界，
+   **不改变** §1 的 `#4 = 6/10`、§5 的双口径进度（账面 6/10、归零敏感性 5/10）以及任何门禁状态。
+
+复算脚本（只读，置于 `tmp/`，不入库）：`tmp/verify_grid18_independent.py`，
+逐点遍历十折 `grid.target` 并统计 `annual >= 0 and excess > 0`；同时输出 stale 字段、
+F8 归零敏感性与 book/归零双口径逐点对照。完整 stdout 见**附录 A**，与本节表逐值一致。
+
 **rolling 口径不受七点重跑影响**：`--thresholds` 只作用于 target 网格，`grid.rolling`
 仍是 `top_n` 5 点（8/9/10/11/12）。`tmp/sum7/summary.json` 的 rolling 侧与
 `logs/walkforward_v2_halfyear/summary.json` 完全一致（`c7=false`、`c8=+0.53`、`c9=0.090725`），
@@ -340,6 +436,11 @@ rolling 口径逐折（`primary.rolling`，`top_n=10`）：
   （直接读 `grid.target` 的 7 个 `excess`，自行做留一法平均秩 Spearman）。
   #8 均值两侧同为 −0.0660045757；#9 最大极差同为 0.09450257405344553；
   #7 不同号折两侧同为 F3/F10。主参数点 `annual`/`excess` 与 half_year 主档十折逐位相同。
+- 18 点联合通过数（§4.1.2）由独立脚本 `tmp/verify_grid18_independent.py`（只读 `grid.target`，
+  不属于 `scripts/`）重算：逐点分布 `{7:1, 6:8, 5:6, 4:3}`、18 个 threshold 互不重复、
+  `(100,0)` 未通过折 `F3/F6/F7`、主档 `(100,500)` 为 6/10（与 `summary.json` `c4_pass_folds=6` 一致）。
+  同一脚本输出 `(100,0)` 的 F8 `stale_mark_count=1`（`002089.SZ` 114,240 元，占期末 NAV 9.9974%）
+  及其归零敏感性（F8 年化 +30.29%→+5.72%、年化超额 +5.66pp→−18.91pp，`(100,0)` 降为 6/10）。
 - #3 并集（§4.5）由两条路径交叉核对：本会话对十折逐折重跑
   `scripts.research.c3_union_from_ledger`，与各折目录内 `ledger.jsonl.c3.json` 的
   `validity` / `event_count` / 三口径 `n_states` / `peak_union` /
@@ -586,7 +687,8 @@ row 口径 6 个全部是 `row[381]`–`row[386]` 的 `post_state`，pre+post �
    **#9 的变化是「从未按冻结输入测」补齐为「按冻结输入测且满足」，不是同一判据在策略上的改善**；
    18 点粗网格的 66.7654pp 与七点的 9.4503pp 是不同输入集上的两个数，不得当作同一判据的前后对比。
 10. **18 点交易参数网格只有 summary 级数值**（`backtest.json` 的 `grid.target`，每折 18 点），
-    本文不做定性归类，也不给出超出本表数值范围的推断，
+    各点联合通过数已在 §4.1.2 补齐（最高 `(100,0)` = 7/10，主档 6/10）；该节只给数值与边界，
+    不做定性归类，也不给出超出该表数值范围的推断，
     只陈述本次既定配置（`threshold=600`、18 点网格、seed=42、`bs1024/lr1.2e-3`）的实测结果。
 11. **F1 的 `bt` 没有真实 `exit=0` 台账记录（原 18 点主链路）**：台账 `halfyear_ledger.tsv` 中 F1 的 `bt` 行为
     `exit=1`（2026-11-11 21:56:11→21:56:41），修复 `preds_meta` 溯源缺陷（`2a2c177`）后
@@ -715,3 +817,112 @@ foreach ($f in 'F1','F2','F3','F4','F5','F6','F7','F8','F9','F10') {
 台账 `tmp/halfyear_ledger_run.tsv`（十折 `bt` 行全 `exit=0`，F1 11:13:09 → F10 12:05:32）。
 **该目录尚未复制到 `D:\code\cnn_evidence\` 归档**；源产物在 `logs/` 下完整保留，
 `ledger.jsonl` 由 `preds.npz` + 主档参数可重新生成。
+
+---
+
+## 附录 A：18 点网格独立复算输出（只读，无回测）
+
+脚本 `tmp/verify_grid18_independent.py`（`tmp/` 被 gitignore，不入库），只读取
+`logs/walkforward_v2_halfyear/F1..F10/backtest.json` 的 `grid.target`；
+**未运行任何回测，未写入 `logs/` 下任何文件**。运行：
+
+```powershell
+D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe tmp\verify_grid18_independent.py
+```
+
+完整 stdout：
+
+```
+point        thr   pass  failing
+(100,  0)  100   7/10  ['F3', 'F6', 'F7']
+( 60,  0)   60   6/10  ['F2', 'F3', 'F6', 'F7']
+( 80,  0)   80   6/10  ['F3', 'F6', 'F7', 'F8']
+( 80,200)  280   6/10  ['F3', 'F6', 'F7', 'F8']
+(100,500)  600   6/10  ['F3', 'F6', 'F7', 'F10']
+(120,500)  620   6/10  ['F3', 'F6', 'F7', 'F10']
+(150,  0)  150   6/10  ['F3', 'F4', 'F6', 'F7']
+(150,500)  650   6/10  ['F1', 'F3', 'F6', 'F7']
+(200,  0)  200   6/10  ['F3', 'F6', 'F7', 'F8']
+( 60,200)  260   5/10  ['F3', 'F4', 'F6', 'F7', 'F8']
+( 60,500)  560   5/10  ['F3', 'F4', 'F6', 'F7', 'F10']
+( 80,500)  580   5/10  ['F3', 'F4', 'F6', 'F7', 'F10']
+(120,  0)  120   5/10  ['F1', 'F3', 'F6', 'F7', 'F8']
+(200,200)  400   5/10  ['F3', 'F6', 'F7', 'F8', 'F10']
+(200,500)  700   5/10  ['F1', 'F3', 'F6', 'F7', 'F10']
+(100,200)  300   4/10  ['F3', 'F4', 'F6', 'F7', 'F8', 'F10']
+(120,200)  320   4/10  ['F3', 'F4', 'F6', 'F7', 'F8', 'F10']
+(150,200)  350   4/10  ['F3', 'F4', 'F6', 'F7', 'F8', 'F10']
+
+distribution (pass -> n_points): {7: 1, 6: 8, 5: 6, 4: 3}
+n_points = 18
+threshold unique: True [60, 80, 100, 120, 150, 200, 260, 280, 300, 320, 350, 400, 560, 580, 600, 620, 650, 700]
+
+--- (100, 0) per-fold ---
+F1: annual=+0.646489 excess=+0.477421 bench_annual=+0.169068 pass=True stale=0 delisted=0 peak=10
+F2: annual=+0.083121 excess=+0.175027 bench_annual=-0.091906 pass=True stale=0 delisted=0 peak=10
+F3: annual=-0.383849 excess=-0.111722 bench_annual=-0.272127 pass=False stale=0 delisted=0 peak=10
+F4: annual=+0.331713 excess=+0.536973 bench_annual=-0.205260 pass=True stale=0 delisted=0 peak=10
+F5: annual=+0.927347 excess=+0.736982 bench_annual=+0.190366 pass=True stale=0 delisted=0 peak=10
+F6: annual=-0.158744 excess=+0.026351 bench_annual=-0.185096 pass=False stale=0 delisted=0 peak=10
+F7: annual=-0.421798 excess=-0.340908 bench_annual=-0.080890 pass=False stale=0 delisted=0 peak=10
+F8: annual=+0.302917 excess=+0.056556 bench_annual=+0.246361 pass=True stale=1 delisted=1 peak=10
+F9: annual=+0.122328 excess=+0.293274 bench_annual=-0.170946 pass=True stale=0 delisted=0 peak=10
+F10: annual=+0.795338 excess=+0.386494 bench_annual=+0.408843 pass=True stale=0 delisted=0 peak=10
+
+--- stale/delisted field presence on grid rows ---
+F1: top.stale_mark_count=True value=0 sem.stale=0
+F2: top.stale_mark_count=True value=0 sem.stale=0
+F3: top.stale_mark_count=True value=0 sem.stale=0
+F4: top.stale_mark_count=True value=0 sem.stale=0
+F5: top.stale_mark_count=True value=0 sem.stale=0
+F6: top.stale_mark_count=True value=0 sem.stale=0
+F7: top.stale_mark_count=True value=0 sem.stale=0
+F8: top.stale_mark_count=True value=1 sem.stale=1
+F9: top.stale_mark_count=True value=0 sem.stale=0
+F10: top.stale_mark_count=True value=0 sem.stale=0
+
+--- zero-out sensitivity (end-of-period stale market value -> 0) ---
+ fold     annual     excess   annual_z   excess_z  pass->pass_z
+   F1  +0.646489  +0.477421  +0.646489  +0.477421  True->True  stale_mv=0.00
+   F2  +0.083121  +0.175027  +0.083121  +0.175027  True->True  stale_mv=0.00
+   F3  -0.383849  -0.111722  -0.383849  -0.111722  False->False  stale_mv=0.00
+   F4  +0.331713  +0.536973  +0.331713  +0.536973  True->True  stale_mv=0.00
+   F5  +0.927347  +0.736982  +0.927347  +0.736982  True->True  stale_mv=0.00
+   F6  -0.158744  +0.026351  -0.158744  +0.026351  False->False  stale_mv=0.00
+   F7  -0.421798  -0.340908  -0.421798  -0.340908  False->False  stale_mv=0.00
+   F8  +0.302917  +0.056556  +0.057249  -0.189112  True->False  stale_mv=114240.00
+   F9  +0.122328  +0.293274  +0.122328  +0.293274  True->True  stale_mv=0.00
+  F10  +0.795338  +0.386494  +0.795338  +0.386494  True->True  stale_mv=0.00
+
+--- pass counts: book vs zero-out ---
+     point   thr   book   zero
+(100,  0)   100    7/10    6/10
+( 60,  0)    60    6/10    5/10
+( 80,  0)    80    6/10    6/10
+( 80,200)   280    6/10    6/10
+(100,500)   600    6/10    5/10
+(120,500)   620    6/10    5/10
+(150,  0)   150    6/10    5/10
+(150,500)   650    6/10    5/10
+(200,  0)   200    6/10    6/10
+( 60,200)   260    5/10    5/10
+( 60,500)   560    5/10    4/10
+( 80,500)   580    5/10    4/10
+(120,  0)   120    5/10    5/10
+(200,200)   400    5/10    5/10
+(200,500)   700    5/10    4/10
+(100,200)   300    4/10    4/10
+(120,200)   320    4/10    4/10
+(150,200)   350    4/10    4/10
+```
+
+要点（与 §4.1.2 表逐值一致）：
+
+- 18 点分布：7/10 = 1、6/10 = 8、5/10 = 6、4/10 = 3；最高 `(100, 0)`。
+- `threshold` 唯一性：18 个 `target_size + sell_buffer` 互不重复。
+- `grid.target` 行**含** stale 字段：`(100,0)` 下 F1–F7/F9/F10 为 0，F8 为 1
+  （`002089.SZ` 476,000 股 @ 0.24 = 114,240 元，`days_stale=112`）。
+- F8 @ `(100,0)` 归零敏感性：`nav=1,142,702.872901`、`nav_baseline=1,000,000`、`periods=122`、
+  stale 市值 114,240（占期末 NAV 9.9974%）→ 累计 +14.2703% → +2.8463%、
+  年化 +30.29% → **+5.72%**（#1 仍过）、年化超额 +5.66pp → **−18.91pp**（#2 翻负）。
+  故 `(100,0)` 在归零敏感性口径下为 **6/10**（未过 F3/F6/F7/F8）。

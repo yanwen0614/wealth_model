@@ -512,9 +512,14 @@ def build_fold_execution_context(
     action_diagnostics = dict(bundle.diagnostics)
     if dividend_tax_policy != DEFAULT_DIVIDEND_TAX_POLICY:
         # 默认 ``pretax`` 时 bundle 的诊断已逐字记录同一事实，不改写以保持产物逐位不变。
+        # ``tax_note`` 也必须一并覆盖：bundle 里是硬编码的「按税前总额入账」文案，
+        # 只改 status 会让 stress 产物同时声称「已预扣」与「税前入账」（自相矛盾）。
         action_diagnostics["dividend_tax_status"] = dividend_tax_policy
         action_diagnostics["corporate_action_tax"] = (
             f"{dividend_tax_policy}（按毛股息 20% 预扣的压力情景，非实际个人税结果）")
+        action_diagnostics["tax_note"] = (
+            "现金分红按毛股息 20% 预扣（压力情景）；持股期差别化个税"
+            "（>1年免税、1月-1年10%、<1月20%）未实现，故本结果不等于完整税后结果")
     diagnostics = {
         "price_basis": "raw",
         "raw_market_dir": raw_market_dir,
@@ -745,10 +750,51 @@ def _primary_target_combo(target_combos: list[tuple[int, int]],
     return PRIMARY_TARGET
 
 
+def _payload_tax_policy_source(payload: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """从 ``backtest.json`` 载荷取出两处可能的税务口径声明。
+
+    返回 ``(顶层 dividend_tax_policy, execution.actions.dividend_tax_status)``；
+    任一处缺失即返回 ``None``（是否回退默认由调用方决定）。
+    """
+    top = payload.get("dividend_tax_policy")
+    execution = payload.get("execution")
+    actions = execution.get("actions") if isinstance(execution, Mapping) else None
+    status = actions.get("dividend_tax_status") if isinstance(actions, Mapping) else None
+    return top, status
+
+
+def _resolve_fold_tax_policy(payload: Mapping[str, Any], fold_name: str) -> tuple[str, str]:
+    """解析单折税务口径，返回 ``(policy, source)``。
+
+    来源优先：折产物自身记录（顶层 ``dividend_tax_policy`` 或
+    ``execution.actions.dividend_tax_status``）。两者都存在且不一致 → raise
+    （同一产物自相矛盾，不得任选其一）。两处都缺 → 按历史默认 ``pretax`` 处理，
+    ``source="default_assumed"``；未知口径值同样 raise（无法安全比较）。
+    """
+    top, status = _payload_tax_policy_source(payload)
+    for label, value in (("顶层 dividend_tax_policy", top),
+                         ("execution.actions.dividend_tax_status", status)):
+        if value is not None and str(value) not in DIVIDEND_TAX_POLICIES:
+            raise ValueError(
+                f"{fold_name}: {label}={value!r} 不是已知税务口径 "
+                f"{list(DIVIDEND_TAX_POLICIES)}；无法在汇总层安全解释")
+    if top is not None and status is not None and str(top) != str(status):
+        raise ValueError(
+            f"{fold_name}: 税务口径自相矛盾 —— 顶层 dividend_tax_policy={top!r} "
+            f"vs execution.actions.dividend_tax_status={status!r}")
+    if top is not None:
+        return str(top), "fold_artifacts"
+    if status is not None:
+        return str(status), "fold_artifacts"
+    return DEFAULT_DIVIDEND_TAX_POLICY, "default_assumed"
+
+
 def _artifact_dividend_tax_policy(artifact_path: str | Path) -> str:
-    """读既有 ``backtest.json`` 记录的税务口径；缺字段即历史 ``pretax`` 产物。"""
+    """读既有 ``backtest.json`` 记录的税务口径；两处都缺即历史 ``pretax`` 产物。"""
     payload = json.loads(Path(artifact_path).read_text(encoding="utf-8"))
-    return str(payload.get("dividend_tax_policy", DEFAULT_DIVIDEND_TAX_POLICY))
+    if not isinstance(payload, Mapping):
+        raise TypeError(f"{artifact_path}: backtest.json 顶层不是对象，无法读取税务口径")
+    return _resolve_fold_tax_policy(payload, Path(artifact_path).parent.name)[0]
 
 
 def _assert_tax_policy_writable(out_root: str | Path,
@@ -756,10 +802,13 @@ def _assert_tax_policy_writable(out_root: str | Path,
                                 default_root: str | Path) -> None:
     """税务口径写入保护（``protocol_identity`` 只验训练协议，不验税务口径）。
 
-    两道 fail-closed：
+    三道 fail-closed：
     1. 请求非默认口径时，拒绝写该折集/协议的默认根（那里是历史 ``pretax`` 产物）；
     2. 目标已有 ``backtest.json`` 且记录的税务口径与请求不同 → 拒绝覆写
-       （同协议、异税产物不得被静默替换）。
+       （同协议、异税产物不得被静默替换）；
+    3. ``out_root`` 下**任一**已存在折的税务口径与本次请求不同 → 拒绝
+       （同一产物根不得混放不同税务口径；``summary`` 会按根汇总，混根即失真）。
+       根内只有 ``summary.json`` 或空目录时不阻止首次运行。
     """
     if requested != DEFAULT_DIVIDEND_TAX_POLICY:
         if Path(out_root).resolve() == Path(default_root).resolve():
@@ -773,6 +822,20 @@ def _assert_tax_policy_writable(out_root: str | Path,
             raise ValueError(
                 f"拒绝覆写：{existing_backtest} 记录的 dividend_tax_policy="
                 f"{recorded!r}，本次请求 {requested!r}；异税产物必须写到独立 --out-root")
+    root = Path(out_root)
+    if not root.is_dir():
+        return
+    conflicts: list[tuple[str, str]] = []
+    for artifact in sorted(root.glob("*/backtest.json")):
+        recorded = _artifact_dividend_tax_policy(artifact)
+        if recorded != requested:
+            conflicts.append((artifact.parent.name, recorded))
+    if conflicts:
+        detail = "、".join(f"{name}={policy!r}" for name, policy in conflicts)
+        raise ValueError(
+            f"拒绝写入：{out_root} 内已有税务口径不同的折（{detail}），"
+            f"本次请求 {requested!r}；同一产物根不得混放不同税务口径，"
+            f"请显式传独立的 --out-root")
 
 
 def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
@@ -1425,7 +1488,8 @@ def _neighborhood_pass(payload: dict, mode: str, *, fold_set: str = "d0",
 def summarize(out_root: str | None = None, fold_set: str = "d0", *,
               neighborhood_band: int = 5, primary_threshold: int | None = None,
               allow_frozen_write: bool = False,
-              train_protocol: str = "expanding") -> dict:
+              train_protocol: str = "expanding",
+              dividend_tax_policy: str | None = None) -> dict:
     """扫验收折 backtest.json，计算预注册 §5 的 10 条判据并打印矩阵。
 
     ``fold_set``：
@@ -1437,6 +1501,12 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
 
     跟折集一起落 summary，避免 D0 与 v2 结果混淆。
 
+    ``dividend_tax_policy``（默认 ``None`` = 不断言）：**只**是可选断言，绝不作为
+    汇总口径的来源。``None`` 时由各折产物自身决定统一口径（不一致即 raise）；
+    显式给值时要求每折产物都等于该值，否则 raise。无任何税字段的历史产物按
+    ``DEFAULT_DIVIDEND_TAX_POLICY`` 处理并记入
+    ``dividend_tax_policy_assumed_default_folds``。
+
     写盘保护：``summary.json`` 落在冻结产物前缀（``run_fingerprint.
     FROZEN_PATH_PREFIXES``，如 ``logs/walkforward_d0_fullcalendar_bt``）下时
     raise ``FrozenPathWriteError``；冻结产物只读，重算请用临时 out-root。
@@ -1444,6 +1514,10 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
     """
     if fold_set not in FOLD_SETS:
         raise ValueError(f"未知折集 {fold_set!r}，可选 {list(FOLD_SETS)}")
+    if dividend_tax_policy is not None and dividend_tax_policy not in DIVIDEND_TAX_POLICIES:
+        raise ValueError(
+            f"dividend_tax_policy must be None or one of {DIVIDEND_TAX_POLICIES}, "
+            f"got {dividend_tax_policy!r}")
     out_root = _resolve_out_root(out_root, fold_set, train_protocol)
     acceptance_folds = _acceptance_folds(fold_set)
     acceptance_names = _acceptance_fold_names(fold_set)
@@ -1459,18 +1533,48 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
 
     root = Path(out_root)
     payloads: dict[str, dict] = {}
+    tax_per_fold: dict[str, str] = {}
+    tax_sources: dict[str, str] = {}
     for fold in acceptance_folds:
         path = root / fold.name / "backtest.json"
         if path.is_file():
             # 汇总既有产物前先溯源身份：backtest.json 的协议字段是 CLI 自描述，
             # 必须与其中的 fold 窗口（可核内容）自洽，否则视为跨协议误读。
             assert_fold_artifact_protocol(path, train_protocol, fold_set=fold_set)
-            payloads[fold.name] = json.loads(path.read_text(encoding="utf-8"))
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payloads[fold.name] = payload
+            policy, source = _resolve_fold_tax_policy(payload, fold.name)
+            tax_per_fold[fold.name] = policy
+            tax_sources[fold.name] = source
     missing = [name for name in acceptance_names if name not in payloads]
     if not payloads:
         raise FileNotFoundError(
             f"{root} 下没有任何验收折 backtest.json（fold_set={fold_set}，"
             f"验收折 {list(acceptance_names)}）")
+
+    # 税务口径一致性：混根（同 out_root 放过不同税口径的折）会让汇总数字失去
+    # 单一语义，必须在计算任何判据之前 fail-closed，并逐折列出实测口径。
+    distinct_policies = sorted(set(tax_per_fold.values()))
+    if len(distinct_policies) > 1:
+        detail = "、".join(f"{name}={policy!r}" for name, policy in tax_per_fold.items())
+        raise ValueError(
+            f"{root}: 各折税务口径不一致（{detail}）；同一 out_root 不得混放不同 "
+            f"dividend_tax_policy，请分别汇总或清理混入的折")
+    resolved_policy = distinct_policies[0]
+    if dividend_tax_policy is not None and dividend_tax_policy != resolved_policy:
+        detail = "、".join(f"{name}={policy!r}" for name, policy in tax_per_fold.items())
+        raise ValueError(
+            f"{root}: 显式断言 dividend_tax_policy={dividend_tax_policy!r} 与折产物"
+            f"记录的口径 {resolved_policy!r} 不符（逐折：{detail}）；"
+            f"CLI 声明不得覆盖产物来源")
+    assumed_default = [name for name, source in tax_sources.items()
+                       if source == "default_assumed"]
+    # 各折口径不一致时上面已 raise，故 ``source`` 不会是 "mixed"：单一口径要么
+    # 全部来自产物，要么全部/部分缺字段（缺字段折按默认 pretax 记入 assumed 清单）。
+    if assumed_default and len(assumed_default) == len(tax_sources):
+        tax_policy_source = "default_assumed"
+    else:
+        tax_policy_source = "fold_artifacts"
 
     diagnostic_present = [name for name in diagnostic_names
                           if (root / name / "backtest.json").is_file()]
@@ -1663,6 +1767,12 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
 
     out_path = root / "summary.json"
     assert_writable(out_path, allow_frozen=allow_frozen_write)
+    # 税口径身份字段只**追加**在末尾：既有字段的位置与取值逐位不变（默认 pretax
+    # 产物重算的 summary.json 与历史产物差异仅限这 4 个新键）。
+    summary["dividend_tax_policy"] = resolved_policy
+    summary["dividend_tax_policy_source"] = tax_policy_source
+    summary["dividend_tax_policy_per_fold"] = dict(tax_per_fold)
+    summary["dividend_tax_policy_assumed_default_folds"] = assumed_default
     out_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print("\n" + "=" * 96)
@@ -1729,10 +1839,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="historical=按执行日解析印花税/过户费（默认）；"
                         "static=固定最新费率（仅复现旧对照）")
     p.add_argument("--dividend-tax-policy", choices=DIVIDEND_TAX_POLICIES,
-                   default=DEFAULT_DIVIDEND_TAX_POLICY,
-                   help="现金分红税务口径：pretax=税前全额入账（默认，历史结果逐位不变）；"
-                        "cash_dividend_20pct_stress=按毛股息 20%% 预扣的压力情景"
-                        "（非实际个人税结果，会改变到账现金与后续买入预算）")
+                   default=None,
+                   help="现金分红税务口径。--backtest 下不传等价 pretax（税前全额入账，"
+                        "历史结果逐位不变）；cash_dividend_20pct_stress=按毛股息 20%% "
+                        "预扣的压力情景（非实际个人税结果，会改变到账现金与后续买入预算）。"
+                        "--summary 下不传=不断言（由折产物决定统一口径，不一致即报错）；"
+                        "显式传入则作为断言，与产物不符即报错")
     p.add_argument("--fold-set", choices=FOLD_SETS, default="d0",
                    help="折集：d0=历史 D0 折表（默认）；v2=新一代 10 折（F1–F10）")
     p.add_argument("--train_protocol", choices=list(TRAIN_PROTOCOLS), default="expanding",
@@ -1772,11 +1884,14 @@ def main(argv: list[str] | None = None) -> int:
             print("[WARNING] 已显式允许写冻结目录，产物可能不再可复现；"
                   "冻结证据的字节级不变性不再有保证。", file=sys.stderr)
         try:
+            # 不传即不断言（``None``）：汇总口径由折产物决定，混口径才 raise。
+            # 传了则作为断言，与产物不符即 raise（CLI 声明不得覆盖产物来源）。
             summarize(args.out_root, fold_set=args.fold_set,
                       neighborhood_band=args.neighborhood_band,
                       primary_threshold=args.primary_threshold,
                       allow_frozen_write=args.allow_frozen_write,
-                      train_protocol=args.train_protocol)
+                      train_protocol=args.train_protocol,
+                      dividend_tax_policy=args.dividend_tax_policy)
         except FrozenPathWriteError as exc:
             print(f"[error] {exc}", file=sys.stderr)
             return 2
@@ -1798,6 +1913,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[error] horizon 自证失败: {exc}", file=sys.stderr)
             return 2
     if args.backtest:
+        # CLI 默认 ``None``（便于 --summary 区分「未传」与「显式 pretax」）；
+        # 回测入口归一化为默认 pretax，保持历史行为逐位不变。
         backtest_fold(args.fold, parquet=args.parquet, out_root=args.out_root,
                       preds_path=args.preds, index_dir=args.index_dir,
                       price_basis=args.price_basis, raw_market_dir=args.raw_market_dir,
@@ -1809,7 +1926,8 @@ def main(argv: list[str] | None = None) -> int:
                       st_filter_lookback_days=args.st_filter_lookback_days,
                       train_protocol=args.train_protocol,
                       write_ledger=args.write_ledger,
-                      dividend_tax_policy=args.dividend_tax_policy)
+                      dividend_tax_policy=(args.dividend_tax_policy
+                                           or DEFAULT_DIVIDEND_TAX_POLICY))
     return 0
 
 

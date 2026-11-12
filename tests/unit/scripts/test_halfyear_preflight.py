@@ -18,7 +18,9 @@ def _write_fold(root: Path, name: str, *, train_start: str = "2020-04-01",
                 peak_holdings: int = 10, total_return: float = 0.10,
                 benchmark_declared_annual: float = 0.10, periods: int = 121,
                 stale_mark_count: int = 0, delisted_or_suspended_count: int = 0,
-                account_semantics: dict | None = None) -> None:
+                account_semantics: dict | None = None,
+                tax_policy: str | None = None,
+                tax_status: str | None = None) -> None:
     payload: dict = {
         "fold": {"name": name, "train_start": train_start, "train_end": train_end},
         "primary": {
@@ -36,6 +38,10 @@ def _write_fold(root: Path, name: str, *, train_start: str = "2020-04-01",
     }
     if train_protocol is not None:
         payload["train_protocol"] = train_protocol
+    if tax_policy is not None:
+        payload["dividend_tax_policy"] = tax_policy
+    if tax_status is not None:
+        payload["execution"] = {"actions": {"dividend_tax_status": tax_status}}
     if account_semantics is not None:
         payload["primary"]["target"]["account_semantics"] = account_semantics
     path = root / name / "backtest.json"
@@ -184,6 +190,59 @@ class TestReportShape(unittest.TestCase):
             self.assertEqual(hp.main(["--out-root", str(root), "--fold", "F1"]), 0)
             _write_fold(root, "F1", train_start="2015-07-01", train_end="2020-03-31")
             self.assertEqual(hp.main(["--out-root", str(root), "--fold", "F1"]), 1)
+
+
+class TestTaxPolicyDisclosure(unittest.TestCase):
+    """本工具只解释 pretax：非默认/未声明/混口径都必须显式披露，不静默当 pretax。"""
+
+    def test_non_default_policy_is_disclosed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_fold(root, "F1", tax_policy="cash_dividend_20pct_stress")
+            report = hp.scan(root, expected_folds=("F1",), train_protocol="half_year")
+            self.assertEqual(report["non_default_tax_policy_folds"], ["F1"])
+            self.assertIn("F1", " ".join(report["warnings"]))
+            self.assertIn("非 pretax", hp.format_report(report))
+
+    def test_undeclared_policy_is_not_silently_pretax(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_fold(root, "F1")  # 无税字段
+            report = hp.scan(root, expected_folds=("F1",), train_protocol="half_year")
+            self.assertEqual(report["undeclared_tax_policy_folds"], ["F1"])
+            self.assertIsNone(report["dividend_tax_policy_declared"]["F1"])
+            self.assertIn("未声明税务口径折: ['F1']", hp.format_report(report))
+
+    def test_mixed_policy_blocks_joint_conclusion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_fold(root, "F1", tax_policy="pretax")
+            _write_fold(root, "F2", tax_policy="cash_dividend_20pct_stress")
+            report = hp.scan(root, expected_folds=("F1", "F2"),
+                             train_protocol="half_year")
+            self.assertTrue(report["tax_policy_mixed"])
+            self.assertFalse(report["book_proxy_joint_ok"])
+            self.assertIn("税务口径不一致", report["joint_conclusion"])
+
+    def test_uniform_pretax_is_clean(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_fold(root, "F1", tax_policy="pretax")
+            _write_fold(root, "F2", tax_policy="pretax")
+            report = hp.scan(root, expected_folds=("F1", "F2"),
+                             train_protocol="half_year")
+            self.assertFalse(report["tax_policy_mixed"])
+            self.assertEqual(report["non_default_tax_policy_folds"], [])
+            self.assertEqual(report["undeclared_tax_policy_folds"], [])
+
+    def test_self_contradictory_policy_is_flagged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_fold(root, "F1", tax_policy="pretax",
+                        tax_status="cash_dividend_20pct_stress")
+            report = hp.scan(root, expected_folds=("F1",), train_protocol="half_year")
+            self.assertEqual(report["tax_policy_conflict_folds"], ["F1"])
+            self.assertIn("自相矛盾", hp.format_report(report))
 
 
 if __name__ == "__main__":
