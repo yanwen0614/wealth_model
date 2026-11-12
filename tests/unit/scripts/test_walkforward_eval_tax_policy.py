@@ -65,6 +65,27 @@ class TestBuildContextValidation(unittest.TestCase):
             "dividend_tax_policy"].default
         self.assertEqual(default, "pretax")
 
+    def test_stress_requires_corporate_actions(self):
+        # 关公司行动账务后没有现金分红应收可预扣，stress 会静默退化为 pretax 却仍被
+        # 声明；必须在读取 cache/构造日历之前拒绝（空 cache 足以触发）。
+        with self.assertRaises(ValueError) as ctx:
+            build_fold_execution_context(
+                {}, fold_name="F1", index_dates=[], raw_market_dir="raw",
+                status_db="db", corporate_actions=False,
+                dividend_tax_policy="cash_dividend_20pct_stress")
+        self.assertIn("corporate_actions=True", str(ctx.exception))
+
+    def test_pretax_allows_corporate_actions_disabled(self):
+        # 默认口径零漂移：该组合不得被新检查拦下，应继续走到 cache 读取（空 cache
+        # 报 KeyError，不是税务口径错误）。
+        with self.assertRaises(KeyError) as ctx:
+            build_fold_execution_context(
+                {}, fold_name="F1", index_dates=[], raw_market_dir="raw",
+                status_db="db", corporate_actions=False,
+                dividend_tax_policy="pretax")
+        self.assertNotIn("corporate_actions", str(ctx.exception))
+        self.assertNotIn("dividend_tax_policy", str(ctx.exception))
+
 
 class TestRunFoldBacktestForwarding(unittest.TestCase):
     def _context(self, policy: str) -> FoldExecutionContext:

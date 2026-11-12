@@ -474,11 +474,20 @@ def build_fold_execution_context(
 
     ``dividend_tax_policy`` 只决定现金分红应收的预扣比例（``pretax`` 为默认、逐位
     保持既有结果）；它不改变名册、除权参考或日历，因此上下文构造本身与该值无关。
+    非默认口径必须 ``corporate_actions=True``（公司行动账务是预扣的唯一载体），
+    否则构造前直接拒绝。
     """
     if dividend_tax_policy not in DIVIDEND_TAX_POLICIES:
         raise ValueError(
             f"dividend_tax_policy must be one of {DIVIDEND_TAX_POLICIES}, "
             f"got {dividend_tax_policy!r}")
+    if dividend_tax_policy != DEFAULT_DIVIDEND_TAX_POLICY and not corporate_actions:
+        # 关掉公司行动账务时 bundle 无公司行动 → 没有现金分红应收可预扣，stress
+        # 口径会静默退化为 pretax 却仍被声明。公司行动账务是预扣的唯一载体，
+        # 故在任何数据读取/日历构造之前 fail-closed。
+        raise ValueError(
+            f"dividend_tax_policy={dividend_tax_policy!r} 需要 corporate_actions=True"
+            f"（公司行动账务是预扣的唯一载体）")
     days = np.unique(np.asarray(cache["dates"]).astype("datetime64[D]"))
     if len(days) == 0:
         raise ValueError(f"{fold_name}: 预测缓存无日期")
