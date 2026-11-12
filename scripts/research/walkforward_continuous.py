@@ -15,6 +15,12 @@
 
 内存/耗时提示：``RawExecutionStateLookup`` 按代码惰性派生整段日历的逐日状态，连续
 区间约 1,000 个交易日 × 实际触达标的数，明显重于单折。生产跑批请用 tmux。
+
+税务口径支持范围：本工具**只产出默认 ``pretax``**（``tax_basis`` 字段固定为
+``pretax_dividends_raw_plus_historical_fees_NOT_complete_after_tax``）。它不读、
+不校验 ``backtest.json`` 的 ``dividend_tax_policy``，也没有切换口径的开关；在
+``cash_dividend_20pct_stress`` 折产物旁边运行本工具得到的是另一条 ``pretax`` 账户，
+**不得**当作该压力情景的连续账户，也不得与前者的折级数字拼接比较。
 """
 
 from __future__ import annotations
