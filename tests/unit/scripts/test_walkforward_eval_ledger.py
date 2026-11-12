@@ -107,9 +107,9 @@ class TestPrimaryTargetCombo(unittest.TestCase):
                          (100, 600))
 
     def test_none_primary_threshold_falls_back_to_600(self):
-        combos = [(100, t - 100) for t in (590, 595, 598, 600, 602, 605, 610)]
-        self.assertEqual(_primary_target_combo(combos, list(range(590, 611)), None),
-                         (100, 500))
+        thresholds = [590, 595, 598, 600, 602, 605, 610]
+        combos = [(100, t - 100) for t in thresholds]
+        self.assertEqual(_primary_target_combo(combos, thresholds, None), (100, 500))
 
     def test_none_primary_threshold_picks_nearest_to_600(self):
         # 网格无 600 时仍按 600 取最近（595 与 605 等距 → 取靠前者 595）。
@@ -124,9 +124,9 @@ class TestPrimaryTargetCombo(unittest.TestCase):
         self.assertEqual(_primary_target_combo(combos, None, 605), PRIMARY_TARGET)
 
     def test_explicit_primary_threshold_605(self):
-        combos = [(100, t - 100) for t in (590, 595, 598, 600, 602, 605, 610)]
-        self.assertEqual(_primary_target_combo(combos, list(range(590, 611)), 605),
-                         (100, 505))
+        thresholds = [590, 595, 598, 600, 602, 605, 610]
+        combos = [(100, t - 100) for t in thresholds]
+        self.assertEqual(_primary_target_combo(combos, thresholds, 605), (100, 505))
 
     def test_cli_parser_thresholds_without_primary_threshold(self):
         # CLI 默认 --primary-threshold 为 None，不得在网格选取时崩溃。
