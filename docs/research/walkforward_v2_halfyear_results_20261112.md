@@ -32,7 +32,7 @@
 | 账面联合通过 | **6/10**（F1/F2/F4/F5/F8/F9；未过 F3/F6/F7/F10）；`c4_pass_folds=6`、`c4_ok=false` |
 | 退市股归零敏感性通过 | **5/10**（F8 的 #2 由正转负） |
 | 门槛 | `min_pass_folds=8`、`max_negative_excess_folds=3` |
-| #3 占用并集（十折 ledger） | **观测状态**超限 0（完整覆盖未证）：并集峰值 10/10 折 = 10、超限状态 10/10 折 = 0（见 §4.5；F4 有 6 个 `union≠positions`，权益确非零） |
+| #3 占用并集（十折 ledger） | **观测状态**超限 0（完整覆盖未证）：并集峰值 10/10 折 = 10、超限状态 10/10 折 = 0（见 §4.5；F4 有 6 个 `union≠positions`，全部由单笔 `300861.SZ` 权益贡献） |
 | 执行门禁 | `st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`、`formal_execution_gate_passed=false`（10/10 折） |
 | #7 邻域同号 | **不满足**：预注册七点输入实测 **8/10** 折带内同号；不同号折 = **F3、F10** |
 | #8 排名 Spearman | **不满足**：预注册七点输入（留一法 + 平均秩）十折均值 **−0.066005**（门槛 ≥0.5；10/10 折有定义、无未定义折） |
@@ -425,10 +425,28 @@ occupied = {code : positions[code] > 0} ∪ {code : locked[code] > 0}
 | row[385] | 8 | 1 | 1 | 9 |
 | row[386] | 8 | 1 | 1 | 9 |
 
-明细：`unlisted_entitlements` 中 `shares>0` 的唯一项是
-`walkforward-F4:dividend:20618:share-ex:2022-07-07` → `instrument_id=300861.SZ, shares=240.0`
-（未上市送转权益，不在 `positions` 也不在 `locked`）。因此该权益使并集比 positions 多 1 只，
-**并集口径确实未退化为 positions 口径**；计入后峰值仍为 10、超限状态 0。
+**F4 的 `unlisted_entitlements` 逐项**（扫描 `pre_state` + `post_state` 全部状态；三项 `shares>0`
+的权益共出现 30 个状态）：
+
+| instrument_id | shares | 出现状态数 | 其中同时在该状态 `positions` | **实际抬高并集** | 除权/登记日 |
+|---|---:|---:|---:|---:|---|
+| `300984.SZ` | 1,440 | 2 | 2 | **0** | 2022-05-16 |
+| `002892.SZ` | 2,200 | 8 | 8 | **0** | 2022-06-15 |
+| `300861.SZ` | 240 | 20 | 8 | **12** | 2022-07-07 |
+
+**三笔 `unlisted_entitlements` 中，只有 `300861.SZ`（240 股，2022-07-07）抬高了并集。**
+`300984.SZ`/`002892.SZ` 存续期间该股同时仍在 `positions` 里，故这些状态下 `union == positions`；
+只有 `300861.SZ` 存在「权益已挂账、正股已不在 `positions`」的 12 个状态（20 − 8），并集因此比
+positions 多 1 只。
+
+**F4 的 `union≠positions` 计数 6(row) / 12(pre+post) / 1(daily) 全部由 `300861.SZ` 贡献**：
+row 口径 6 个全部是 `row[381]`–`row[386]` 的 `post_state`，pre+post 口径 12 个是同一段事件前后
+各一次，daily 口径唯一非退化日为 2022-07-07。逐项复算时每个非退化状态的差集恒为
+`{300861.SZ}`，未出现其他 code。
+
+`300861.SZ` 在该权益下的 stock-ex 标识为
+`walkforward-F4:dividend:20618:share-ex:2022-07-07` → `instrument_id=300861.SZ, shares=240.0`。
+**并集口径确实未退化为 positions 口径（证据为单笔 `300861.SZ`）**；计入后峰值仍为 10、超限状态 0。
 （`row[385]/row[386]` 的 `locked` 非零项为 `603612.SH 3400.0`，但它同时也在 `positions` 中，
 所以 union 只比 positions 多出权益那 1 只。）
 
@@ -473,7 +491,9 @@ occupied = {code : positions[code] > 0} ∪ {code : locked[code] > 0}
 
 **结论**：本节证明的是「十折逐笔 `ledger.jsonl` 的**观测状态**中，占用并集峰值 10、超限 0」。
 这解除了此前「#3 并集口径在 half_year 十折上结构性不可重建」的缺口 ——
-十折观测状态的并集峰值均为 10、超限状态均为 0，且 F4 提供了权益非零、并集真正大于 positions 的非退化证据。
+十折观测状态的并集峰值均为 10、超限状态均为 0，且 F4 提供了权益非零、并集真正大于 positions 的非退化证据
+（**证据为单笔 `300861.SZ` 240 股**；另两笔 `300984.SZ`/`002892.SZ` 存续期间正股仍在 `positions`，
+不抬高并集）。
 但这**不构成**正式 #3 的完全通过（覆盖完整性未证），也**不等于**正式验收通过：
 `#4` 仍为 6/10（门槛 8/10），正式 #1（税后真实资金预算）、
 `#10` 因果性、ST / 行业 PIT / 税务门禁均未解除，覆盖完整性仍只是弱代理。
