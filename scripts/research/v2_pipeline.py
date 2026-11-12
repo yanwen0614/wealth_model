@@ -1413,6 +1413,43 @@ def collect_causality_evidence() -> dict[str, Any]:
     }
 
 
+def _same_root(left: Path, right: Path) -> bool:
+    """两个产物根是否指向同一目录（``..``/相对路径也视为同一根）。"""
+    try:
+        return Path(left).resolve() == Path(right).resolve()
+    except OSError:  # pragma: no cover - 路径无法解析时保守按不同根处理
+        return Path(left) == Path(right)
+
+
+def _check_cross_root_tax_consistency(main_summary: dict[str, Any],
+                                      pre_summary: dict[str, Any],
+                                      main_root: Path,
+                                      pre_root: Path) -> str | None:
+    """校验两根税口径一致并返回统一口径（不一致即 raise）。
+
+    ``verdict`` 只有**一份**税标，却同时承载来自两根的判据（``target`` 取自
+    ``pre_root``，``rolling`` 取自 ``main_root``）。两根口径不同时，任何单份税标
+    都会把一根的口径套到另一根的结果上（混语义），因此这里 fail-closed。
+
+    同根情形（``bt_root`` 与邻域根解析为同一目录）：两份 summary 读的是同一批
+    产物，口径必然相同，故不会误报；若真的不同，说明两次汇总自相矛盾，同样
+    必须拒绝（不得静默取其一）。
+    """
+    main_policy = main_summary.get("dividend_tax_policy")
+    pre_policy = pre_summary.get("dividend_tax_policy")
+    if main_policy == pre_policy:
+        return pre_policy if pre_policy is not None else main_policy
+    if _same_root(main_root, pre_root):
+        raise ValueError(
+            "同一产物根两次汇总的税口径自相矛盾，拒绝生成 verdict："
+            f"root={main_root}，main 视角={main_policy!r}，"
+            f"neighborhood 视角={pre_policy!r}")
+    raise ValueError(
+        "跨根税口径不一致，拒绝生成 verdict（单份税标会混语义）："
+        f"main_root={main_root} dividend_tax_policy={main_policy!r}；"
+        f"pre_root={pre_root} dividend_tax_policy={pre_policy!r}")
+
+
 def run_summary(*, bt_root: Path | None = None,
                 neighborhood_root: Path | None = None,
                 causality_verified: bool = False,
@@ -1428,9 +1465,14 @@ def run_summary(*, bt_root: Path | None = None,
     税务口径：本工具**只汇总、不声明**税口径，``summarize`` 以各折产物自身记录的
     ``dividend_tax_policy`` 为准（缺字段按默认 ``pretax``）；产物之间口径不一致时
     ``summarize`` 直接 raise（不静默取其一）。本工具不提供切换税口径的开关，
-    也不会把非默认口径产物当作 ``pretax`` 汇总。``verdict.json`` 因此不携带
-    独立的税口径断言；税口径请读 ``summary.json`` 的
-    ``dividend_tax_policy`` / ``dividend_tax_policy_source`` 字段。
+    也不会把非默认口径产物当作 ``pretax`` 汇总。
+
+    ``verdict.json`` 只有**一份**税标，却同时承载两根的判据（``target`` 取自
+    ``neighborhood_root``，``rolling`` 取自 ``bt_root``）。因此 ``run_summary``
+    在落盘前强制校验两根口径一致：不一致即 raise ``ValueError``（列出两根口径与
+    根路径），绝不把其中一根的税标套到另一根的结果上。两根解析为同一目录时
+    同一批产物只有一份口径，不会误报；若两份汇总给出不同口径（自相矛盾）也同样
+    拒绝。
 
     ``--causality-verified`` 置位时必须同时提供 4 个固定因果性用例的实际运行结果：
     脚本会逐个运行并记录；任一模块失败即拒绝置位。
@@ -1477,6 +1519,10 @@ def run_summary(*, bt_root: Path | None = None,
         out_root=str(neighborhood_root), fold_set="v2",
         neighborhood_band=NEIGHBORHOOD_BAND, primary_threshold=NEIGHBORHOOD_PRIMARY,
         train_protocol=protocol)
+    # verdict 只有一份税标，却同时承载 pre（target）与 main（rolling）两根的判据：
+    # 两根口径不同即没有任何单份税标可安全转述，必须 fail-closed。
+    unified_tax_policy = _check_cross_root_tax_consistency(
+        main_summary, pre_summary, bt_root, neighborhood_root)
 
     causality = collect_causality_evidence()
     if causality_verified and not causality["all_ok"]:
@@ -1504,8 +1550,8 @@ def run_summary(*, bt_root: Path | None = None,
         "neighborhood_band": NEIGHBORHOOD_BAND,
         "primary_threshold": NEIGHBORHOOD_PRIMARY,
         "neighborhood_thresholds": list(NEIGHBORHOOD_THRESHOLDS),
-        # 税口径原样转述自 summary（本工具不声明、不切换税口径）。
-        "dividend_tax_policy": pre_summary.get("dividend_tax_policy"),
+        # 税口径：两根校验一致后原样转述（本工具不声明、不切换税口径）。
+        "dividend_tax_policy": unified_tax_policy,
         "dividend_tax_policy_source": pre_summary.get("dividend_tax_policy_source"),
         "dividend_tax_policy_per_fold": pre_summary.get(
             "dividend_tax_policy_per_fold"),

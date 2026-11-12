@@ -11,12 +11,16 @@
 「联合判据通过」结论；即使折齐，输出也只是**账面代理口径**，不是正式税后判据，
 也不含判据 #3 的并集口径证据。
 
-税务口径支持范围：本工具**只解释默认 ``pretax`` 口径**。它读折产物的
-``primary.target``，对 ``execution.actions.dividend_tax_status`` /
-``dividend_tax_policy`` **不做任何推断或换算**；若折产物记录的是非默认口径
-（``cash_dividend_20pct_stress``），报告中会显式列出该折并在 ``warnings``
-标注「非 pretax」，其账面数字仍是该压力情景的账面值，**不得**当作 ``pretax``
-读，也不得与 ``pretax`` 折混合得出联合结论。
+税务口径支持范围：本工具**只解释已知口径**（``pretax`` /
+``cash_dividend_20pct_stress``），对 ``execution.actions.dividend_tax_status`` /
+``dividend_tax_policy`` **不做任何推断或换算**。非默认口径折会在报告中显式列出，
+其账面数字只能按该压力情景读。以下三种情形视为**不可安全解释**并阻断联合判定
+（``book_proxy_joint_ok=False``，结论只写「不可判定」）：
+
+- 折间口径不一致（各折口径不同，账面数字无单一口径语义）；
+- 单折自相矛盾（顶层 ``dividend_tax_policy`` 与
+  ``execution.actions.dividend_tax_status`` 不一致）；
+- 口径取值未知（不在已知口径集合内）。
 
 用法：
   python -m scripts.research.halfyear_preflight \\
@@ -103,6 +107,8 @@ def _check_half_year(fold: dict[str, Any]) -> tuple[bool, str | None, str | None
 
 # 与 walkforward_eval.DEFAULT_DIVIDEND_TAX_POLICY 同值（本工具不 import 回测链）。
 DEFAULT_DIVIDEND_TAX_POLICY = "pretax"
+# 本工具能安全解释的税口径取值；不在此集合内的记录一律视为不可解释。
+KNOWN_DIVIDEND_TAX_POLICIES = ("pretax", "cash_dividend_20pct_stress")
 
 
 def _recorded_tax_policy(payload: dict[str, Any]) -> str | None:
@@ -251,15 +257,20 @@ def scan(out_root: str | Path, *, expected_folds: tuple[str, ...] | None = None,
                           and item["zeroed_pass"] is None and item["stale_detail"] != "none"]
     non_half_year_folds = [item["fold"] for item in folds if not item["half_year_ok"]]
     protocol_mismatch_folds = [item["fold"] for item in folds if not item["protocol_ok"]]
-    # 税口径：本工具只解释默认 pretax；非默认/未声明/自相矛盾一律显式披露。
+    # 税口径：本工具只解释已知口径。非默认/未声明/自相矛盾/未知取值一律显式披露；
+    # 其中「自相矛盾」「未知取值」「折间不一致」都是不可安全解释，必须阻断联合判定。
     declared_tax = {item["fold"]: item["dividend_tax_policy"] for item in folds}
-    non_default_tax_folds = [name for name, policy in declared_tax.items()
-                             if policy is not None
-                             and policy not in (DEFAULT_DIVIDEND_TAX_POLICY, "conflict")]
-    undeclared_tax_folds = [name for name, policy in declared_tax.items()
-                            if policy is None]
     tax_conflict_folds = [name for name, policy in declared_tax.items()
                           if policy == "conflict"]
+    unknown_tax_policy_folds = [name for name, policy in declared_tax.items()
+                                if policy is not None and policy != "conflict"
+                                and policy not in KNOWN_DIVIDEND_TAX_POLICIES]
+    non_default_tax_folds = [name for name, policy in declared_tax.items()
+                             if policy is not None
+                             and policy not in (DEFAULT_DIVIDEND_TAX_POLICY, "conflict")
+                             and name not in unknown_tax_policy_folds]
+    undeclared_tax_folds = [name for name, policy in declared_tax.items()
+                            if policy is None]
     distinct_declared = {policy for policy in declared_tax.values()
                          if policy is not None and policy != "conflict"}
     mixed_tax_policy = len(distinct_declared) > 1
@@ -283,6 +294,10 @@ def scan(out_root: str | Path, *, expected_folds: tuple[str, ...] | None = None,
     for name in tax_conflict_folds:
         warnings.append(f"{name}: 顶层 dividend_tax_policy 与 "
                         f"execution.actions.dividend_tax_status 自相矛盾")
+    for name in unknown_tax_policy_folds:
+        warnings.append(
+            f"{name}: 税务口径 {declared_tax[name]!r} 不在已知口径 "
+            f"{list(KNOWN_DIVIDEND_TAX_POLICIES)} 内，不可安全解释")
     if mixed_tax_policy:
         warnings.append(
             f"折间税务口径不一致 {sorted(distinct_declared)}：账面数字无单一口径语义")
@@ -293,9 +308,23 @@ def scan(out_root: str | Path, *, expected_folds: tuple[str, ...] | None = None,
             f"缺折 {missing}：折数不齐，不得据此宣称联合判据通过")
 
     optimistic = len(book_pass_folds) + len(missing)
-    blocking = bool(non_half_year_folds or protocol_mismatch_folds)
+    # 税口径不可安全解释的折不得参与联合判定：自相矛盾/未知取值直接阻断。
+    tax_unresolved_folds = list(tax_conflict_folds) + [
+        name for name in unknown_tax_policy_folds if name not in tax_conflict_folds]
+    blocking = bool(non_half_year_folds or protocol_mismatch_folds
+                    or tax_unresolved_folds)
     if missing:
         joint_conclusion = f"不可判定：缺折 {missing}（即使乐观上界达到阈值也不构成通过）"
+    elif tax_conflict_folds:
+        joint_conclusion = (
+            f"不可判定：存在税口径自相矛盾的折 {tax_conflict_folds}"
+            "（顶层 dividend_tax_policy 与 execution.actions.dividend_tax_status 不一致）")
+    elif unknown_tax_policy_folds:
+        joint_conclusion = (
+            "不可判定：存在未知税口径的折 "
+            + "、".join(f"{name}={declared_tax[name]!r}"
+                       for name in unknown_tax_policy_folds)
+            + f"（已知口径 {list(KNOWN_DIVIDEND_TAX_POLICIES)}）")
     elif mixed_tax_policy:
         joint_conclusion = (
             f"不可判定：折间税务口径不一致 {sorted(distinct_declared)}，"
@@ -315,9 +344,11 @@ def scan(out_root: str | Path, *, expected_folds: tuple[str, ...] | None = None,
         "out_root": str(root),
         "train_protocol": train_protocol,
         "dividend_tax_policy_declared": declared_tax,
+        "known_tax_policies": list(KNOWN_DIVIDEND_TAX_POLICIES),
         "non_default_tax_policy_folds": non_default_tax_folds,
         "undeclared_tax_policy_folds": undeclared_tax_folds,
         "tax_policy_conflict_folds": tax_conflict_folds,
+        "unknown_tax_policy_folds": unknown_tax_policy_folds,
         "tax_policy_mixed": mixed_tax_policy,
         "expected_folds": list(names),
         "folds_present": present,
@@ -330,6 +361,7 @@ def scan(out_root: str | Path, *, expected_folds: tuple[str, ...] | None = None,
         "zero_sensitivity_unknown_folds": zero_unknown_folds,
         "non_half_year_folds": non_half_year_folds,
         "protocol_mismatch_folds": protocol_mismatch_folds,
+        "blocking": blocking,
         "optimistic_upper_bound": f"{optimistic}/{len(names)}",
         "book_proxy_joint_ok": bool(
             not missing and not blocking and not mixed_tax_policy
@@ -386,15 +418,20 @@ def format_report(report: dict[str, Any]) -> str:
     if report["zero_sensitivity_unknown_folds"]:
         lines.append(f"归零敏感性未知折: {report['zero_sensitivity_unknown_folds']}")
     declared_tax = report["dividend_tax_policy_declared"]
-    lines.append("税务口径（本工具只解释 pretax，不做换算）: "
+    lines.append("税务口径（本工具只解释 "
+                 + " / ".join(report["known_tax_policies"])
+                 + "，不做换算）: "
                  + ", ".join(f"{name}={policy or 'undeclared'}"
                              for name, policy in declared_tax.items()))
     if report["non_default_tax_policy_folds"]:
-        lines.append(f"非 pretax 口径折: {report['non_default_tax_policy_folds']}")
+        lines.append(f"非 pretax 已知口径折: {report['non_default_tax_policy_folds']}")
     if report["undeclared_tax_policy_folds"]:
         lines.append(f"未声明税务口径折: {report['undeclared_tax_policy_folds']}")
     if report["tax_policy_conflict_folds"]:
         lines.append(f"税务口径自相矛盾折: {report['tax_policy_conflict_folds']}")
+    if report["unknown_tax_policy_folds"]:
+        lines.append(f"未知税务口径折: {report['unknown_tax_policy_folds']}")
+        lines.append("[WARNING] 未知税口径：不可安全解释，联合判定被阻断")
     if report["tax_policy_mixed"]:
         lines.append("[WARNING] 折间税务口径不一致：账面数字无单一口径语义")
     lines.append(f"乐观上界: {report['optimistic_upper_bound']}")
@@ -423,7 +460,7 @@ def main(argv: list[str] | None = None) -> int:
                   expected_folds=tuple(args.fold) if args.fold else None,
                   train_protocol=args.train_protocol)
     print(format_report(report))
-    return 1 if (report["non_half_year_folds"] or report["protocol_mismatch_folds"]) else 0
+    return 1 if report["blocking"] else 0
 
 
 if __name__ == "__main__":
