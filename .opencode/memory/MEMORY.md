@@ -321,8 +321,29 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 - **逐日重叠采样无效**：horizon=10 时相邻日共享 9/10 窗口，`sum = n × mean` 是恒等变形，**没有账户累计收益解释**，**不作倍数陈述**，不用于任何结论。
 - 边界：信号层，无账户路径/费用/T+1/持仓上限；候选 top-10 ≠ 实际持仓。
 
+### 分批族：预注册 §8.2 是真实权威来源（2026-11-12 核实，重要纠错）
+- **权威文档是 `docs/research/walkforward_prereg_20261101.md` §8**（不是 `walkforward_prereg_v2_20261109.md`，后者止于 §5.2 且无分批内容）。**2026-11-01 冻结，先于任何分批收益数字**。
+- **§8.2 网格 = 19 次运行 = 16 分批 + 3 外部对照**，`build_grid()` 实跑可复现：
+  - A 档主族 12：`N∈{2,3}` × `k∈{1,3}` × `w∈{equal,front,back}`；固定 `entry_band=10`、**`exit_rank=20`**、`continuity=off`、`exit_tranches=1`
+  - B 档一阶扰动 3：`B_continuity`(cont=on) / `B_exit2`(exit_t=2, k_exit=3) / `B_exit_rank10`(exit_rank=10)
+  - C 档退化对照 1：`C_batch1_n1`（N=1, band=10, exit_rank=20, 全卖）
+  - 外部对照 3：`target 100/500`、`target 100/0`、`rolling topn=10`
+- **冻结参数（16 点全同，实测）**：`entry_band=10`、**`exit_rank=20`**、**`cash_reserve=0.005`**（§8.3 L229「可用现金 × 0.995」）、`max_holdings=10`、`lot_size=100`、`k_exit=3`。
+- **主参数事先指定 `A_N3_k3_equal`**（N=3、k=3、等权、无连续性、全卖、band 10、exit_rank 20）。
+- **§8.7 唯一实现 `scripts/research/staged_policy_sweep.py`**：`build_grid()` / `run_staged_fold()` / `summarize_fold()` / `--summary`；产物 `logs/walkforward/{fold}/staged_backtest.json`。**分批族走独立 sweep 路径，不经过 `walkforward_eval`，不需要 `strategy_factory` 接线**。
+- **§8.4 追加判据第 11–13 条**：⑪必须与 3 个外部对照 + `C_batch1_n1` 并列报告（只报分批视为未完成）；⑫`annualized_return<0` 即 FAIL，**不因 excess>0 放宽**；⑬主参数一阶邻域 = `A_N2_k3_equal` 与 `A_N3_k1_equal`，要求同号/极差≤15pp/Spearman≥0.5。
+- **通过口径（§8.4 L260）**：分批族要替代 §4 主参数，须同时满足 §5.1/§5.2/§5.4 全部十条 + 第 11–13 条；**仅「某折超额更高」不构成通过**。
+- **`exit_rank=20` ≠ target 主档 `threshold=600`**：前者「排名>20 即退出」，后者「排名>600 才卖」，**不同策略，不可互相替代或直接比优劣**。
+
+### 分批四臂映射（2026-11-12 note `929a8fa`，待评审）
+- note `docs/agent/note/proposed/feature/2026-11-12-batched-arms-freeze.md`（184 行）。
+- **映射裁决**：A=外部对照 `target 100/500`（在网格内）；B=`A_N3_k3_equal`（在网格内，主参数）；D=`B_exit2`（在网格内）；**C（只分批卖）§8.2 无对应点** → 若跑须标为**网格外新增点**（`C_exit2_n1`），理由：`B_exit2` 只测「分批买+分批卖」组合，无法分离「分批卖」单独作用。
+- **A ≠ `C_batch1_n1`**：A 走 `target_strategy`（threshold=600）→ `backtest.json`；`C_batch1_n1` 走 `BatchedOrderStrategy`（exit_rank=20）→ `staged_backtest.json`。§8.4 第 11 条要求两者**并列**，非二选一。
+- **待裁决**：C 臂是否作为网格外新增点；跑 A/B/D 三点还是全 19 次。
+- **教训（我犯过）**：曾误 grep `walkforward_prereg_v2_20261109.md` 得出「预注册无 §8.2」的错误结论，并写入 note（已 `git revert 20839c4` 重写为 `929a8fa`）。**分批族查预注册必须查 `walkforward_prereg_20261101.md`**。
+
 ### 分批买入/卖出策略（2026-11-11）
-- 提案`docs/agent/note/proposed/feature/2026-11-09-batched-entry-exit-plan.md`（678行）。
+- 提案`docs/agent/note/proposed/feature/2026-11-09-batched-entry-exit-plan.md`（679 行）。
 - 四臂：A=v2主档原样/B=只分批买/C=只分批卖/D=两者。状态机由成交回报驱动，幂等键`event_id/sequence_no`。
 - 第一门（退化逐日逐笔复现）F10单折B臂vsA臂已通过。代码已合main（`21ed2b1`），**未新增实验门通过**。
 
