@@ -819,7 +819,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     ``dividend_tax_policy``（默认 ``pretax``）：现金分红税务口径，可选
     ``pretax`` / ``cash_dividend_20pct_stress``。后者按毛股息 20% 预扣，属于**压力
     情景**（不是实际个人税结果），会减少到账现金、改变后续买入预算与持仓路径；
-    默认值下产物与历史结果逐位一致。
+    默认值下产物与历史结果逐位一致。该口径只能经原始价执行上下文下传，因此仅
+    ``price_basis="raw"`` 支持非默认值；``adjusted`` 链路在参数校验区直接拒绝。
     """
     if price_basis not in ("raw", "adjusted"):
         raise ValueError(f"price_basis must be 'raw' or 'adjusted', got {price_basis!r}")
@@ -829,6 +830,15 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         raise ValueError(
             f"dividend_tax_policy must be one of {DIVIDEND_TAX_POLICIES}, "
             f"got {dividend_tax_policy!r}")
+    if dividend_tax_policy != DEFAULT_DIVIDEND_TAX_POLICY and price_basis != "raw":
+        # 税务口径只能经原始价执行上下文下传（``_run_fold_backtest`` 在
+        # ``context is None`` 时不传 ``corporate_action_tax_policy``）。adjusted 链路
+        # 得到 ``context=None``，此时接受该参数会按 pretax 执行却把请求值写进
+        # ``backtest.json`` → 虚假声明，故在任何写盘/数据加载前 fail-closed。
+        raise ValueError(
+            f"dividend_tax_policy={dividend_tax_policy!r} 只在 price_basis='raw' 下生效；"
+            f"adjusted 链路无执行上下文（context=None），不会应用税务口径。"
+            f"请改用 --price-basis raw，或保持 pretax。")
     # CLI 默认 None（便于 summarize 回读 backtest.json 记录值）；回测入口统一归一化，
     # 与预注册 §5.1 主参数阈值 600 一致。18 点网格路径不读取该值。
     if primary_threshold is None:
