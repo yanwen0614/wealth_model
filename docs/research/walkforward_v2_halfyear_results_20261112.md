@@ -524,7 +524,8 @@ foreach ($f in 'F1','F2','F3','F4','F5','F6','F7','F8','F9','F10') {
 | 复核脚本与输出 | `verify/`（6 脚本 + 4 输出） | 10 |
 | 校验和 / 清单 | `SHA256SUMS.csv`（46 行）、`MANIFEST.md` | 2 |
 
-- 体积约 **3.54 MiB**（48 文件 / 3,715,603 B；其中 `logs/` + `tmp/` 35 文件 / 3,654,925 B，`verify/` 11 文件 / 40,284 B）。
+- 体积约 **3.54 MiB**（48 文件 / 3,716,016 B；其中 `logs/` + `tmp/` 35 文件 / 3,654,925 B，
+  `input_identity.csv` + `verify/` 11 文件 / 40,284 B，清单文件 2 个）。
 - 双向核对：清单→磁盘 **46/46**、磁盘→清单未登记 0、归档→源目录 **35/35** 逐位相同。
 - **不重复归档权重与 `preds.npz`**：同一批预测已在 `halfyear_10fold_20261112/`。`input_identity.csv`
   逐折记录 `preds_sha256`/`preds_bytes`/`checkpoint_sha256` 及其归档路径，并与
