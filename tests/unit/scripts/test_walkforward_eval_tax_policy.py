@@ -4,7 +4,9 @@
 - CLI 默认 ``pretax``、显式 ``cash_dividend_20pct_stress`` 与非法值被 argparse 拒绝；
 - ``build_fold_execution_context`` 在构造任何数据前就拒绝非法税务口径；
 - ``_run_fold_backtest`` 把上下文的税务口径原样透传给 ``run_cnn_backtest``；
-- 默认上下文的税务口径是 ``pretax``（回归保护：历史结果逐位不变的前提）。
+- 默认上下文的税务口径是 ``pretax``（回归保护：历史结果逐位不变的前提）；
+- ``backtest_fold`` 的 ``price_basis`` × ``dividend_tax_policy`` 组合校验：
+  adjusted 链路无执行上下文，非默认税务口径必须早拒绝（不得虚假声明）。
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from scripts.research.walkforward_eval import (
     _assert_tax_policy_writable,
     _build_parser,
     _run_fold_backtest,
+    backtest_fold,
     build_fold_execution_context,
 )
 
@@ -61,6 +64,27 @@ class TestBuildContextValidation(unittest.TestCase):
         default = inspect.signature(build_fold_execution_context).parameters[
             "dividend_tax_policy"].default
         self.assertEqual(default, "pretax")
+
+    def test_stress_requires_corporate_actions(self):
+        # 关公司行动账务后没有现金分红应收可预扣，stress 会静默退化为 pretax 却仍被
+        # 声明；必须在读取 cache/构造日历之前拒绝（空 cache 足以触发）。
+        with self.assertRaises(ValueError) as ctx:
+            build_fold_execution_context(
+                {}, fold_name="F1", index_dates=[], raw_market_dir="raw",
+                status_db="db", corporate_actions=False,
+                dividend_tax_policy="cash_dividend_20pct_stress")
+        self.assertIn("corporate_actions=True", str(ctx.exception))
+
+    def test_pretax_allows_corporate_actions_disabled(self):
+        # 默认口径零漂移：该组合不得被新检查拦下，应继续走到 cache 读取（空 cache
+        # 报 KeyError，不是税务口径错误）。
+        with self.assertRaises(KeyError) as ctx:
+            build_fold_execution_context(
+                {}, fold_name="F1", index_dates=[], raw_market_dir="raw",
+                status_db="db", corporate_actions=False,
+                dividend_tax_policy="pretax")
+        self.assertNotIn("corporate_actions", str(ctx.exception))
+        self.assertNotIn("dividend_tax_policy", str(ctx.exception))
 
 
 class TestRunFoldBacktestForwarding(unittest.TestCase):
@@ -156,6 +180,57 @@ class TestWriteGuard(unittest.TestCase):
             _assert_tax_policy_writable(
                 root, artifact, "cash_dividend_20pct_stress",
                 default_root=Path(tmp) / "other")
+
+
+class TestPriceBasisTaxPolicyCombination(unittest.TestCase):
+    """adjusted 链路无执行上下文（``context=None``），非默认税务口径必须早拒绝。
+
+    引擎在 ``context is None`` 时不接收 ``corporate_action_tax_policy``，会按
+    ``pretax`` 执行；若接受请求值，``backtest.json`` 会记录一个从未生效的口径。
+    """
+
+    STRESS = "cash_dividend_20pct_stress"
+
+    def _call(self, tmp: str, *, price_basis: str, policy: str, preds: str | None = None):
+        return backtest_fold(
+            "F1", preds_path=preds or str(Path(tmp) / "no_such.npz"),
+            out_root=str(Path(tmp) / "out"), price_basis=price_basis,
+            dividend_tax_policy=policy, fold_set="v2", train_protocol="expanding")
+
+    def test_adjusted_with_stress_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError) as ctx:
+                self._call(tmp, price_basis="adjusted", policy=self.STRESS)
+            message = str(ctx.exception)
+        self.assertIn("只在 price_basis='raw' 下生效", message)
+        self.assertIn("context=None", message)
+
+    def test_rejection_precedes_any_write_or_load(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(Path, "mkdir") as mkdir_mock, \
+                    mock.patch("scripts.research.walkforward_eval.load_preds") as load_mock:
+                with self.assertRaises(ValueError) as ctx:
+                    self._call(tmp, price_basis="adjusted", policy=self.STRESS)
+                mkdir_mock.assert_not_called()
+                load_mock.assert_not_called()
+            self.assertFalse((Path(tmp) / "out").exists())
+        self.assertIn("dividend_tax_policy=", str(ctx.exception))
+
+    def test_adjusted_with_pretax_not_rejected(self):
+        # 历史 adjusted 路径必须仍可用：越过组合校验后因缺 preds 失败。
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                self._call(tmp, price_basis="adjusted", policy="pretax")
+
+    def test_raw_with_stress_not_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                self._call(tmp, price_basis="raw", policy=self.STRESS)
+
+    def test_raw_with_pretax_not_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                self._call(tmp, price_basis="raw", policy="pretax")
 
 
 if __name__ == "__main__":

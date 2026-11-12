@@ -474,11 +474,20 @@ def build_fold_execution_context(
 
     ``dividend_tax_policy`` 只决定现金分红应收的预扣比例（``pretax`` 为默认、逐位
     保持既有结果）；它不改变名册、除权参考或日历，因此上下文构造本身与该值无关。
+    非默认口径必须 ``corporate_actions=True``（公司行动账务是预扣的唯一载体），
+    否则构造前直接拒绝。
     """
     if dividend_tax_policy not in DIVIDEND_TAX_POLICIES:
         raise ValueError(
             f"dividend_tax_policy must be one of {DIVIDEND_TAX_POLICIES}, "
             f"got {dividend_tax_policy!r}")
+    if dividend_tax_policy != DEFAULT_DIVIDEND_TAX_POLICY and not corporate_actions:
+        # 关掉公司行动账务时 bundle 无公司行动 → 没有现金分红应收可预扣，stress
+        # 口径会静默退化为 pretax 却仍被声明。公司行动账务是预扣的唯一载体，
+        # 故在任何数据读取/日历构造之前 fail-closed。
+        raise ValueError(
+            f"dividend_tax_policy={dividend_tax_policy!r} 需要 corporate_actions=True"
+            f"（公司行动账务是预扣的唯一载体）")
     days = np.unique(np.asarray(cache["dates"]).astype("datetime64[D]"))
     if len(days) == 0:
         raise ValueError(f"{fold_name}: 预测缓存无日期")
@@ -819,7 +828,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     ``dividend_tax_policy``（默认 ``pretax``）：现金分红税务口径，可选
     ``pretax`` / ``cash_dividend_20pct_stress``。后者按毛股息 20% 预扣，属于**压力
     情景**（不是实际个人税结果），会减少到账现金、改变后续买入预算与持仓路径；
-    默认值下产物与历史结果逐位一致。
+    默认值下产物与历史结果逐位一致。该口径只能经原始价执行上下文下传，因此仅
+    ``price_basis="raw"`` 支持非默认值；``adjusted`` 链路在参数校验区直接拒绝。
     """
     if price_basis not in ("raw", "adjusted"):
         raise ValueError(f"price_basis must be 'raw' or 'adjusted', got {price_basis!r}")
@@ -829,6 +839,15 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
         raise ValueError(
             f"dividend_tax_policy must be one of {DIVIDEND_TAX_POLICIES}, "
             f"got {dividend_tax_policy!r}")
+    if dividend_tax_policy != DEFAULT_DIVIDEND_TAX_POLICY and price_basis != "raw":
+        # 税务口径只能经原始价执行上下文下传（``_run_fold_backtest`` 在
+        # ``context is None`` 时不传 ``corporate_action_tax_policy``）。adjusted 链路
+        # 得到 ``context=None``，此时接受该参数会按 pretax 执行却把请求值写进
+        # ``backtest.json`` → 虚假声明，故在任何写盘/数据加载前 fail-closed。
+        raise ValueError(
+            f"dividend_tax_policy={dividend_tax_policy!r} 只在 price_basis='raw' 下生效；"
+            f"adjusted 链路无执行上下文（context=None），不会应用税务口径。"
+            f"请改用 --price-basis raw，或保持 pretax。")
     # CLI 默认 None（便于 summarize 回读 backtest.json 记录值）；回测入口统一归一化，
     # 与预注册 §5.1 主参数阈值 600 一致。18 点网格路径不读取该值。
     if primary_threshold is None:
