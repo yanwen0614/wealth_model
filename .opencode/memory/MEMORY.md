@@ -274,6 +274,17 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
   - `run_cnn_backtest` **可以**接收 `buy_eligible_lookup`（`runner.py:306`），`_run_fold_backtest` 也透传（`:698-732`）→ **原先假设的 runner 缺口不存在**。
 - 方案 note `docs/agent/note/proposed/feature/2026-11-12-board-exposure-cap-plan.md`（**519 行**，merge `900debe`）。
 
+### 板块上限账户层十折实测（2026-11-12，**B1=688≤3，与 B0 同为 6/10**）
+- 能力已合 main（`841892e` 所在 merge）：`BoardCapTargetStrategy`（`target_strategy.py:493-577`）+ `--board-cap`/`--board-prefix` CLI + `arm_identity.json` sidecar + 16 项单测；`board_cap=None` 零漂移（`backtest.json` 2413 叶键仅 `preds` 路径 1 处差异，属 CLI 回显）。
+- 产物 `logs/walkforward_v2_halfyear_boardcap3/F1..F10/`，台账 `tmp/boardcap3_ledger.tsv` **10 折全 `exit=0`**（F1 22:37:43 → F10 23:32:05）；`arm_identity` **10/10 `board_cap=3`**。
+- **逐折 Δexcess（B1−B0）**：F1 +0.42 / F2 0.00 / F3 **+2.20** / F4 **+4.53** / **F5 −41.75** / F6 +1.56 / **F7 +11.18** / F8 −2.92 / F9 −3.43 / F10 −4.27 pp。
+- **B0=6/10、B1=6/10，无任何折翻转**；十折合计 Δexcess = **−32.48pp（净负）**。
+- **F3 的超额翻正**（−0.36 → +1.84pp）但**年化仍 −25.38%**，#1 不过。
+- **F7 改善最大（+11.18pp，−45.58% → −34.39%）但仍失败**；**F5 恶化最大（−41.75pp，+101.12% → +59.37%）仍通过**。
+- **⟹ 在冻结参数（`thresholds=600`/`target_size=100`/`sell_buffer=500`）下，688≤3 不改变联合通过数**；这是继「降 beta 零和」后**第二个零和约束**。
+- **边界**：单参数点（未做 cap 网格）；`min_edge=0` 故尾部门槛未受影响；`backtest.json` 顶层无 `board_cap` 字段（身份只在 `arm_identity.json`），而 `summarize`/`halfyear_preflight`/`v2_pipeline` **均不读 sidecar**（grep 实测）→ 该根跑 `--summary` 会得到不带臂标注的汇总，**不得当基线**。
+- 产物身份注意：`F7` 曾出现 **22:37:16**（早于启动器 22:37:43）的手工单折冒烟遗留件，已隔离到 `tmp/boardcap3_quarantine/`；主执行在仅 5/10 时误跑的 `summary.json` 同样已隔离（`#4 2/5`）。说明见 `tmp/boardcap3_identity_note.md`。
+
 ### 板块上限（688≤3 只/日）信号层近似诊断（2026-11-12，**仅信号层，不作可修/不可修结论**）
 - 脚本 `tmp/board_cap_signal.py`（预测层）+ `tmp/board_cap_realized.py`（实现层）。**只读 preds 的每日候选替换**，非账户回测。
 - 规则：每日 top-10 中 688 限制 ≤3 只，被挤掉的与替补的逐股比较 `exp_ret` / `true_ret` 均值。
