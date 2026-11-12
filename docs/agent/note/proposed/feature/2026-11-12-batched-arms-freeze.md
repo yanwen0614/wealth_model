@@ -125,7 +125,52 @@ python -m scripts.research.staged_policy_sweep --fold F1        # 单折 19 次�
 python -m scripts.research.staged_policy_sweep --summary        # 跨折汇总
 ```
 
-**⟹ 不需要新增 `strategy_factory` 接线**（那是走 `walkforward_eval` 的路径）；分批族走**独立的 sweep 脚本**，输出 `logs/walkforward/{fold}/staged_backtest.json`（§8.5）。
+### 5.1 ⚠ 开四臂前**必须**的前置代码改动（比 C 臂裁决更硬）
+
+**`staged_policy_sweep.py` 当前只服务 D0 八折，无法直接在 half_year 十折上跑。** 实测 4 个硬绑定：
+
+| # | 阻塞 | 证据（实测） |
+|---|---|---|
+| **S1** | **折表是 D0 八折** | L64 `from scripts.research.walkforward_folds import get_fold`；L398 `from ... import ACCEPTANCE_FOLD_NAMES`；L402 `for name in ACCEPTANCE_FOLD_NAMES`；L410 `summary["missing_folds"] = [...]` |
+| **S2** | **argparse 无 `--fold-set` / `--train_protocol`** | `_build_parser()` 实测 9 个选项：`--fold`/`--summary`/`--parquet`/`--out-root`/`--preds`/`--index-dir`/`--only`/`--no-verify-horizon`（+`-h`）。**无折集/协议参数** |
+| **S3** | **checkpoint 路径写死 D0** | L93 `checkpoint=f"logs/walkforward/{fold_name}/run_s42/best_model.pth"`；L190 `or fold_dir / "run_s42" / "best_model.pth"` |
+| **S4** | **默认 out-root = D0 产物目录，且旧产物已存在** | L204 `out_root: str = "logs/walkforward"`；L376 `p.add_argument("--out-root", default="logs/walkforward")`。**实测 `logs/walkforward/F1..F8/staged_backtest.json` 8 个文件全部存在**（F1 27,496 B @ 2026-11-01 19:37:32；F8 27,450 B @ 19:43:58） |
+
+**若不改而直接跑，会产生三个后果**：
+- **(a) 用 D0 折窗**（F1–F8，2013 起 training，非 half_year 半年窗）
+- **(b) 读错 checkpoint 路径**（half_year 权重在 `logs/walkforward_v2_halfyear/{fold}/run_s42/best_model.pth`，不在 `logs/walkforward/{fold}/...`）
+- **(c) 写进已有 D0 产物目录，覆盖 2026-11-01/11-02 的旧 staged 证据**
+
+**需要的参数化（前置改动清单）**：
+
+| 改动 | 内容 | 零漂移要求 |
+|---|---|---|
+| **P1** | 新增 `--fold-set {d0,v2}`，默认 `d0` | 默认走 `walkforward_folds`（D0），行为不变 |
+| **P2** | 新增 `--train_protocol {expanding,half_year}`，默认 `expanding` | D0 无此概念，默认值不得改变 D0 结果 |
+| **P3** | 新增 `--checkpoint-root`，默认 `logs/walkforward` | D0 路径不变 |
+| **P4** | `--out-root` **保持默认 `logs/walkforward` 但加写保护**：若目标 `staged_backtest.json` 已存在且未显式传 `--allow-overwrite` → **拒绝**；half_year 必须传独立根（如 `logs/walkforward_v2_halfyear_staged`） | 新增保护不得阻止 D0 首次运行 |
+| **P5** | 折表选择：`fold_set=="v2"` 时用 `walkforward_folds_v2` 的十折 + `folds_v2_for_protocol(train_protocol)` | 默认 `d0` 路径不变 |
+| **P6** | `--summary` 的 `missing_folds` 分母随之切换（v2 十折 vs D0 八折） | 同上 |
+
+**目录身份拒绝（必须）**：
+- 若 `fold_set=v2` 且 `out_root` 解析后等于 `logs/walkforward`（D0 默认根）→ **raise**
+- 若 `fold_set=d0` 且 `out_root` 指向 half_year 根 → **raise**
+- 参照 `protocol_identity.assert_out_root_writable` 的既有模式
+
+**旧产物写保护（必须）**：
+- 对 `logs/walkforward/F1..F8/staged_backtest.json`（8 个既有文件，2026-11-01）**一律拒绝覆盖**，除非显式 `--allow-overwrite` 且打印警告
+- 理由：它们是 §8.6「试算与冻结声明」时代的 D0 产物，属历史证据
+
+**⟹ 结论**：**在改完 P1–P6 之前，分批族不能在 half_year 十折上跑。** 这是开四臂前**真正的前置代码改动**，比 C 臂裁决更硬——C 臂只是「跑不跑一个网格外点」，P1–P6 是「能不能跑」。
+
+### 5.2 不需要 `strategy_factory` 接线（这条仍成立）
+
+分批族走**独立的 `staged_policy_sweep.py`**，不经过 `walkforward_eval.backtest_fold`。因此：
+- **不需要**在 `walkforward_eval` 加 `strategy_factory`/`batched_policy` CLI
+- **不需要** `arm_identity.json` sidecar（分批族的臂身份天然由 `staged_backtest.json` 的 `staged` 段 + `--only` 参数决定）
+- 产物格式是 `staged_backtest.json`（§8.5），不是 `backtest.json`
+
+（这与 §8.7「本章唯一实现」一致。）
 
 ### 6. 「跑前冻结」的证据形态
 
@@ -136,11 +181,19 @@ python -m scripts.research.staged_policy_sweep --summary        # 跨折汇总
 
 ### 7. 执行方案（待评审）
 
-1. **先确认映射**（本 note 的 C 臂裁决）
-2. **先跑 A / B / D 三臂**（全在 §8.2 网格内），或按 §8.5 跑**全 19 次**（更完整，但算力 19×10 折）
-3. 若跑 C，单独标注为「网格外新增点」
-4. 串行、独立 out-root、失败即停、`--write-ledger` 每臂
-5. 第四门成本从 `ledger.jsonl` 反算（`side`/`amount`/`commission`/`stamp_tax`/`transfer_fee` 全有）
+**前置条件（硬阻塞，必须先做）**：
+1. **先完成 §5.1 的 P1–P6 参数化改动**（`--fold-set`/`--train_protocol`/`--checkpoint-root`/写保护/折表切换/summary 分母），含单测：默认 `d0` 路径逐位零漂移、v2 折集能正确取十折、旧 `staged_backtest.json` 拒绝覆盖。**未完成前不能开跑。**
+
+**待**用户/评审**裁决的两项**（本 note 不预设答案）：
+1. **C 臂**：作为 §8.2 网格外新增点（显式标偏离、不同表比较），还是放弃（只跑 A/B/D 三臂）？
+2. **范围**：**跑全 19 次**（§8.5 要求「不得只落盘最好的几档」，最完整，算力 19×10 折）**还是只跑 A/B/D 三点**（算力小，但**不满足 §8.4 第 11 条的对照组并列要求**，因缺 `C_batch1_n1` 与另两个外部对照）？
+
+> **注意**：§8.4 第 11 条明确要求「分批族任何结论必须与 3 个外部对照及 `C_batch1_n1` 同时列出；只报分批、或用不同口径的旧数字替代对照，**一律视为未完成**」。因此「只跑 A/B/D」在**取证完整性**上不成立；若要缩小范围，必须同时声明「本次不做 §8.4 第 11 条判定」。**本 note 不替评审做这个取舍。**
+
+**执行步骤（裁决后）**：
+3. 串行、独立 out-root（`fold_set=v2` 时必须非 `logs/walkforward`）、失败即停
+4. 每臂/每点 `--write-ledger`（第三门占用并集需要）
+5. 第四门成本从 `ledger.jsonl` 反算（`side`/`amount`/`commission`/`stamp_tax`/`transfer_fee` 全实测存在）
 
 ## Alternatives considered
 
