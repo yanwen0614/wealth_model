@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -82,7 +83,7 @@ class TestFoldSetV2(unittest.TestCase):
         self.assertEqual(fold.test_start, "2020-10-01")
         self.assertEqual(len(sps.acceptance_fold_names("v2")), 10)
         self.assertEqual(
-            sps.default_out_root("v2", "half_year"), "logs/walkforward_v2_halfyear")
+            sps.default_out_root("v2", "half_year"), "logs/walkforward_v2_halfyear_staged")
         self.assertEqual(
             sps.default_checkpoint_root("v2", "half_year"),
             "logs/walkforward_v2_halfyear")
@@ -211,6 +212,143 @@ class TestSummaryDenominator(unittest.TestCase):
                 (root / "staged_summary.json").read_text(encoding="utf-8"))
         self.assertEqual(summary["missing_folds"], list(ACCEPTANCE_FOLD_NAMES[1:]))
         self.assertEqual(len(summary["missing_folds"]), 7)
+
+
+class TestProtectedEvidenceRoots(unittest.TestCase):
+    """P4 收紧：只读证据根（含任意子目录）fail-closed。"""
+
+    PROTECTED = (
+        "logs/walkforward_v2_halfyear",
+        "logs/walkforward_v2_halfyear_7thr",
+        "logs/walkforward_v2_halfyear_ledger",
+        "logs/walkforward_v2_halfyear_taxstress",
+        "logs/walkforward_v2_halfyear_boardcap3",
+    )
+
+    def test_new_out_root_is_not_any_protected_root(self):
+        out_root = sps.default_out_root("v2", "half_year")
+        self.assertEqual(out_root, "logs/walkforward_v2_halfyear_staged")
+        for protected in self.PROTECTED:
+            self.assertNotEqual(os.path.normcase(str(Path(out_root).resolve())),
+                                os.path.normcase(str(Path(protected).resolve())))
+            self.assertIsNone(sps.protected_root_of(out_root))
+
+    def _assert_rejected(self, root: str, expected_hit: str) -> None:
+        with self.assertRaises(ValueError) as ctx:
+            sps._assert_fold_set_root("v2", root, "half_year")
+        message = str(ctx.exception)
+        self.assertIn("拒绝写入", message)
+        self.assertIn("只读证据根", message)
+        self.assertIn("logs/walkforward_v2_halfyear_staged", message)
+        self.assertIn(expected_hit, message)
+
+    def test_half_year_root_rejected(self):
+        self._assert_rejected("logs/walkforward_v2_halfyear",
+                              "logs/walkforward_v2_halfyear")
+
+    def test_7thr_root_rejected(self):
+        self._assert_rejected("logs/walkforward_v2_halfyear_7thr",
+                              "logs/walkforward_v2_halfyear_7thr")
+
+    def test_ledger_root_rejected(self):
+        self._assert_rejected("logs/walkforward_v2_halfyear_ledger",
+                              "logs/walkforward_v2_halfyear_ledger")
+
+    def test_taxstress_root_rejected(self):
+        self._assert_rejected("logs/walkforward_v2_halfyear_taxstress",
+                              "logs/walkforward_v2_halfyear_taxstress")
+
+    def test_boardcap3_root_rejected(self):
+        self._assert_rejected("logs/walkforward_v2_halfyear_boardcap3",
+                              "logs/walkforward_v2_halfyear_boardcap3")
+
+    def test_subdir_of_half_year_root_rejected(self):
+        self._assert_rejected("logs/walkforward_v2_halfyear/F1",
+                              "logs/walkforward_v2_halfyear")
+
+    def test_subdir_of_7thr_root_rejected(self):
+        self._assert_rejected("logs/walkforward_v2_halfyear_7thr/F3",
+                              "logs/walkforward_v2_halfyear_7thr")
+
+    def test_staged_root_allowed(self):
+        sps._assert_fold_set_root("v2", "logs/walkforward_v2_halfyear_staged", "half_year")
+        self.assertIsNone(sps.protected_root_of("logs/walkforward_v2_halfyear_staged"))
+
+    def test_staged_subdir_allowed(self):
+        sps._assert_fold_set_root(
+            "v2", "logs/walkforward_v2_halfyear_staged/F1", "half_year")
+        self.assertIsNone(
+            sps.protected_root_of("logs/walkforward_v2_halfyear_staged/F1"))
+
+    def test_protected_root_of_exact_sibling(self):
+        # 精确命中各自根（不能因字符串前缀把 _7thr 并进 halfyear）。
+        self.assertEqual(
+            sps.protected_root_of("logs/walkforward_v2_halfyear_7thr"),
+            "logs/walkforward_v2_halfyear_7thr")
+        self.assertEqual(
+            sps.protected_root_of("logs/walkforward_v2_halfyear_7thr/F3"),
+            "logs/walkforward_v2_halfyear_7thr")
+        self.assertEqual(
+            sps.protected_root_of("logs/walkforward_v2_halfyear"),
+            "logs/walkforward_v2_halfyear")
+        self.assertIsNone(sps.protected_root_of("logs/walkforward_v2"))
+
+    def test_sibling_prefix_not_confused(self):
+        # `_staged` 与 `_7thr` 都是 `walkforward_v2_halfyear` 的字符串前缀延伸，
+        # 必须按祖先关系判定，不能把新根当成受保护根。
+        self.assertTrue(os.path.normcase("logs/walkforward_v2_halfyear_staged").startswith(
+            os.path.normcase("logs/walkforward_v2_halfyear")))
+        self.assertIsNone(sps.protected_root_of("logs/walkforward_v2_halfyear_staged"))
+        self.assertEqual(
+            sps.protected_root_of("logs/walkforward_v2_halfyear_7thr/F3"),
+            "logs/walkforward_v2_halfyear_7thr")
+
+
+class TestV2LabelMode(unittest.TestCase):
+    """v2 折集要求 excess 标签口径；d0 保持既有 absolute 缺省（零漂移）。"""
+
+    def _meta_dir(self, root: Path, meta: dict) -> Path:
+        fold_dir = root / "F1"
+        fold_dir.mkdir(parents=True, exist_ok=True)
+        (fold_dir / "preds_meta.json").write_text(
+            json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        return fold_dir / "preds.npz"
+
+    def test_v2_missing_label_mode_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            npz = self._meta_dir(Path(tmp), {"fold": "F1"})
+            with self.assertRaises(ValueError) as ctx:
+                sps._horizon_status(sps.resolve_fold("F1", "v2", "half_year"), npz,
+                                    npz.parent / "best_model.pth", False, fold_set="v2")
+            self.assertIn("label_mode='excess'", str(ctx.exception))
+            self.assertIn("缺该字段", str(ctx.exception))
+
+    def test_v2_absolute_label_mode_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            npz = self._meta_dir(Path(tmp), {"fold": "F1", "label_mode": "absolute"})
+            with self.assertRaises(ValueError) as ctx:
+                sps._horizon_status(sps.resolve_fold("F1", "v2", "half_year"), npz,
+                                    npz.parent / "best_model.pth", False, fold_set="v2")
+            self.assertIn("label_mode='excess'", str(ctx.exception))
+            self.assertIn("absolute", str(ctx.exception))
+
+    def test_v2_excess_label_mode_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            npz = self._meta_dir(Path(tmp), {"fold": "F1", "label_mode": "excess"})
+            status = sps._horizon_status(
+                sps.resolve_fold("F1", "v2", "half_year"), npz,
+                npz.parent / "best_model.pth", False, fold_set="v2")
+        self.assertEqual(status["label_mode"], "excess")
+        self.assertFalse(status["verified"])
+
+    def test_d0_default_path_not_asserted(self):
+        # d0 缺 label_mode 时保持既有 absolute 缺省，不因 v2 断言抛错。
+        with tempfile.TemporaryDirectory() as tmp:
+            npz = self._meta_dir(Path(tmp), {"fold": "F1"})
+            status = sps._horizon_status(sps.resolve_fold("F1"), npz,
+                                         npz.parent / "best_model.pth", False)
+        self.assertEqual(status["label_mode"], "absolute")
+        self.assertFalse(status["verified"])
 
 
 if __name__ == "__main__":

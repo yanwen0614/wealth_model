@@ -15,18 +15,21 @@
 
 - ``d0``（默认）+ ``expanding``：既有 D0 八折行为，产物根 ``logs/walkforward``；
 - ``v2`` + ``expanding``：v2 十折，产物根 ``logs/walkforward_v2``；
-- ``v2`` + ``half_year``：v2 十折半年训练协议，产物根 ``logs/walkforward_v2_halfyear``，
+- ``v2`` + ``half_year``：v2 十折半年训练协议，**产物根**
+  ``logs/walkforward_v2_halfyear_staged``（独立根，不与只读证据根混放）；
   权重根 ``logs/walkforward_v2_halfyear``、预测缓存通常在
   ``logs/walkforward_v2_halfyear_fullcalendar``（用 ``--preds`` 显式指向）。
 
-写入前有三道保护：目标 ``staged_backtest.json`` 已存在即拒绝；产物根与折集身份
-不符即拒绝；D0 八折既有分批产物只在显式 ``--allow-overwrite`` 时才允许覆盖（并打印警告）。
+写入前有四道保护：只读证据根（:data:`PROTECTED_OUTPUT_ROOTS` 及其任意子目录）
+一律拒绝；目标 ``staged_backtest.json`` 已存在即拒绝；产物根与折集身份不符即拒绝；
+D0 八折既有分批产物只在显式 ``--allow-overwrite`` 时才允许覆盖（并打印警告）。
 
 用法：
   uv run --project . python -m scripts.research.staged_policy_sweep --fold F1
   uv run --project . python -m scripts.research.staged_policy_sweep --fold F1 --only A_N3_k3_equal
   uv run --project . python -m scripts.research.staged_policy_sweep --fold F1 --fold-set v2 \
       --train_protocol half_year --checkpoint-root logs/walkforward_v2_halfyear \
+      --out-root logs/walkforward_v2_halfyear_staged \
       --preds logs/walkforward_v2_halfyear_fullcalendar/F1/preds.npz
 """
 
@@ -34,9 +37,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -94,12 +98,15 @@ from scripts.research.walkforward_folds_v2 import (
 __all__ = [
     "DEFAULT_CHECKPOINT_ROOT",
     "FOLD_SETS",
+    "PROTECTED_OUTPUT_ROOTS",
+    "STAGED_OUT_ROOT_HALF_YEAR_V2",
     "acceptance_fold_names",
     "assert_writable_target",
     "build_grid",
     "default_checkpoint_root",
     "default_out_root",
     "is_legacy_d0_staged_artifact",
+    "protected_root_of",
     "resolve_fold",
     "run_staged_fold",
     "run_strategy",
@@ -128,6 +135,16 @@ CHECKPOINT_ROOT_BY_FOLD_SET: dict[str, str] = {
 HALF_YEAR_ROOT_BY_FOLD_SET: dict[str, str] = {
     "v2": "logs/walkforward_v2_halfyear",
 }
+# half_year 的**写产物**根：与只读权重/证据根 ``logs/walkforward_v2_halfyear`` 分离。
+STAGED_OUT_ROOT_HALF_YEAR_V2 = "logs/walkforward_v2_halfyear_staged"
+# 只读证据根（主仓已存在十折冻结产物）：任何层级都不得写入（含子目录）。
+PROTECTED_OUTPUT_ROOTS: tuple[str, ...] = (
+    "logs/walkforward_v2_halfyear",
+    "logs/walkforward_v2_halfyear_7thr",
+    "logs/walkforward_v2_halfyear_ledger",
+    "logs/walkforward_v2_halfyear_taxstress",
+    "logs/walkforward_v2_halfyear_boardcap3",
+)
 # D0 八折已有的分批产物（受保护，不允许被默认覆盖）。
 D0_LEGACY_STAGED_FOLDS: tuple[str, ...] = tuple(f"F{i}" for i in range(1, 9))
 
@@ -165,15 +182,23 @@ def acceptance_fold_names(fold_set: str = "d0") -> tuple[str, ...]:
 
 
 def default_out_root(fold_set: str = "d0", train_protocol: str = "expanding") -> str:
-    """折集 + 协议对应的默认产物根（与 walkforward_eval 的根布局一致）。"""
+    """折集 + 协议对应的默认**写产物**根。
+
+    ``v2`` + ``half_year`` 使用独立根 ``logs/walkforward_v2_halfyear_staged``：
+    ``logs/walkforward_v2_halfyear*`` 是只读权重/证据根（见 ``PROTECTED_OUTPUT_ROOTS``）。
+    """
     if fold_set == "v2" and train_protocol == "half_year":
-        return HALF_YEAR_ROOT_BY_FOLD_SET["v2"]
+        return STAGED_OUT_ROOT_HALF_YEAR_V2
     return DEFAULT_OUT_ROOT_BY_FOLD_SET[fold_set]
 
 
 def default_checkpoint_root(fold_set: str = "d0",
                             train_protocol: str = "expanding") -> str:
-    """折集 + 协议对应的默认权重根（``<root>/<fold>/run_s42/best_model.pth``）。"""
+    """折集 + 协议对应的默认**权重读根**（只读，不承载本脚本产物）。
+
+    ``<root>/<fold>/run_s42/best_model.pth`` 只被读取用于谱系记录与 horizon 自证；
+    half_year 的权重在 ``logs/walkforward_v2_halfyear``（与写产物根分离）。
+    """
     if fold_set == "v2" and train_protocol == "half_year":
         return HALF_YEAR_ROOT_BY_FOLD_SET["v2"]
     return CHECKPOINT_ROOT_BY_FOLD_SET[fold_set]
@@ -188,6 +213,48 @@ def _same_dir(left: str | Path, right: str | Path) -> bool:
         return left_path.resolve() == right_path.resolve()
     except OSError:
         return False
+
+
+def _comparison_key(path: str | Path) -> str:
+    """跨平台比较键：``resolve`` 后统一大小写（Windows）与分隔符（``normcase``）。"""
+    resolved = Path(path).resolve()
+    return os.path.normcase(str(resolved))
+
+
+def _is_within(path: str | Path, root: str | Path) -> bool:
+    """``path`` 是否等于 ``root`` 或位于其下（按 resolve 后的祖先关系判定）。
+
+    不使用字符串前缀比较：``logs/walkforward_v2_halfyear`` 是
+    ``logs/walkforward_v2_halfyear_7thr`` 的字符串前缀，前缀判定会误伤兄弟目录。
+    """
+    path_key, root_key = _comparison_key(path), _comparison_key(root)
+    if path_key == root_key:
+        return True
+    try:
+        relative = os.path.relpath(path_key, root_key)
+    except ValueError:  # 跨盘符（Windows）
+        return False
+    return relative != os.pardir and not relative.startswith(os.pardir + os.sep)
+
+
+def protected_root_of(path: str | Path) -> str | None:
+    """命中只读证据根（含其任意子目录）时返回该根，否则 ``None``。"""
+    for root in PROTECTED_OUTPUT_ROOTS:
+        if _is_within(path, root):
+            return root
+    return None
+
+
+def _assert_not_protected_root(fold_set: str, out_root: str | Path,
+                               train_protocol: str) -> None:
+    """第一道：只读证据根及其任意子目录一律拒绝（fail-closed，不因 --allow-overwrite 放开）。"""
+    hit = protected_root_of(out_root)
+    if hit is None:
+        return
+    raise ValueError(
+        f"拒绝写入：产物根 {out_root} 位于只读证据根 {hit} 之内（或其本身），"
+        f"该根下的十折冻结产物不得覆盖；"
+        f"请改用 {default_out_root(fold_set, train_protocol)}")
 
 
 def _looks_like_half_year_root(path: str | Path) -> bool:
@@ -211,10 +278,12 @@ def _assert_fold_set_root(fold_set: str, out_root: str | Path,
                           train_protocol: str = "expanding") -> None:
     """第二道：产物根不得跨折集/协议（v2 不得写 D0 根，D0 不得写任何 v2 根）。
 
-    复用 :func:`protocol_identity.assert_out_root_writable` 的目录名/根级语义：
+    先过只读证据根保护（含子目录），再复用
+    :func:`protocol_identity.assert_out_root_writable` 的目录名/根级语义：
     ``expanding`` 拒绝带 half_year 标识的根；``half_year`` 拒绝折集自己的 expanding 根。
     """
-    v2_roots = (DEFAULT_OUT_ROOT_BY_FOLD_SET["v2"], *HALF_YEAR_ROOT_BY_FOLD_SET.values())
+    _assert_not_protected_root(fold_set, out_root, train_protocol)
+    v2_roots = (DEFAULT_OUT_ROOT_BY_FOLD_SET["v2"], STAGED_OUT_ROOT_HALF_YEAR_V2)
     if fold_set == "v2":
         if _is_walkforward_d0_root(out_root):
             raise ValueError(
@@ -392,17 +461,40 @@ def _reference_peak_holdings(cache: dict, parquet: str, **kwargs: Any) -> int:
     return peak_holdings(outcome.result.account_snapshots)
 
 
+def _assert_v2_label_mode(meta: Mapping[str, Any], npz: Path) -> None:
+    """v2 折集的预测缓存必须是 ``label_mode="excess"`` 口径。
+
+    v2 十折的训练/推理产物统一用 excess 标签（``walkforward_train --label_mode excess``
+    默认）；若按 ``absolute`` 解释，``true_ret`` 与基准超额口径错位，属身份错配，
+    fail-closed 而不是静默降级。
+    """
+    recorded = meta.get("label_mode")
+    if recorded is None:
+        raise ValueError(
+            f"v2 折集要求预测缓存声明 label_mode='excess'，但 {npz.parent} 的 "
+            f"preds_meta.json 缺该字段；请确认用的是 v2 折集的推理产物")
+    if str(recorded) != "excess":
+        raise ValueError(
+            f"v2 折集要求 label_mode='excess'，实际 {recorded!r}（{npz.parent}）；"
+            f"v2 的 true_ret 是截面超额口径，不能按其他标签模式解释")
+
+
 def _horizon_status(fold: Fold, npz: Path, checkpoint: Path,
-                    verify: bool) -> dict[str, Any]:
+                    verify: bool, *, fold_set: str = "d0") -> dict[str, Any]:
     """确定本次使用的 horizon 自证口径（不重复跑整套 dataset 重建）。
 
     ``walkforward_eval`` 已把 ``label_mode`` 与 ``verified_horizon`` 写进
     ``preds_meta.json``；此处沿用该记录，只有缺失且 checkpoint 在场时才重跑自证。
+
+    ``fold_set="v2"`` 时额外要求 ``label_mode="excess"``（身份错配即 raise）；
+    ``d0`` 保持既有 ``absolute`` 缺省与不校验语义（零漂移）。
     """
     meta_path = npz.parent / "preds_meta.json"
     meta: dict[str, Any] = {}
     if meta_path.is_file():
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if fold_set == "v2":
+        _assert_v2_label_mode(meta, npz)
     label_mode = str(meta.get("label_mode", "absolute"))
     verified = (bool(meta.get("verified"))
                 and meta.get("verified_horizon") == PREDICTED_HORIZON)
@@ -453,7 +545,8 @@ def run_staged_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     # --checkpoint-root 才改用该根；preds_meta.json 里的 checkpoint 优先级最高。
     legacy_checkpoint = (Path(resolved_out_root) / fold.name / "run_s42" / "best_model.pth"
                          if checkpoint_root is None else Path(checkpoint))
-    horizon_status = _horizon_status(fold, npz, legacy_checkpoint, verify_horizon)
+    horizon_status = _horizon_status(fold, npz, legacy_checkpoint, verify_horizon,
+                                    fold_set=fold_set)
 
     from backtest.cnn_adapter.cache import load_prediction_cache
 
@@ -624,7 +717,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--parquet", default=DEFAULT_PARQUET)
     p.add_argument("--out-root", default=None,
                    help="产物根；缺省按折集/协议取 d0=logs/walkforward、"
-                        "v2=logs/walkforward_v2、v2+half_year=logs/walkforward_v2_halfyear")
+                        "v2=logs/walkforward_v2、"
+                        "v2+half_year=logs/walkforward_v2_halfyear_staged")
     p.add_argument("--preds", default=None)
     p.add_argument("--index-dir", default=None)
     p.add_argument("--only", default=None, help="只跑一个策略名（调试用）")
