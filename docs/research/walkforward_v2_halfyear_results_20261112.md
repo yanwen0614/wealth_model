@@ -1,14 +1,16 @@
 # v2 折集 × half_year 训练协议：十折完整日历结果（2026-11-12）
 
 > 产物根：`logs/walkforward_v2_halfyear/`（训练 + 回测）、`logs/walkforward_v2_halfyear_fullcalendar/`（推理）、
-> `logs/walkforward_v2_halfyear_7thr/`（预注册七点阈值回测，只回测不重训）
+> `logs/walkforward_v2_halfyear_7thr/`（预注册七点阈值回测，只回测不重训）、
+> `logs/walkforward_v2_halfyear_ledger/`（判据 #3 的逐笔 ledger，主档参数重跑回测）
 > 判据来源：`docs/research/walkforward_prereg_v2_20261109.md`（§5 十条判据，折集 `v2`）
 > 证据归档：`D:\code\cnn_evidence\halfyear_10fold_20261112\`（十折训练/推理/回测全量，含 `MANIFEST.md`、`SHA256SUMS.csv`）、
 > `D:\code\cnn_evidence\halfyear_7thr_20261112\`（七点阈值回测，含 `input_identity.csv`、`MANIFEST.md`、`SHA256SUMS.csv`）
 >
-> **本文所有数值都是账面代理口径**（#1 = 账面 NAV 收益、#3 = `peak_holdings` positions 计数），
-> **不是**正式 #1（税后真实资金预算）也**不是**正式 #3（`ExecutionOccupancy` 占用并集）。
-> 逐条边界见 §7。
+> **#1 仍是账面代理口径**（账面 NAV 收益），**不是**正式 #1（税后真实资金预算）；
+> **#3 的 `ExecutionOccupancy` 占用并集已在 half_year 十折上实测**（§4.5，逐折 `ledger.jsonl`，
+> 并集峰值 10、超限状态 0），但 `validity="ok"` 只证明该份 ledger 自身结构完整，
+> **不**证明它覆盖了全部交易日/全部策略事件。逐条边界见 §7。
 >
 > **#7 / #8 / #9 的输入口径**：三项在预注册里绑定冻结的局部阈值输入
 > （#7/#9 = 局部带 `{595,598,600,602,605}`；#8 = 7 阈值 `{590,595,598,600,602,605,610}`）。
@@ -30,6 +32,7 @@
 | 账面联合通过 | **6/10**（F1/F2/F4/F5/F8/F9；未过 F3/F6/F7/F10）；`c4_pass_folds=6`、`c4_ok=false` |
 | 退市股归零敏感性通过 | **5/10**（F8 的 #2 由正转负） |
 | 门槛 | `min_pass_folds=8`、`max_negative_excess_folds=3` |
+| #3 占用并集（十折 ledger） | **并集峰值 10/10 折 = 10、超限状态 10/10 折 = 0**（见 §4.5；F4 有 6 个 `union≠positions`，权益确非零） |
 | 执行门禁 | `st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`、`formal_execution_gate_passed=false`（10/10 折） |
 | #7 邻域同号 | **不满足**：预注册七点输入实测 **8/10** 折带内同号；不同号折 = **F3、F10** |
 | #8 排名 Spearman | **不满足**：预注册七点输入（留一法 + 平均秩）十折均值 **−0.066005**（门槛 ≥0.5；10/10 折有定义、无未定义折） |
@@ -134,7 +137,7 @@
 |---|---|---|---|---|
 | 1 | 单折税后收益 ≥ 0 | 10/10 | 账面收益非负 **7/10**（F3 −27.5734%、F6 −24.2084%、F7 −45.5783%）；20% 毛股息静态上界下仍 7/10 | **不满足**（账面代理已 7/10；税后路径未重跑） |
 | 2 | 单折超额 > 0 | 10/10 | **6/10**（F3/F6/F7/F10 为负） | **不满足** |
-| 3 | 单折并集峰值持仓 ≤ 10 | 10/10 | `peak_holdings` **10/10 ≤ 10**（均为 10） | 代理满足；**并集口径未测**（十折无逐笔 ledger） |
+| 3 | 单折并集峰值持仓 ≤ 10 | 10/10 | 十折逐笔 `ledger.jsonl` 重建 `ExecutionOccupancy` 并集：并集峰值 **10/10 折 = 10**、超限状态 **10/10 折 = 0**（详见 §4.5）；`peak_holdings` positions 计数同为 10 | **并集口径实测满足**（覆盖完整性仍为弱代理，见 §4.5） |
 | 4 | 联合通过折数 ≥ 8 | ≥8 | **6/10**（`c4_pass_folds=6`、`c4_ok=false`） | **不满足** |
 | 5 | 负超额折数 ≤ 3 | ≤3 | **4 折**（F3/F6/F7/F10；`c5_negative_excess_folds=4`） | **不满足** |
 | 6 | 剔除最高超额折后均值 > 0 | >0 | **+0.153512**（剔除 F5 的 +82.0787pp 后 9 折算术均值） | 满足（`c6_ok=true`，基于账面超额） |
@@ -292,7 +295,7 @@ target 口径 #7 粗网格诊断逐折（邻域 = `target_size∈{80,100,120}` �
 |---|---|---|---|---|
 | 1 | 单折税后收益 ≥ 0 | 10/10 | 账面非负 **4/10**（F1/F2/F5/F10 为正，其余 6 折为负） | 不满足 |
 | 2 | 单折超额 > 0 | 10/10 | **5/10**（F1/F6/F7/F8/F10 为负） | 不满足 |
-| 3 | 单折并集峰值持仓 ≤ 10 | 10/10 | `peak_holdings` 10/10 ≤ 10 | 代理满足；并集未测 |
+| 3 | 单折并集峰值持仓 ≤ 10 | 10/10 | `peak_holdings` 10/10 ≤ 10 | 代理满足；**rolling 变体无逐笔 ledger，并集未测**（`--write-ledger` 只在 primary 主档落盘） |
 | 4 | 联合通过折数 ≥ 8 | ≥8 | **2/10**（F2/F5；`c4_pass_folds=2`） | 不满足 |
 | 5 | 负超额折数 ≤ 3 | ≤3 | **5**（`c5_negative_excess_folds=5`） | 不满足 |
 | 6 | 剔除最高超额折后均值 > 0 | >0 | **−0.074040** | 不满足 |
@@ -337,6 +340,10 @@ rolling 口径逐折（`primary.rolling`，`top_n=10`）：
   （直接读 `grid.target` 的 7 个 `excess`，自行做留一法平均秩 Spearman）。
   #8 均值两侧同为 −0.0660045757；#9 最大极差同为 0.09450257405344553；
   #7 不同号折两侧同为 F3/F10。主参数点 `annual`/`excess` 与 half_year 主档十折逐位相同。
+- #3 并集（§4.5）由两条路径交叉核对：本会话对十折逐折重跑
+  `scripts.research.c3_union_from_ledger`，与各折目录内 `ledger.jsonl.c3.json` 的
+  `validity` / `event_count` / 三口径 `n_states` / `peak_union` /
+  `n_union_gt_max_holdings` / `n_union_ne_positions` **逐字段相同**（10 折）。
 
 ### 4.4 `#1` 税后上界（20% 毛股息静态扣款情景，不改账面数值）
 
@@ -359,16 +366,125 @@ rolling 口径逐折（`primary.rolling`，`top_n=10`）：
 该上界下 `#1` 仍为 **7/10**（F3/F6/F7 为负），`#2` 仍为 6/10，联合仍为 6/10。
 这只能表述为「该静态上界不改变账面代理判决」，**不是**税后路径重跑。
 
+### 4.5 判据 #3 的占用并集实测（half_year 十折）
+
+**产物与命令**：`logs/walkforward_v2_halfyear_ledger/F1..F10/`，由
+
+```powershell
+$env:PYTHONPATH='.'
+$py = 'D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe'
+foreach ($f in 'F1'..'F10') {
+    & $py -B -m scripts.research.walkforward_eval --fold $f --backtest `
+        --preds "logs/walkforward_v2_halfyear_fullcalendar/$f/preds.npz" `
+        --fold-set v2 --train_protocol half_year `
+        --out-root logs/walkforward_v2_halfyear_ledger `
+        --thresholds 600 --write-ledger
+}
+```
+
+生成，台账 `tmp/halfyear_ledger_run.tsv`（十折 `bt` 行 **全部 `exit=0`**，F10 12:05:32 完成）。
+**这是一份新台账**，与原 18 点主链路的 `tmp/halfyear_ledger.tsv` 不同文件；后者 F1 的 `bt`
+仍是 `exit=1`（见 §7 边界 7 / 边界 11），本次**不补写、不改写**那行。
+`--write-ledger` **只对 primary 主档**落 `ledger.jsonl`；`thresholds == [600]`、
+`primary_threshold == 600`（`target_size=100`、`sell_buffer=500`），即主档参数。
+每折目录另有 `backtest.json` 与 `ledger.jsonl.c3.json`（`c3_union_from_ledger` 的 JSON 输出）。
+
+占用定义与 `backtest/cnn_adapter/occupancy.py` `ExecutionOccupancy` 一致：
+
+```
+occupied = {code : positions[code] > 0} ∪ {code : locked[code] > 0}
+         ∪ {instrument_id : unlisted_entitlements[*].shares > 0}
+```
+
+三个口径分别统计（`row_post_state` = 逐事件 `post_state`；`all_states_pre_post` = 展开 `pre_state`；
+`daily_decision` = 当日最后一条非 snapshot 事件的 `post_state`，当日无订单时退回首条 snapshot）。
+
+**十折结果**（行口径为主，与 `ledger.jsonl.c3.json` 逐字段核对一致）：
+
+| 折 | validity | 事件 | 决策状态 | 期数 | 并集峰值（三口径） | 超限状态（三口径） | union≠positions（row / pre+post / daily） |
+|---|---|---:|---:|---:|---|---|---|
+| F1 | ok | 594 | 122 | 117 | 10 / 10 / 10 | 0 / 0 / 0 | 0 / 0 / 0 |
+| F2 | ok | 582 | 128 | 123 | 10 / 10 / 10 | 0 / 0 / 0 | 0 / 0 / 0 |
+| F3 | ok | 720 | 123 | 118 | 10 / 10 / 10 | 0 / 0 / 0 | 0 / 0 / 0 |
+| **F4** | ok | 703 | 128 | 123 | 10 / 10 / 10 | 0 / 0 / 0 | **6 / 12 / 1** |
+| F5 | ok | 702 | 123 | 118 | 10 / 10 / 10 | 0 / 0 / 0 | 0 / 0 / 0 |
+| F6 | ok | 650 | 127 | 122 | 10 / 10 / 10 | 0 / 0 / 0 | 0 / 0 / 0 |
+| F7 | ok | 478 | 122 | 117 | 10 / 10 / 10 | 0 / 0 / 0 | 0 / 0 / 0 |
+| F8 | ok | 833 | 127 | 122 | 10 / 10 / 10 | 0 / 0 / 0 | 0 / 0 / 0 |
+| F9 | ok | 704 | 122 | 117 | 10 / 10 / 10 | 0 / 0 / 0 | 0 / 0 / 0 |
+| F10 | ok | 680 | 130 | 125 | 10 / 10 / 10 | 0 / 0 / 0 | 0 / 0 / 0 |
+
+**F4 的 6 个 `union≠positions` 状态**（全部集中在 2022-07-07 的 `row[381]`–`row[386]` 的 `post_state`）：
+
+| label | positions | locked | entitlements | union |
+|---|---:|---:|---:|---:|
+| row[381] | 8 | 0 | 1 | 9 |
+| row[382] | 8 | 0 | 1 | 9 |
+| row[383] | 7 | 0 | 1 | 8 |
+| row[384] | 7 | 0 | 1 | 8 |
+| row[385] | 8 | 1 | 1 | 9 |
+| row[386] | 8 | 1 | 1 | 9 |
+
+明细：`unlisted_entitlements` 中 `shares>0` 的唯一项是
+`walkforward-F4:dividend:20618:share-ex:2022-07-07` → `instrument_id=300861.SZ, shares=240.0`
+（未上市送转权益，不在 `positions` 也不在 `locked`）。因此该权益使并集比 positions 多 1 只，
+**并集口径确实未退化为 positions 口径**；计入后峰值仍为 10、超限状态 0。
+（`row[385]/row[386]` 的 `locked` 非零项为 `603612.SH 3400.0`，但它同时也在 `positions` 中，
+所以 union 只比 positions 多出权益那 1 只。）
+
+**主档行为一致性**：十折 `logs/walkforward_v2_halfyear_ledger/F<n>/backtest.json` 的
+`primary.target` 与 `logs/walkforward_v2_halfyear/F<n>/backtest.json` 的 `primary.target`
+**逐折 36 个 key 全部相等**（10/10，零差异）——加 `--write-ledger` 未改变回测行为。
+
+**覆盖代理**（弱证据，不是完整覆盖证明）：
+
+| 折 | ledger 日历日 | 声明窗内 ledger 日 | 声明 test 窗 `n_days` | 决策状态数 | 回测 `periods` |
+|---|---:|---:|---:|---:|---:|
+| F1 | 122 | 118 | 118 | 122 | 117 |
+| F2 | 128 | 124 | 124 | 128 | 123 |
+| F3 | 123 | 119 | 119 | 123 | 118 |
+| F4 | 128 | 124 | 124 | 128 | 123 |
+| F5 | 123 | 119 | 119 | 123 | 118 |
+| F6 | 127 | 123 | 123 | 127 | 122 |
+| F7 | 122 | 118 | 118 | 122 | 117 |
+| F8 | 127 | 123 | 123 | 127 | 122 |
+| F9 | 122 | 118 | 118 | 122 | 117 |
+| F10 | 130 | 126 | 126 | 130 | 125 |
+
+每折 ledger 覆盖的交易日 = 声明窗 `n_days` **+ 4**：多出 **1 个 test 窗前一交易日**
+（如 F1 的 2020-09-30，作决策上下文）与 **3 个 test 窗后的结算缓冲交易日**
+（如 F1 的 2021-04-01/04-02/04-06）。逐折实测：`[start, end]` 内的 ledger 日历日数
+**恰等于** `test_window_actual.n_days`（10/10 折），即声明窗内每个交易日都有 ledger 记录。
+决策状态数等于 ledger 覆盖的日历日数，且均 ≥ 回测 `periods`（`periods = n_days − 1`）。
+
+**边界（逐条）**：
+
+- `validity="ok"` 只证明**该份 ledger 自身结构完整**（三 bucket 齐备、`shares` 有限非负），
+  **不**证明 ledger 覆盖了全部交易日 / 全部策略事件；峰值只是**给定该覆盖范围**的条件性统计。
+- 「声明窗内 ledger 日历日数 == `n_days`」与「决策状态数 ≥ 回测期数」都只是**弱覆盖代理**，
+  不是完整覆盖证明：前者只核对日期集合，不能证明某个交易日内的事件（提交/成交/拒单等）
+  被完整记录，也不能证明窗口外不存在被漏记的策略事件。
+- **峰值恰为 10 不构成通过**；判据 #3 要求的是**超限状态数 = 0**（本表中三口径均 0）。
+- 本节 #3 结论**仅覆盖 half_year 十折、主档参数 `threshold=600`、`target_size=100`、
+  `sell_buffer=500`**；rolling（`top_n`）变体不落 ledger，不在本节范围内。
+- 本节**不改变 #4 = 6/10**：联合通过数由 #1/#2 的账面代理口径决定，不依赖 #3 的并集口径。
+
+**结论**：这解除了此前「#3 并集口径在 half_year 十折上结构性不可重建」的缺口 ——
+十折并集峰值均为 10、超限状态均为 0，且 F4 提供了权益非零、并集真正大于 positions 的非退化证据。
+但**不等于**正式验收通过：`#4` 仍为 6/10（门槛 8/10），正式 #1（税后真实资金预算）、
+`#10` 因果性、ST / 行业 PIT / 税务门禁均未解除，覆盖完整性仍只是弱代理。
+
 ---
 
 ## 5. 双口径进度
 
 | 口径 | 通过折数 | 通过折 | 说明 |
 |---|---:|---|---|
-| 账面代理 | **6/10** | F1 F2 F4 F5 F8 F9 | 非正式判据（#1 账面、#3 positions 计数） |
+| 账面代理 | **6/10** | F1 F2 F4 F5 F8 F9 | 非正式判据（#1 账面；#3 已用十折 ledger 实测并集，见 §4.5） |
 | 退市股归零敏感性 | **5/10** | F1 F2 F4 F5 F9 | F8 的年化超额由 +11.8673pp 转 −13.3037pp（#2 翻负），#1 仍为正 |
 
-两个口径都**不是**正式判据：正式 #1（税后真实资金预算）与正式 #3（`ExecutionOccupancy` 并集）均未测。
+两个口径都**不是**正式判据：正式 #1（税后真实资金预算）仍**未测**；正式 #3 已用 half_year 十折逐笔
+`ledger.jsonl` 重建（§4.5，超限状态 0），但该节的覆盖完整性仍是弱代理（见 §4.5 与 §7 边界 4）。
 「归零敏感性」只改变期末一期 stale 持仓的估值取值方式，不是可执行路径重跑。
 
 ---
@@ -408,9 +524,9 @@ rolling 口径逐折（`primary.rolling`，`top_n=10`）：
 
 ## 7. 边界声明（逐条）
 
-1. **全部数值是账面代理口径**。`#1` 用的是账面 NAV 收益（`dividend_tax_status="pretax"`），
-   `#3` 用的是 `AccountSnapshot.positions` 计数（`peak_holdings`）。正式 `#1`（税后真实资金预算）
-   与正式 `#3`（`ExecutionOccupancy` 占用并集）**均未测量**。
+1. **`#1` 仍是账面代理口径**：用的是账面 NAV 收益（`dividend_tax_status="pretax"`），
+   正式 `#1`（税后真实资金预算）**未测量**。`#3` 的并集口径已在十折实测（§4.5），
+   但其覆盖完整性未证明（见边界 4）。
 2. **税后年化只是 20% 毛股息上界静态情景**，不是税后路径重跑。换算式
    `after_tax_total = total_return − 0.20·gross_cash_dividends_paid/nav_baseline`、
    `after_tax_annual = (1+after_tax_total)^(242/periods) − 1`。该上界下 #1 仍为 7/10，不改变本文任何判定。
@@ -418,9 +534,12 @@ rolling 口径逐折（`primary.rolling`，`top_n=10`）：
 3. **门禁未解除**：十折 `st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`、
    `formal_execution_gate_passed=false`。ST / 行业 PIT / 税务门禁**未解除**。
    `st_filter={"enabled": false}`（策略层 ST 过滤未启用）。
-4. **`#3` 只有 `peak_holdings`（positions 口径）**，`ExecutionOccupancy` 并集**未在十折上重建**；
-   half_year 十折没有任何逐笔 ledger 产物。唯一有 ledger 的是 expanding F10 单折
-   （`D:\code\cnn_wt_batch\logs\gate1\A_baseline_v2\ledger.jsonl`），不可跨折外推。
+4. **`#3` 的并集口径已在 half_year 十折实测，但覆盖完整性未证明**：十折
+   `logs/walkforward_v2_halfyear_ledger/F<n>/ledger.jsonl` 经 `scripts.research.c3_union_from_ledger`
+   重建的 `ExecutionOccupancy` 并集峰值为 10、超限状态 0（§4.5）。这解除了此前「十折无逐笔 ledger、
+   并集口径结构性不可重建」的缺口，但 `validity="ok"` 只证明**该份 ledger 自身结构完整**，
+   **不**证明它覆盖了全部交易日/全部策略事件；「决策状态数 ≥ 回测期数」只是弱覆盖代理。
+   rolling 变体（`top_n`）不落 ledger，其 #3 仍只有 `peak_holdings`。
 5. **`#10` 因果性未正式宣告**：`summary.json` 只写 `c10_causality="见 tests（本脚本不判定）"`。
    本文不声称因果性通过。
 6. **F8 依赖退市股陈旧估值**：`002089.SZ` 476,000 股 @ 0.24 = 114,240 元（期末 NAV 的 9.7654%）
@@ -482,6 +601,26 @@ foreach ($f in 'F1','F2','F3','F4','F5','F6','F7','F8','F9','F10') {
     --out-root <独立 out-root，内含 F1..F10/backtest.json 副本>
 ```
 
+判据 #3 的逐笔 ledger（**只回测不重训**，主档参数）由 `tmp/ledger_all.ps1` 驱动，
+台账 `tmp/halfyear_ledger_run.tsv`：
+
+```powershell
+$env:PYTHONPATH='.'
+$py = 'D:\code\cnn_full_20260905\cnn\.venv\Scripts\python.exe'
+foreach ($f in 'F1','F2','F3','F4','F5','F6','F7','F8','F9','F10') {
+    & $py -B -m scripts.research.walkforward_eval --fold $f --backtest `
+        --preds "logs/walkforward_v2_halfyear_fullcalendar/$f/preds.npz" `
+        --fold-set v2 --train_protocol half_year `
+        --out-root logs/walkforward_v2_halfyear_ledger `
+        --thresholds 600 --write-ledger
+}
+# 逐折并集校验（只读 ledger）
+foreach ($f in 'F1'..'F10') {
+    & $py -B -m scripts.research.c3_union_from_ledger `
+        --ledger "logs/walkforward_v2_halfyear_ledger/$f/ledger.jsonl"
+}
+```
+
 ---
 
 ## 9. 证据归档
@@ -537,3 +676,17 @@ foreach ($f in 'F1','F2','F3','F4','F5','F6','F7','F8','F9','F10') {
 - 七点产物与原 18 点产物的 `primary.target`（`threshold=600`）**逐 key 相等**（10/10，每折 36 个 key）；
   两份 `backtest.json` 的字节哈希不同（`grid.target` 由 18 行变 7 行），原 18 点产物与
   `logs/walkforward_v2_halfyear/summary.json` **未被覆盖或改写**。
+
+### 9.2 判据 #3 的十折 ledger 产物（未归档）
+
+`logs/walkforward_v2_halfyear_ledger/F1..F10/`，每折三件：
+
+| 内容 | 文件 | 份数 | 说明 |
+|---|---|---:|---|
+| 逐笔事件流水 | `ledger.jsonl` | 10 | 1.26–6.14 MB/折；事件 478–833 条 |
+| 回测报告 | `backtest.json` | 10 | `primary.target` 与主档逐 key 相等（10/10，每折 36 key） |
+| #3 校验输出 | `ledger.jsonl.c3.json` | 10 | `c3_union_from_ledger` 的 JSON 报告 |
+
+台账 `tmp/halfyear_ledger_run.tsv`（十折 `bt` 行全 `exit=0`，F1 11:13:09 → F10 12:05:32）。
+**该目录尚未复制到 `D:\code\cnn_evidence\` 归档**；源产物在 `logs/` 下完整保留，
+`ledger.jsonl` 由 `preds.npz` + 主档参数可重新生成。

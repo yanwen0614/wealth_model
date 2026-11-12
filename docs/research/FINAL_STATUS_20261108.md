@@ -1013,7 +1013,9 @@ v2 的因果性审计见 `causality_audit_v2_20261109.md`：**19 项检查覆盖
 
 - objective 验收标准第 3 条要求的「半年训练 + early stop + 半年测试」协议**已实际跑完十折**：
   训练窗逐折恰 6 个月（`half_year_train_start(train_end)` 派生，`half_year_ok=10/10`），
-  产物根 `logs/walkforward_v2_halfyear/`（训练 + 回测）与 `logs/walkforward_v2_halfyear_fullcalendar/`（推理）。
+  产物根 `logs/walkforward_v2_halfyear/`（训练 + 回测）与 `logs/walkforward_v2_halfyear_fullcalendar/`（推理）；
+  判据 #3 的占用并集用 `logs/walkforward_v2_halfyear_ledger/`（主档参数 `--thresholds 600 --write-ledger`
+  逐折重跑回测，十折 `ledger.jsonl`）。
 - **账面代理口径联合通过 6/10，未达 8/10 → 该条未通过**。`missing_folds=[]`、`complete=true`、
   `c4_pass_folds=6`、`c4_ok=false`；未通过折为 **F3/F6/F7/F10**（expanding 为 F3/F6/F8/F10）。
 - 逐折账面年化 / 年化超额：F1 +39.2162% / +22.3094pp、F2 +69.7466% / +78.9372pp、
@@ -1021,7 +1023,12 @@ v2 的因果性审计见 `causality_audit_v2_20261109.md`：**19 项检查覆盖
   F6 −24.2084% / −5.6989pp、F7 −45.5783% / −37.4893pp、F8 +36.5034% / +11.8673pp、
   F9 +20.5803% / +37.6749pp、F10 +35.2497% / −5.6346pp。
 - 判据实测（target 口径）：#4 **6/10** 不满足；#5 负超额 **4 折**（门槛 ≤3）不满足；
-  #6 剔除最佳折后均值 **+0.153512** 满足；#3 只有 `peak_holdings`（positions 计数）。
+  #6 剔除最佳折后均值 **+0.153512** 满足；**#3 并集口径已用十折逐笔 ledger 实测：并集峰值 10、
+  超限状态 0**（`logs/walkforward_v2_halfyear_ledger/F1..F10/ledger.jsonl`，主档参数
+  `--thresholds 600 --write-ledger`；F4 有 6 个 `union≠positions` 状态，`unlisted_entitlements`
+  非零即 `300861.SZ 240 股`，故并集未退化为 positions 口径）。
+  边界：`validity="ok"` 只证明该份 ledger 结构完整，**不**证明覆盖全部交易日/事件；
+  「决策状态数 ≥ 期数」只是弱覆盖代理。详见结果文档 §4.5。
 - **#7/#8/#9 已用预注册七点阈值输入实测**（`logs/walkforward_v2_halfyear_7thr/F1..F10/backtest.json`，
   `--thresholds 590 595 598 600 602 605 610`、固定 `target_size=100`，只回测不重训，`preds` 与主档同源）：
   - **#7 邻域同号（局部带 `{595,598,600,602,605}`）不满足：8/10 折带内同号**，不同号折 = **F3、F10**
@@ -1046,9 +1053,11 @@ v2 的因果性审计见 `causality_audit_v2_20261109.md`：**19 项检查覆盖
 - 与 expanding 十折对照：联合通过数同为 6/10，但训练窗 4.75~9.25 年 vs 恰半年，两套不可互换；
   half_year 侧 #8 在同一套 7 阈值输入上为 −0.066005（10/10 折有定义），expanding 侧为 `null`
   （其 F8 在 7 阈值网格上为常数窗口）—— 一边是数值、一边未定义，仍**不可横比**。
-- **边界不变**：全部为账面代理口径；#1 税后（20% 毛股息静态上界下仍 7/10）与 #3 `ExecutionOccupancy`
-  并集均未测量；`st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`；
-  ST / 行业 PIT / 税务门禁未解除；#10 因果性未正式宣告；F8 依赖退市股陈旧估值，可执行性未证实。
+- **边界不变**：`#1` 仍为账面代理口径；#1 税后（20% 毛股息静态上界下仍 7/10）未测；
+  `st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`；
+  ST / 行业 PIT / 税务门禁未解除；F8 依赖退市股陈旧估值，可执行性未证实。
+  `#3` 并集已完成十折实测（超限 0），但不改变 #4 = 6/10 与联合验收结论。
+  `#10` 因果性仍未正式宣告。
 - **台账真实性**：F1 的 `bt` 在 `halfyear_ledger.tsv` 中只有 `exit=1`（首轮 `preds_meta` 缺陷），
   修复后手工重跑成功但未补写台账；F1 结果按产物证据采信，不倒写 `exit=0`。
 - 本节不改动 §1–§9 与 10.1–10.9 的任何数值。详见 `docs/research/walkforward_v2_halfyear_results_20261112.md`；

@@ -109,7 +109,7 @@
   - 基准 `declared` 累计 **−9.8043%**（年化 −18.5096%）。
   - 税后年化 **−24.5089%**（税 0.1740pp = 20%×gross_div 8,698.70/nav_baseline 1,000,000；after_total −13.2153%）。
   - `account_semantics`：`nav_baseline=1,000,000`、`nav=869,586.924612`、`withheld_cash_dividends_paid=0.0`；期末 cash 182.92 元、未实现市值 869,404.00；`fee_mode=historical`（`trade_fees=6,528.5754` 已扣）、`stale_mark_count=0`、`delisted_or_suspended_count=0`；门禁 `st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`。
-  - **账面判定（非正式判据）**：账面年化≥0 否 / 账面超额>0 否 / positions峰值≤10 是；正式 #1 与正式 #3 **均未测**。
+  - **账面判定（非正式判据）**：账面年化≥0 否 / 账面超额>0 否 / positions峰值≤10 是；正式 #1 未测；正式 #3 见本节「#3 占用并集十折 ledger 实测」（该折并集峰值 10、超限 0）。
   - 训练规模：`n_train=508,591`、`n_val=505,310`、`best_epoch=1`、`best_score(val RankIC)=0.08853517`。
   - **与 expanding 同 test 窗对照**（`logs/walkforward_v2_core013_fullcalendar_bt/F6`，基准累计同为 −9.8043%）：expanding 年化 **−12.1706%** / 超额 **+6.3390pp** / 累计 −6.3329%；差值 half_year **年化 −12.04pp**、**超额 −12.04pp**、累计 −6.71pp。
   - 训练规模对照：expanding `n_train=5,753,756`（half_year 为其 1:11.31）、`best_score=0.14962768`（`best_epoch=3`）；`n_val` 两侧同为 505,310。
@@ -119,7 +119,7 @@
   - 基准 `declared` 累计 **−3.9960%**（年化 −8.0890%）。
   - 税后年化 **−45.5783%**（`gross_cash_dividends_paid=0` → 税 0；after_total = total_return）。
   - `account_semantics`：`nav_baseline=1,000,000`、`nav=745,166.51011`、`withheld_cash_dividends_paid=0.0`；期末 cash 349.51 元、未实现市值 744,817.00；`fee_mode=historical`（`trade_fees=2,465.4899` 已扣）、`stale_mark_count=0`、`delisted_or_suspended_count=0`；门禁 `st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`。
-  - **账面判定（非正式判据）**：账面年化≥0 否 / 账面超额>0 否 / positions峰值≤10 是；正式 #1 与正式 #3 **均未测**。
+  - **账面判定（非正式判据）**：账面年化≥0 否 / 账面超额>0 否 / positions峰值≤10 是；正式 #1 未测；正式 #3 见本节「#3 占用并集十折 ledger 实测」（该折并集峰值 10、超限 0）。
   - 训练规模：`n_train=505,310`、`n_val=539,868`、`best_epoch=1`、`best_score(val RankIC)=0.10808794`。
   - **与 expanding 同 test 窗对照**（`logs/walkforward_v2_core013_fullcalendar_bt/F7`，基准累计同为 −3.9960%）：expanding 年化 **+13.6383%** / 超额 **+21.7273pp** / 累计 +6.3762%；差值 half_year **年化 −59.22pp**、**超额 −59.22pp**、累计 −31.86pp。
   - 训练规模对照：expanding `n_train=6,309,509`（half_year 为其 1:12.49）、`best_score=0.15224667`（`best_epoch=9`）；`n_val` 两侧同为 539,868。
@@ -135,7 +135,7 @@
     - 年化：**+36.5034% → +11.3325%**（仍 >0，**#1 不翻**）；**年化超额 +11.8673pp → −13.3037pp**。
     - → **#2（账面超额>0）由「是」翻为「否」；#1（账面年化≥0）不翻。** F8 的账面通过**依赖这只已退市股票的陈旧估值**，不构成「可执行」意义的通过，只能记为**条件性账面通过**。
   - **口径提醒**：`primary.target.excess` 是**年化**超额（`annual − benchmark_declared_annual`，实测 36.5034−24.6361=+11.8673pp）；`−6.1812pp` 是**累计**超额（5.5610−11.7422）。把 `+11.8673` 与 `−6.1812` 直接配对是跨口径拼接，**不得**这样写；同口径两对见上条。
-  - **账面判定（非正式判据）**：账面年化≥0 是 / 账面超额>0 是 / positions峰值≤10 是；正式 #1 与正式 #3 **均未测**。**但账面「是」依赖上条退市股陈旧估值**。
+  - **账面判定（非正式判据）**：账面年化≥0 是 / 账面超额>0 是 / positions峰值≤10 是；正式 #1 未测；正式 #3 见本节「#3 占用并集十折 ledger 实测」（该折并集峰值 10、超限 0）。**但账面「是」依赖上条退市股陈旧估值**。
   - 训练规模：`n_train=539,868`、`n_val=531,390`、`best_epoch=3`、`best_score(val RankIC)=0.08670484`、`epochs_run=8`。
   - **与 expanding 同 test 窗对照**（`logs/walkforward_v2_core013_fullcalendar_bt/F8`，基准累计同为 +11.7422%、年化同为 +24.6361%）：expanding 年化 **+14.2040%** / 超额 **−10.4321pp** / 累计 +6.9249% / Sharpe 0.5806 / 最大回撤 18.1564%；差值 half_year **年化 +22.30pp**、**超额 +22.30pp**、累计 +10.06pp。
   - 训练规模对照：expanding `n_train=6,901,827`（half_year 为其 1:12.78）、`best_score=0.12976629`（`best_epoch=8`）；`n_val` 两侧同为 531,390。
@@ -147,7 +147,7 @@
   - 税后年化 **+20.4550%**（税 0.0550pp = 20%×gross_div 2,751.00/nav_baseline 1,000,000；after_total +9.4149%）。
   - `account_semantics`：`nav_baseline=1,000,000`、`nav=1,094,699.121270`、`withheld_cash_dividends_paid=0.0`；期末 cash 5.1213 元、未实现市值 1,094,694.00、`residual_count=10`（`residual_pct_of_nav=0.999995`）；`fee_mode=historical`（`trade_fees=7,064.878730` 已扣）；`st_filter={"enabled": false}`；门禁 `st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`。
   - **`stale_mark_count=0`、`delisted_or_suspended_count=0`、`missing_marks=[]`**（结算缓冲段 2025-04-01~04-03 亦均为 0）。
-  - **账面判定（非正式判据）**：账面年化≥0 是 / 账面超额>0 是 / positions峰值≤10 是；正式 #1 与正式 #3 **均未测**。
+  - **账面判定（非正式判据）**：账面年化≥0 是 / 账面超额>0 是 / positions峰值≤10 是；正式 #1 未测；正式 #3 见本节「#3 占用并集十折 ledger 实测」（该折并集峰值 10、超限 0）。
   - 训练规模：`n_train=531,390`、`n_val=562,461`、`best_epoch=9`、`best_score(val RankIC)=0.09440556`、`epochs_run=14`。
   - **与 expanding 同 test 窗对照**（`logs/walkforward_v2_core013_fullcalendar_bt/F9`，基准累计同为 −8.6650%）：expanding 年化 **+36.6027%** / 超额 **+53.6972pp** / 累计 +16.2761% / Sharpe 1.4805 / 最大回撤 16.7444%；差值 half_year **年化 −16.02pp**、**超额 −16.02pp**、累计 −6.81pp、Sharpe −0.5254、最大回撤 −3.61pp。
   - 训练规模对照：expanding `n_train=7,487,161`（half_year 为其 1:14.09）、`best_score=0.10273121`（`best_epoch=4`）；`n_val` 两侧同为 562,461。
@@ -157,16 +157,21 @@
   - 基准 `declared` 累计 **+19.3691%**（年化 +40.8843%）。
   - 税后年化 **+35.1892%**（税 0.0270pp = 20%×gross_div 1,350.00/nav_baseline 1,000,000；after_total +16.8518%）。
   - `account_semantics`：`nav_baseline=1,000,000`、`nav=1,168,787.898730`、cash 1,849.8987 元、未实现市值 1,166,938.00；`fee_mode=historical`（`trade_fees=6,081.10127` 已扣）、`stale_mark_count=0`、`delisted_or_suspended_count=0`；门禁 `st_verification="unverifiable"`、`formal_acceptance="hypothesis_only"`。
-  - **账面判定（非正式判据）**：账面年化≥0 是 / 账面超额>0 否 / positions峰值≤10 是 → 联合不通过（仅 #2 失败）；正式 #1 与正式 #3 **均未测**。
+  - **账面判定（非正式判据）**：账面年化≥0 是 / 账面超额>0 否 / positions峰值≤10 是 → 联合不通过（仅 #2 失败）；正式 #1 未测；正式 #3 见本节「#3 占用并集十折 ledger 实测」（该折并集峰值 10、超限 0）。
   - 训练规模：`n_train=562,461`、`n_val=539,928`、`best_epoch=9`、`best_score(val RankIC)=0.07259826`、`epochs_run=14`。
   - **与 expanding 同 test 窗对照**（`logs/walkforward_v2_core013_fullcalendar_bt/F10`，基准累计同为 +19.3691%）：expanding 年化 **+9.8111%** / 超额 **−31.0732pp** / 累计 +4.9530%；差值 half_year **年化 +25.44pp**、**超额 +25.44pp**、累计 +11.93pp。
   - 训练规模对照：expanding `n_train=8,104,687`（half_year 为其 1:14.41）、`best_score=0.09749803`（`best_epoch=1`）；`n_val` 两侧同为 539,928。
 - **十折已完成（两个口径必须并列，不得只写一个）**：
   - **账面代理口径 6/10**（F1✅ F2✅ F3❌ F4✅ F5✅ F6❌ F7❌ **F8✅** F9✅ **F10❌**；非正式判据，#4 6/10 < 8/10 → **未通过**）。
   - **按「退市股归零」敏感性口径 5/10**：F8 累计 +16.9850% → +5.5610%（#1 仍为正）、年化超额 +11.8673pp → −13.3037pp（#2 翻负）→ F8 联合不通过；F9/F10 `stale_mark_count=0`，敏感性不改变其判定。
-  - 两个口径都**不是**正式判据（正式税后 #1、`ExecutionOccupancy` 并集 #3 均未测）。
+  - 两个口径都**不是**正式判据（正式税后 #1 未测；`ExecutionOccupancy` 并集 #3 **已十折实测**，见下条）。
   - `summary.json` 完整性：`fold_set=v2`、`missing_folds=[]`、`folds_present=F1..F10`、`criteria.target.complete=true`、`min_pass_folds=8`、`max_negative_excess_folds=3`。
   - target 口径判据：`c4_pass_folds=6`（`c4_ok=false`）、`c5_negative_excess_folds=4`（`c5_ok=false`）、`c6_mean_excess_drop_best=0.1535122204`（`c6_ok=true`）、`c10_causality="见 tests（本脚本不判定）"`；#7/#8/#9 见下条（七点实测）。
+  - **#3 占用并集十折 ledger 实测（2026-11-12）**：产物根 `logs/walkforward_v2_halfyear_ledger/F1..F10/`（主档参数 `--thresholds 600 --write-ledger`，`--write-ledger` 只对 primary 主档落盘；台账 `tmp/halfyear_ledger_run.tsv` 十折 `bt` 全 `exit=0`，F10 12:05:32 完成）。`scripts.research.c3_union_from_ledger` 结果：**validity 全 ok、并集峰值 10/10 折 = 10、超限状态三口径全 0**。
+    - `union≠positions` 只在 **F4**：row 口径 6 个（pre+post 12、daily 1），全在 2022-07-07，`row[381..386]`；`unlisted_entitlements` 中唯一 `shares>0` 项 = `walkforward-F4:dividend:20618:share-ex:2022-07-07` → `300861.SZ 240 股`（不在 positions/locked）→ **并集口径未退化为 positions 口径**。`row[385]/[386]` 的 `locked` 非零项 `603612.SH 3400` 同时在 positions 中。
+    - 主档一致性：十折 `walkforward_v2_halfyear_ledger/F<n>/backtest.json` 的 `primary.target` 与 `walkforward_v2_halfyear/F<n>/backtest.json` **逐折 36 key 全等**（10/10，零差异）→ 加 ledger 不改回测行为。
+    - 覆盖代理：每折 ledger 日历日 = 声明窗 `n_days + 4`（结算缓冲段），决策状态数 = 日历日数，均 ≥ `periods`。**`validity="ok"` 只证明该份 ledger 自身结构完整，不证明覆盖全部交易日/事件；「决策状态数 ≥ 期数」是弱覆盖代理，不是完整覆盖证明。**
+    - 边界：峰值恰为 10 不构成通过，**超限状态数 = 0 才是**；本节结论仅覆盖 half_year 十折、`threshold=600`/`target_size=100`/`sell_buffer=500`；rolling（`top_n`）不落 ledger；**不改变 #4 = 6/10**，也不等于正式验收通过。
   - **#7/#9 已用预注册七点阈值输入实测**（`logs/walkforward_v2_halfyear_7thr/`，`--thresholds 590 595 598 600 602 605 610`、固定 `target_size=100`，只回测不重训，preds 与主档同源；台账 `tmp/halfyear7_ledger.tsv` 十折全 `exit=0`）：
     - **#7 不满足 = 8/10 折带内同号**，不同号折 = **F3、F10**（F3 的 595 +0.1857pp vs 600 −0.3607pp；F10 的 595/598 +0.3252pp vs 600 −5.6346pp）。
     - **#9 满足**，最大极差 **9.4503pp**（F1，`c9_plateau_range_max=0.09450257405344553`）；各折 range：F1 9.45 / F2 5.39 / F3 0.55 / F4 5.53 / F5 2.06 / F6 0.92 / F7 1.59 / F8 0.00 / F9 0.00 / F10 5.96 pp。
@@ -181,7 +186,7 @@
   - 反例 2：`is_known_historical_expanding_path` 由 `startswith("walkforward")` 收紧为 `LEGACY_EXPANDING_ROOTS` **14 项白名单精确匹配**（实测覆盖全部真实 expanding 根，两个 `walkforward_v2_halfyear*` 正确排除）；`legacy_expanding_root=True` 不再单独生效。
   - 真实产物回归：166 项、**修复前后同为 8 项 raise 且是同一批**（7 个 `seed_robust*` + `logs/relative/run_20261026_100509/run_identity.json`）；这 8 项本来就没有任何协议字段（`train_protocol=None`、`fold` 为字符串或 None），fail-closed 正确，**非误杀**。
   - main 上 `test_protocol_identity` **44 项 OK**。
-- **状态（2026-11-12 完结）**：F1–F10 全链路均已完成。F2–F10 的 `train`/`infer`/`bt` 台账均 `exit=0`；**F1 的 `bt` 台账行只有 `exit=1`**（首轮 `preds_meta` 契约缺陷 `2a2c177`），修复后手工重跑成功但未补写台账 → F1 结果按产物证据采信，**不倒写 `exit=0`**。`summary.json` 已生成，十折齐备（**`missing_folds=[]`**），可引用 `c4_pass_folds`。**联合判据 6/10 < 8/10，不可达。** 正式 #1（税后真实资金预算）、正式 #3（占用并集覆盖完整性）、#10 因果性宣告、ST/行业 PIT/税务门禁均未测。
+- **状态（2026-11-12 完结）**：F1–F10 全链路均已完成。F2–F10 的 `train`/`infer`/`bt` 台账均 `exit=0`；**F1 的 `bt` 台账行只有 `exit=1`**（首轮 `preds_meta` 契约缺陷 `2a2c177`），修复后手工重跑成功但未补写台账 → F1 结果按产物证据采信，**不倒写 `exit=0`**。`summary.json` 已生成，十折齐备（**`missing_folds=[]`**），可引用 `c4_pass_folds`。**联合判据 6/10 < 8/10，不可达。** 正式 #1（税后真实资金预算）、#10 因果性宣告、ST/行业 PIT/税务门禁均未测；**正式 #3 已用十折 ledger 实测（并集峰值 10、超限 0、F4 有 6 个 union≠positions 状态），但覆盖完整性仍是弱代理**。
   - **F8 遗留未决项**：`002089.SZ` 退市后按 `stale_mark` 0.24 计价 114,240 元（9.77% NAV），F8 的账面 #2 通过依赖该陈旧估值；退市股归零口径下 #2 转负、#1 仍为正（+5.5610%）。该敏感性**未**用独立可执行路径（真实清算价/无法成交）核实，「可执行性未证实」。
   - **证据归档**：`D:\code\cnn_evidence\halfyear_10fold_20261112\`（**完整副本**，87 项载荷 / 89 文件 / 757 MiB，含十折 `best_model.pth`、`preds.npz`、`preds_meta.json`、`config.json`、`epoch_metrics.json`、`training.log`、`backtest.json`、`run_identity.json`、`summary.json`、启动器、台账；复制后 SHA256 逐文件 0 不符，源目录未删除）。`best_models.sha256` 记录十折权重身份。**逐位重训可复原性未验证**（十折训练 `git_head` 跨 9 个不同提交）。
   - **七点回测归档**：`D:\code\cnn_evidence\halfyear_7thr_20261112\`（48 文件 / 3,716,162 B ≈ 3.54 MiB，含十折七点 `backtest.json`、`summary.json`、台账 `halfyear7_ledger.tsv`、启动器 `hy7_all.ps1`/`hy7_f1.ps1`、逐折日志、`input_identity.csv` 输入身份清单、`verify/` 复核脚本与输出；A 46/46、B 未登记 0、C 35/35 逐位一致）。**不重复归档权重与 `preds.npz`**：`input_identity.csv` 逐折钉 `preds_sha256`/`checkpoint_sha256` 及在 `halfyear_10fold_20261112/` 中的路径，并与该归档的 `SHA256SUMS.csv`/`best_models.sha256` 交叉核对 5 项×10 折全通过。原 18 点 `backtest.json` 与 `summary.json` 未被覆盖（SHA 与归档 10 折一致）。
@@ -342,7 +347,7 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 |---|---|---|---|
 | 1 | 单折税后收益≥0 | 账面8/10；20%红利税静态上界下仍8/10 | 8/10（税后真实预算未测） |
 | 2 | 单折超额>0 | 8/10（F8−10.43pp、F10−31.07pp） | ❌ |
-| 3 | 并集峰值≤10 | **F10单折ledger实测 peak union=10、超限0，但 union==positions 744/744** | 该折关闭；**九折不可重建** |
+| 3 | 并集峰值≤10 | **F10单折ledger实测 peak union=10、超限0，但 union==positions 744/744** | 该折关闭；**expanding 折集其余九折无 ledger，不可重建**（half_year 折集十折已补齐，见上文 half_year 节） |
 | 4 | **联合≥8/10** | **6/10**（F3/F6/F8/F10） | **❌** |
 | 5 | 负超额≤3 | 2折 | ✅ |
 | 6 | 剔除最佳折后>0 | +10.80pp | ✅ |
@@ -356,7 +361,8 @@ F10 2025-04-01..2025-09-30   +4.95% +19.37%    -31.07
 - **展开 pre+post 共 1,488 个状态，union 峰值 = 10，union>10 = 0**。
 - **关键否定事实**：`locked` 恒为 `positions` 子集（1,488/1,488）；`union != positions` 的事件数 **0/1,488**；`unlisted_entitlements` 跨 1,488 状态求和 3,106 条（pre 侧 1,553 + post 侧 1,553），其中 `shares>0` 仅 12 条，全部 `603737.SH` 且已持有；单状态条目数 min=0 max=22。→ **该 ledger 上并集口径完全等价于 positions 口径**。
 - **不得**写「两个额外分量确实非空、非退化」。
-- 边界：只有 F10 有 ledger；其余九折无逐笔流水，**不可重建**。快照每日 2 条。
+- 边界：expanding 折集只有 F10 有 ledger；其余九折无逐笔流水，**不可重建**。快照每日 2 条。
+  （**half_year 折集**已另行用 `--write-ledger` 补齐十折逐笔 ledger，见上文 half_year 节「#3 占用并集十折 ledger 实测」。）
 
 ### 税后上界（2026-11-11，固定路径静态扣款情景）
 - `fee_mode="historical"`，交易成本已扣（逐折 `trade_fees` 2207.41–12704.99 元）。全十折 `withheld_cash_dividends_paid=0.0`、`dividend_tax_status="pretax"`、`dividend_tax_policy_implemented=none`。
@@ -444,7 +450,7 @@ F3:  D0 -0.3218%  top1% -0.6259%
 - **v2正式验收未通过**：联合账面代理6/10<8/10（expanding 与 half_year 两套协议均 6/10）。
 - **half_year 十折 #7/#8/#9 已按预注册七点输入实测**（`logs/walkforward_v2_halfyear_7thr/`，`tmp/halfyear7_ledger.tsv` 十折 `exit=0`）：#7 不满足（8/10 同号，不同号 F3/F10）、#8 不满足（−0.066005）、#9 满足（9.4503pp）。三项均为预注册输入口径值，**不等于**正式执行门禁通过；#9 是「补齐冻结输入后满足」，不是策略改善。#4 6/10 不受影响。`formal_execution_gate` 仍 False。`logs/walkforward_v2_halfyear/summary.json` 的 18 点诊断值保持原样。
 - **#10因果性**：覆盖19项代码路径但未正式宣告。
-- **判据#3十折并集**：只有F10有ledger；九折结构性不可重建。
+- **判据#3十折并集**：**half_year 十折已用逐笔 ledger 实测**（`logs/walkforward_v2_halfyear_ledger/`，主档 `threshold=600`）：并集峰值 10、超限 0、F4 有 6 个 `union≠positions`（`unlisted_entitlements` 非零 → `300861.SZ 240 股`）。**结构性缺口已解除，但覆盖完整性仍是弱代理**（`validity="ok"` 不代表覆盖全部交易日/事件）。rolling（`top_n`）变体无 ledger，仍未测。
 - **税后真实预算/路径重跑**：未做。
 - **分批四臂**：第二/三/四门未做；跨fold状态交接未做。
 - **网格1**：**6/6 覆盖完成**（结果文档已合入）。
