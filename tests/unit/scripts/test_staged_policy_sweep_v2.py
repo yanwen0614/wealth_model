@@ -304,6 +304,44 @@ class TestProtectedEvidenceRoots(unittest.TestCase):
             "logs/walkforward_v2_halfyear_7thr")
 
 
+class TestHalfYearWhitelist(unittest.TestCase):
+    """v2 + half_year 的产物根白名单（deny-by-default）：非白名单根一律拒绝。"""
+
+    def _assert_rejected(self, root: str) -> None:
+        with self.assertRaises(ValueError) as ctx:
+            sps._assert_not_protected_root("v2", root, "half_year")
+        message = str(ctx.exception)
+        self.assertIn("不在白名单根", message)
+        self.assertIn("logs/walkforward_v2_halfyear_staged", message)
+        self.assertIn(root, message)
+
+    def test_future_sibling_newexp_rejected(self):
+        self._assert_rejected("logs/walkforward_v2_halfyear_newexp")
+
+    def test_future_sibling_staged2_rejected(self):
+        self._assert_rejected("logs/walkforward_v2_halfyear_staged2")
+
+    def test_staged_root_allowed_by_whitelist(self):
+        sps._assert_not_protected_root(
+            "v2", "logs/walkforward_v2_halfyear_staged", "half_year")
+
+    def test_staged_subdir_allowed_by_whitelist(self):
+        sps._assert_not_protected_root(
+            "v2", "logs/walkforward_v2_halfyear_staged/F1", "half_year")
+
+    def test_blacklisted_roots_still_rejected(self):
+        for root in sps.PROTECTED_OUTPUT_ROOTS:
+            with self.assertRaises(ValueError) as ctx:
+                sps._assert_not_protected_root("v2", root, "half_year")
+            self.assertIn("只读证据根", str(ctx.exception))
+            self.assertIn(root, str(ctx.exception))
+
+    def test_whitelist_scoped_to_v2_half_year_only(self):
+        # 白名单只在 v2+half_year 生效；d0 / v2+expanding 不被它误拦。
+        sps._assert_not_protected_root("d0", "logs/walkforward", "expanding")
+        sps._assert_not_protected_root("v2", "logs/walkforward_v2", "expanding")
+
+
 class TestV2LabelMode(unittest.TestCase):
     """v2 折集要求 excess 标签口径；d0 保持既有 absolute 缺省（零漂移）。"""
 

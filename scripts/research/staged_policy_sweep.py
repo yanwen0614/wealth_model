@@ -138,6 +138,12 @@ HALF_YEAR_ROOT_BY_FOLD_SET: dict[str, str] = {
 # half_year 的**写产物**根：与只读权重/证据根 ``logs/walkforward_v2_halfyear`` 分离。
 STAGED_OUT_ROOT_HALF_YEAR_V2 = "logs/walkforward_v2_halfyear_staged"
 # 只读证据根（主仓已存在十折冻结产物）：任何层级都不得写入（含子目录）。
+#
+# 说明：这是**黑名单**，只覆盖当前已知的 5 个冻结证据根，**不是唯一防线**；
+# ``walkforward_v2_halfyear_newexp`` 这类未来派生根不在其中。v2 + half_year 的最终
+# 防线是 :data:`STAGED_OUT_ROOT_HALF_YEAR_V2` **白名单**（deny-by-default）：
+# 产物根必须位于该根之内，新增实验根须显式加入白名单并补测试。
+# 黑名单保留用于跨协议/跨折集防御（如 d0 或 v2+expanding 误指这些根）。
 PROTECTED_OUTPUT_ROOTS: tuple[str, ...] = (
     "logs/walkforward_v2_halfyear",
     "logs/walkforward_v2_halfyear_7thr",
@@ -247,14 +253,28 @@ def protected_root_of(path: str | Path) -> str | None:
 
 def _assert_not_protected_root(fold_set: str, out_root: str | Path,
                                train_protocol: str) -> None:
-    """第一道：只读证据根及其任意子目录一律拒绝（fail-closed，不因 --allow-overwrite 放开）。"""
+    """第一道：只读证据根及其任意子目录一律拒绝，v2+half_year 再叠白名单。
+
+    顺序（先黑名单、后白名单）：
+
+    1. **黑名单**：命中 :data:`PROTECTED_OUTPUT_ROOTS`（含任意子目录）→ raise。
+       这是跨协议/跨折集防御，不因 ``--allow-overwrite`` 放开。
+    2. **白名单**：``fold_set='v2' and train_protocol='half_year'`` 的产物根必须位于
+       :data:`STAGED_OUT_ROOT_HALF_YEAR_V2` 之内（含相等），否则 raise ——
+       deny-by-default，未来派生根（``..._newexp`` / ``..._staged2``）同样被拒。
+    """
     hit = protected_root_of(out_root)
-    if hit is None:
-        return
-    raise ValueError(
-        f"拒绝写入：产物根 {out_root} 位于只读证据根 {hit} 之内（或其本身），"
-        f"该根下的十折冻结产物不得覆盖；"
-        f"请改用 {default_out_root(fold_set, train_protocol)}")
+    if hit is not None:
+        raise ValueError(
+            f"拒绝写入：产物根 {out_root} 位于只读证据根 {hit} 之内（或其本身），"
+            f"该根下的十折冻结产物不得覆盖；"
+            f"请改用 {default_out_root(fold_set, train_protocol)}")
+    if fold_set == "v2" and train_protocol == "half_year" and not _is_within(
+            out_root, STAGED_OUT_ROOT_HALF_YEAR_V2):
+        raise ValueError(
+            f"拒绝写入：fold_set='v2' + train_protocol='half_year' 的产物根 "
+            f"{out_root} 不在白名单根 {STAGED_OUT_ROOT_HALF_YEAR_V2} 之内；"
+            f"如需新增实验根，请显式加入白名单常量并补测试")
 
 
 def _looks_like_half_year_root(path: str | Path) -> bool:
@@ -543,6 +563,8 @@ def run_staged_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     checkpoint = _checkpoint_path(resolved_checkpoint_root, fold.name)
     # horizon 自证缺省仍按「产物根下 run_s42」查找（D0 历史行为），显式给了
     # --checkpoint-root 才改用该根；preds_meta.json 里的 checkpoint 优先级最高。
+    # 注：v2 下 checkpoint_root=None 已在上方 _assert_checkpoint_root 被拒绝，
+    # 故「产物根下 run_s42 找不到权重 → UNVERIFIED」只可能出现在 D0 路径。
     legacy_checkpoint = (Path(resolved_out_root) / fold.name / "run_s42" / "best_model.pth"
                          if checkpoint_root is None else Path(checkpoint))
     horizon_status = _horizon_status(fold, npz, legacy_checkpoint, verify_horizon,
