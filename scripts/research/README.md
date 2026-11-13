@@ -13,7 +13,7 @@ G-A 已完成 1 折 PASS，B/C/D 和 band100 仍未运行；结果与范围见[�
 真实执行须显式 `--execute`（PS 为 `-Execute`），并使用全新 generation，不能复用 dry/旧错误目录。
 
 ```powershell
-$tree = 'D:\code\cnn_wt_halfyear_gate1'
+$tree = (git rev-parse --show-toplevel).Trim()
 $sourceRepo = 'D:\code\cnn_full_20260905\cnn'
 $env:PYTHONPATH = $tree
 $generation = 'f1_gate1_dry_' + [DateTime]::UtcNow.ToString('yyyyMMdd_HHmmss') + '_' + [guid]::NewGuid().ToString('N').Substring(0,8)
@@ -24,8 +24,8 @@ $generation = 'f1_gate1_dry_' + [DateTime]::UtcNow.ToString('yyyyMMdd_HHmmss') +
   -IndexDir 'Z:/prd/kline_index/day' -PythonExe "$sourceRepo\.venv\Scripts\python.exe"
 ```
 
-执行 tree 必须 clean；`SourceRepo` 是相对 checkpoint/训练身份的只读解析根，不能默猜 cwd，
-其未提交 memory 与执行 tree 的 clean 门分开。已有本地 `.venv` 时 launcher 优先使用它，须确认与指定主环境一致。
+在目标执行树内运行上述例子；`--execute` 必须使用 clean 执行 tree。`SourceRepo` 是相对 checkpoint/训练身份的只读解析根，
+可指向仅带无关 MEMORY/HISTORY 改动的主仓；其改动与执行 tree 的 clean 门分开。已有本地 `.venv` 时 launcher 优先使用它，须确认与指定主环境一致。
 执行固定 CPU/frozen-NPZ/model-inference=false；GPU 查询仅诊断，不写 idle。
 原有三次有效内存采样最小值至少 4 GiB、可读进程信息且无竞争入口、输入身份与锁等门仍有效，无 skip 开关。
 
