@@ -75,6 +75,7 @@ class InputFixture(unittest.TestCase):
                          "parquet": {"path": str(self.parquet), "size": self.parquet.stat().st_size}}
         for part in ("train", "val", "test"):
             self.identity[part + "_window"] = {s: getattr(fold, part + "_" + s) for s in ("start", "end")}
+        self.identity["test_window"]["read"] = False
         self.identity_path = run / "run_identity.json"
         dump(self.identity_path, self.identity)
         nested = {k: copy.deepcopy(self.identity[k]) for k in
@@ -88,6 +89,7 @@ class InputFixture(unittest.TestCase):
                      "horizon": 10, "label_mode": "excess", "y_ret_type": "open_open",
                      "preds_format": "exp_ret/true_ret/dates/codes", "n_samples": 2,
                      "n_labeled": 1, "n_unlabeled": 1,
+                     "max_codes": 0, "labels_present": "partial",
                      "declared_window": {"start": fold.test_start, "end": fold.test_end, "trading_days": 2},
                      "per_day_counts": {"2020-10-09": 1, "2021-03-31": 1},
                      "first_signal_date": "2020-10-09", "last_signal_date": "2021-03-31",
@@ -107,6 +109,33 @@ class InputFixture(unittest.TestCase):
 
 
 class MetadataTest(InputFixture):
+    def test_review_required_declarations_cannot_be_missing(self):
+        for key in ("max_codes", "labels_present"):
+            original = self.meta.pop(key)
+            with self.subTest(key=key), self.assertRaises((ValueError, KeyError)):
+                self.validate()
+            self.meta[key] = original
+        self.identity["test_window"].pop("read")
+        dump(self.identity_path, self.identity)
+        digest = driver.sha(self.identity_path)
+        self.meta["train_identity_sha256"] = digest
+        self.meta["train_identity"]["source_run_identity_sha256"] = digest
+        with self.assertRaises((ValueError, KeyError)):
+            self.validate()
+    def test_review_metadata_contradictions(self):
+        for key, value in (("max_codes", 20), ("labels_present", "complete")):
+            original = self.meta[key]
+            self.meta[key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.validate()
+            self.meta[key] = original
+        self.identity["test_window"]["read"] = True
+        dump(self.identity_path, self.identity)
+        digest = driver.sha(self.identity_path)
+        self.meta["train_identity_sha256"] = digest
+        self.meta["train_identity"]["source_run_identity_sha256"] = digest
+        with self.assertRaises(ValueError):
+            self.validate()
 
     def test_nested_real_schema(self):
         result = self.validate()
@@ -190,7 +219,8 @@ class MetadataTest(InputFixture):
                                                ("drift", "assert_unchanged", "input drift")):
             argv = list(self.argv) + ["--execute"]
             argv[argv.index("--generation") + 1] = generation
-            with patch.object(driver, "REPO_ROOT", self.root), patch.object(driver, "code_identity", return_value={}), \
+            with patch.object(driver, "REPO_ROOT", self.root), \
+                 patch.object(driver, "code_identity", return_value={"execution_git_dirty": False}), \
                  patch.object(driver, "resource_snapshot", return_value={"satisfied": True}), \
                  patch.object(driver, patch_name, side_effect=ValueError(error)), \
                  patch.object(driver, "load_preds", side_effect=AssertionError("no load")):
@@ -200,6 +230,25 @@ class MetadataTest(InputFixture):
 
 
 class IsolationTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows path normalization")
+    def test_extended_unc_and_case_equivalence_preserves_share(self):
+        self.assertEqual(driver.path_key(r"\\?\UNC\SERVER\Share\Path"), driver.path_key(r"\\server\share\path"))
+        self.assertEqual(driver.path_key(r"\\?\D:\Root\Child"), driver.path_key(r"d:\root\child"))
+        self.assertNotEqual(driver.path_key(r"\\?\UNC\server\other\path"), driver.path_key(r"\\server\share\path"))
+    @unittest.skipUnless(os.name == "nt", "Windows extended paths")
+    def test_equivalent_extended_path_is_not_escape(self):
+        resolve = Path.resolve
+        def prefixed(path, *args, **kwargs):
+            actual = resolve(path, *args, **kwargs)
+            if path.name == "concurrent" and not str(actual).startswith("\\\\?\\"):
+                return Path("\\\\?\\" + str(actual))
+            return actual
+        with temporary_directory() as tmp, patch.object(driver, "REPO_ROOT", Path(tmp)), \
+             patch.object(Path, "resolve", prefixed):
+            out = driver.claim_generation("concurrent")
+            self.assertTrue(out.is_dir())
+            with self.assertRaises(FileExistsError):
+                driver.claim_generation("concurrent")
     def test_concurrent_claim_has_one_winner(self):
         with temporary_directory() as tmp, patch.object(driver, "REPO_ROOT", Path(tmp)):
             def claim(_):
@@ -252,6 +301,14 @@ class ArraysTest(InputFixture):
 
 
 class FactoryTest(unittest.TestCase):
+    def test_policy_subclass_is_not_frozen_policy_type(self):
+        class OtherPolicy(driver.gate.BatchedPolicyV2):
+            pass
+        adapter = SimpleNamespace(available_dates=(), predictions_for_date=lambda _: ())
+        with patch.object(driver.gate, "BatchedPolicyV2", OtherPolicy):
+            factory = driver.captured_factory({})(driver.gate._DelegateObserver())
+            with self.assertRaisesRegex(ValueError, "runtime_policy_type"):
+                factory(SimpleNamespace(adapter=adapter, occupancy=SimpleNamespace(occupied_codes=frozenset())))
     def test_private_run_arm_subscribes_one_delegate_and_uses_snapshot_nav(self):
         from datetime import date
 
@@ -306,6 +363,8 @@ class FactoryTest(unittest.TestCase):
             delegate.on_update(token)
             update.assert_called_once_with(token)
         self.assertEqual(evidence["on_update_count"], 1)
+        self.assertEqual(evidence["policy_module"], "backtest.cnn_adapter.batched_v2")
+        self.assertEqual(evidence["policy_qualname"], "BatchedPolicyV2")
         with self.assertRaisesRegex(ValueError, "occupancy"):
             factory(SimpleNamespace(adapter=object(), occupancy=None))
 
@@ -315,6 +374,72 @@ def jsonl(path, rows):
 
 
 class OutputGateTest(unittest.TestCase):
+    def test_matching_id_is_insufficient_when_trade_identity_is_wrong(self):
+        rows = copy.deepcopy(self.ledger)
+        trade = copy.deepcopy(self.trade)
+        trade["instrument_id"] = "WRONG"
+        for row in rows:
+            if row["phase"] == "fill":
+                row["trade"] = trade
+        report = driver.intent_coverage(rows, driver.load_jsonl(self.out / "A/orders.jsonl"), [trade], self.calendar)
+        self.assertFalse(report["ok"])
+        self.assertIn("trade_submitted_identity_mismatch", {p["code"] for p in report["problems"]})
+    def test_verified_system_liquidation_is_distinct_from_strategy_submission(self):
+        day = self.calendar[-1]
+        oid = f"run:liquidation:{day}:LIQ"
+        before = {"positions": {"LIQ": 100}, "locked": {}, "unlisted_entitlements": {}}
+        after = {"positions": {}, "locked": {}, "unlisted_entitlements": {}}
+        trade = {**self.trade, "order_id": oid, "fill_id": oid + ":attempt:1:fill:1",
+                 "status": "forced_exit", "reason": "forced_exit", "instrument_id": "LIQ", "side": "sell",
+                 "execution_time": day + "T09:30:00+08:00"}
+        fill = {"phase": "fill", "order_id": oid, "event_id": "run:execution:10", "sequence_no": 10,
+                "trading_date": day, "attempt_id": oid + ":attempt:1", "fill_id": trade["fill_id"],
+                "trade": trade, "pre_state": before, "post_state": after}
+        terminal = {**fill, "phase": "terminal", "sequence_no": 11, "status": "filled"}
+        rows = self.ledger + [fill, terminal]
+        orders = driver.load_jsonl(self.out / "A/orders.jsonl")
+        report = driver.intent_coverage(rows, orders, [self.trade, trade], self.calendar)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["system_orders_verified"], 1)
+        trade["status"] = "filled"
+        self.assertFalse(driver.intent_coverage(rows, orders, [self.trade, trade], self.calendar)["ok"])
+
+    def test_unidentified_rejected_trade_uses_within_arm_multiset(self):
+        rows = copy.deepcopy([r for r in self.ledger if r["phase"] != "fill"])
+        for row in rows:
+            if row["phase"] == "terminal":
+                row.update(status="rejected", reason="limit_up")
+        orders = [{"order_id": "own-order", "instrument_id": "AAA", "side": "buy", "filled_shares": 0}]
+        skipped = {**self.trade, "order_id": None, "status": "skipped", "reason": "limit_up", "shares": 0}
+        self.assertTrue(driver.intent_coverage(rows, orders, [skipped], self.calendar)["ok"])
+        self.assertFalse(driver.intent_coverage(rows, orders, [skipped, skipped], self.calendar)["ok"])
+    def test_remove_one_submission_even_if_batch_map_still_lists_it(self):
+        rows = copy.deepcopy(self.ledger)
+        other = copy.deepcopy(self.trade)
+        other["order_id"] = "second-order"
+        sub = next(r for r in rows if r["phase"] == "submitted")
+        sub["active_orders"]["second-order"] = {"instrument_id": "AAA", "side": "buy"}
+        rows += [{**sub, "order_id": "second-order", "sequence_no": 9},
+                 {**sub, "order_id": "second-order", "sequence_no": 10, "phase": "fill", "trade": other},
+                 {**sub, "order_id": "second-order", "sequence_no": 11, "phase": "terminal"}]
+        orders = [{"order_id": oid, "instrument_id": "AAA", "side": "buy", "filled_shares": 100}
+                  for oid in ("own-order", "second-order")]
+        self.assertTrue(driver.intent_coverage(rows, orders, [self.trade, other], self.calendar)["ok"])
+        missing = [r for r in rows if not (r["phase"] == "submitted" and r["order_id"] == "second-order")]
+        result = driver.intent_coverage(missing, orders, [self.trade, other], self.calendar)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["orders_linked"], 1)
+
+    def test_t1_submission_provenance_allows_snapshot_only_days(self):
+        result = driver.intent_coverage(self.ledger, driver.load_jsonl(self.out / "A/orders.jsonl"),
+                                        [self.trade], self.calendar)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["trades_linked"], 1)
+        self.assertIn(self.calendar[0], result["explicit_no_order_days"])
+    def test_review_snapshots_without_submitted_cannot_pass(self):
+        for arm in driver.ARMS:
+            jsonl(self.out / arm / "ledger.jsonl", [r for r in self.ledger if r["phase"] != "submitted"])
+        self.assertFalse(self.check()["ok"])
     def setUp(self):
         self.temp = temporary_directory()
         self.addCleanup(self.temp.cleanup)
@@ -325,12 +450,22 @@ class OutputGateTest(unittest.TestCase):
         state = {"positions": {}, "locked": {"LOCKED": 100}, "unlisted_entitlements": {}}
         self.ledger = [{"trading_date": d, "sequence_no": i, "phase": "snapshot",
                         "pre_state": state, "post_state": state} for i, d in enumerate(self.calendar, 1)]
+        self.trade = {"order_id": "own-order", "instrument_id": "AAA", "side": "buy", "shares": 100,
+                      "status": "filled", "signal_time": "2020-09-30T15:00:00+08:00",
+                      "execution_time": self.day + "T09:30:00+08:00"}
+        sub = {"trading_date": self.day, "sequence_no": 6, "phase": "submitted", "order_id": "own-order",
+               "active_orders": {"own-order": {"instrument_id": "AAA", "side": "buy"}},
+               "pre_state": state, "post_state": state}
+        self.ledger += [sub, {**sub, "sequence_no": 7, "phase": "fill", "trade": self.trade},
+                        {**sub, "sequence_no": 8, "phase": "terminal", "status": "filled"}]
         for arm in driver.ARMS:
             folder = self.out / arm
             folder.mkdir()
             jsonl(folder / "ledger.jsonl", self.ledger)
             jsonl(folder / "nav.jsonl", [{"date": self.day, "nav": 1.0}])
-            jsonl(folder / "trades_raw.jsonl", [{"instrument_id": "AAA"}])
+            jsonl(folder / "trades_raw.jsonl", [self.trade])
+            jsonl(folder / "orders.jsonl", [{"order_id": "own-order", "instrument_id": "AAA", "side": "buy",
+                                            "filled_shares": 100}])
         self.comparison = {"ok": True, "band_equivalence": {"status": "pass", "n_days_checked": 1, "n_days_required": 1}}
 
     def check(self, ranking=lambda _: ("AAA",)):
@@ -352,7 +487,7 @@ class OutputGateTest(unittest.TestCase):
             path.write_text(original)
             for union in self.out.glob("*_union.json"):
                 union.unlink()
-        jsonl(self.out / "A/ledger.jsonl", self.ledger[:-1])
+        jsonl(self.out / "A/ledger.jsonl", [r for r in self.ledger if r["trading_date"] != self.calendar[-1]])
         self.assertFalse(self.check()["ok"])
 
     def test_empty_candidates_fail(self):
@@ -464,11 +599,13 @@ class ExecuteWiringTest(InputFixture):
             return {"strategy_factory": None, "config_hash": "default"}
 
         inputs = self.validate()
+        for filename in ("AAA.parquet", "000300.SH.parquet"):
+            (self.root / filename).write_bytes(b"tiny execution input")
         out = self.root / "out"
         out.mkdir()
         args = driver.parse_args(self.argv)
         with patch.object(driver, "resource_snapshot", return_value={"satisfied": True}), \
-             patch.object(driver, "assert_unchanged"), patch.object(driver, "load_preds", return_value={}), \
+             patch.object(driver, "assert_unchanged"), patch.object(driver, "load_preds", return_value={"codes": ["AAA"]}), \
              patch("scripts.research.neighborhood_validation.load_index", return_value=([], [])), \
              patch.object(driver, "validate_arrays", return_value=(days, {})), \
              patch.object(driver, "build_context", side_effect=context), \
@@ -476,7 +613,8 @@ class ExecuteWiringTest(InputFixture):
              patch.object(driver.gate, "_ranking_closure", return_value=lambda _: ("AAA",)), \
              patch.object(driver.gate, "_compare", return_value={"ok": True}), \
              patch.object(driver, "check_outputs", return_value={"ok": True, "completion": "COMPLETE"}):
-            result = driver.execute(args, out, inputs, {})
+            code = {"execution_git_dirty": False}
+            result = driver.execute(args, out, inputs, code)
             self.assertEqual(runner.call_count, 2)
             for counter in ("duplicate_event_count", "stale_snapshot_count"):
                 def bad_arm(_counter=counter, **kwargs):
@@ -487,9 +625,9 @@ class ExecuteWiringTest(InputFixture):
                 runner.side_effect = bad_arm
                 rejected_out = self.root / counter
                 rejected_out.mkdir()
-                self.assertEqual(driver.execute(args, rejected_out, inputs, {})["verdict"], "FAIL")
+                self.assertEqual(driver.execute(args, rejected_out, inputs, code)["verdict"], "FAIL")
             runner.side_effect = RuntimeError("arm failed")
-            with patch.object(driver, "REPO_ROOT", self.root), patch.object(driver, "code_identity", return_value={}):
+            with patch.object(driver, "REPO_ROOT", self.root), patch.object(driver, "code_identity", return_value=code):
                 self.assertEqual(driver.main(self.argv + ["--execute"]), 1)
                 verdict = driver.read_json(self.root / "tmp/halfyear_gate1/test/verdict.json")
                 self.assertEqual(verdict["verdict"], "ERROR")
@@ -502,6 +640,109 @@ class ExecuteWiringTest(InputFixture):
 
 
 class ResourceTest(unittest.TestCase):
+    def test_wal_mutation_deletion_and_missing_workset_fail(self):
+        with temporary_directory() as tmp:
+            root = Path(tmp)
+            db, raw, index = root / "db", root / "AAA.parquet", root / "000300.SH.parquet"
+            wal = Path(str(db) + "-wal")
+            for path in (db, raw, index, wal):
+                path.write_bytes(b"original")
+            args = SimpleNamespace(status_db=str(db), raw_market_dir=str(root), index_dir=str(root))
+            snapshot = driver.execution_input_identity(args, ["AAA"])
+            wal.write_bytes(b"mutated!")
+            with self.assertRaisesRegex(ValueError, "execution_input_drift"):
+                driver.assert_execution_inputs(snapshot)
+            wal.unlink()
+            with self.assertRaisesRegex(ValueError, "execution_input_drift"):
+                driver.assert_execution_inputs(snapshot)
+            raw.unlink()
+            with self.assertRaisesRegex(ValueError, "execution_input_missing"):
+                driver.execution_input_identity(args, ["AAA"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows enforced read sharing")
+    def test_readonly_sqlite_consumes_prehashed_locked_database(self):
+        import sqlite3
+        with temporary_directory() as tmp:
+            root = Path(tmp)
+            db = root / "tiny.db"
+            with sqlite3.connect(db) as connection:
+                connection.execute("create table evidence(value text)")
+                connection.execute("insert into evidence values ('original')")
+            connection.close()
+            for name in ("AAA.parquet", "000300.SH.parquet"):
+                (root / name).write_bytes(b"tiny input")
+            args = SimpleNamespace(status_db=str(db), raw_market_dir=str(root), index_dir=str(root))
+            snapshot = driver.execution_input_identity(args, ["AAA"])
+            with driver.lock_execution_inputs(snapshot):
+                reader = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+                try:
+                    self.assertEqual(reader.execute("select value from evidence").fetchone(), ("original",))
+                finally:
+                    reader.close()
+            old_size = db.stat().st_size
+            with sqlite3.connect(db) as writer:
+                writer.execute("update evidence set value='mutated!'")
+            writer.close()
+            self.assertEqual(db.stat().st_size, old_size)
+            with self.assertRaisesRegex(ValueError, "execution_input_drift"):
+                driver.assert_execution_inputs(snapshot)
+    @unittest.skipUnless(os.name == "nt", "Windows enforced read sharing")
+    def test_content_lock_denies_writers_and_releases_handles(self):
+        with temporary_directory() as tmp:
+            file = Path(tmp) / "source"
+            file.write_bytes(b"original")
+            snapshot = {"files": {str(file): driver.execution_file_identity(file, required=True)}}
+            with driver.lock_execution_inputs(snapshot):
+                self.assertEqual(file.read_bytes(), b"original")
+                with self.assertRaises(PermissionError):
+                    file.write_bytes(b"mutated!")
+            file.write_bytes(b"mutated!")
+            with file.open("r+b"):
+                with self.assertRaisesRegex(ValueError, "execution_input_not_frozen"):
+                    with driver.lock_execution_inputs(snapshot):
+                        self.fail("writer must prevent lock acquisition")
+
+    def test_review_dirty_execution_rejected_before_resources(self):
+        with temporary_directory() as tmp, patch.object(driver, "resource_snapshot", side_effect=AssertionError("resource reached")) as resource:
+            dependency = Path(tmp) / "unlisted_execution_dependency.py"
+            for content in ("first dirty dependency", "changed again while already dirty"):
+                dependency.write_text(content)
+                with self.assertRaisesRegex(ValueError, "dirty"):
+                    driver.execute(SimpleNamespace(), Path(tmp), {}, {"execution_git_dirty": True})
+            resource.assert_not_called()
+
+    def test_new_dirty_unlisted_dependency_invalidates_clean_execution(self):
+        with temporary_directory() as tmp:
+            source = Path(tmp) / "unchanged_input"
+            source.write_bytes(b"same")
+            inputs = {"hashes": {str(source): driver.sha(source)},
+                      "parquet": {"resolved": str(source), "size": 4}}
+            clean = {"execution_git_head": "frozen", "execution_git_dirty": False}
+            with patch.object(driver, "code_identity", return_value={**clean, "execution_git_dirty": True}):
+                with self.assertRaisesRegex(ValueError, "code drift"):
+                    driver.assert_unchanged(inputs, clean)
+
+    def test_review_execution_content_drift(self):
+        with temporary_directory() as tmp:
+            root = Path(tmp)
+            raw, index = root / "raw", root / "index"
+            raw.mkdir()
+            index.mkdir()
+            db = root / "status.db"
+            paths = [db, index / "000300.SH.parquet", raw / "AAA.parquet"]
+            for path in paths:
+                path.write_bytes(b"original")
+            args = SimpleNamespace(status_db=str(db), raw_market_dir=str(raw), index_dir=str(index))
+            for path in paths:
+                snapshot = driver.execution_input_identity(args, ["AAA"])
+                path.write_bytes(b"mutated!")
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, "execution_input_drift"):
+                    driver.assert_execution_inputs(snapshot)
+                path.write_bytes(b"original")
+            snapshot = driver.execution_input_identity(args, ["AAA"])
+            Path(str(db) + "-wal").write_bytes(b"new WAL")
+            with self.assertRaisesRegex(ValueError, "execution_input_drift"):
+                driver.assert_execution_inputs(snapshot)
     def test_input_and_code_drift_detected(self):
         with temporary_directory() as tmp:
             file = Path(tmp) / "artifact"

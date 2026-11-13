@@ -4,9 +4,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import ntpath
+import os
 import re
 import subprocess
 from collections import Counter
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -46,24 +49,44 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
-def require(condition, message):
+class EvidenceError(ValueError):
+    """A named missing/contradictory evidence condition, preserved in verdicts."""
+
+    def __init__(self, code, detail):
+        self.code = code
+        super().__init__(f"{code}: {detail}")
+
+
+def require(condition, message, *, code="invalid_evidence"):
     if not condition:
-        raise ValueError(message)
+        raise EvidenceError(code, message)
+
+
+def path_key(path):
+    text = str(path)
+    if os.name == "nt":
+        if text.lower().startswith("\\\\?\\unc\\"):
+            text = "\\\\" + text[8:]
+        elif text.startswith("\\\\?\\"):
+            text = text[4:]
+        return ntpath.normcase(ntpath.normpath(text))
+    return os.path.normpath(text)
 
 
 def claim_generation(name):
     require(bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}", name)),
             "generation must be a single safe segment")
-    root = REPO_ROOT.resolve(strict=True)
+    root = Path(path_key(REPO_ROOT.resolve(strict=True)))
     base = root / "tmp" / "halfyear_gate1"
     # resolve follows Windows junctions too; check before creating any ancestor.
     for candidate in (root / "tmp", base, base / name):
-        require(candidate.resolve() == candidate, "generation ancestor escaped fixed output path")
+        require(path_key(candidate.resolve()) == path_key(candidate),
+                "generation ancestor escaped fixed output path", code="unsafe_generation_path")
     base.mkdir(parents=True, exist_ok=True)
-    require(base.resolve().is_relative_to(root), "generation base escaped tree")
+    require(path_key(base.resolve()) == path_key(base), "generation base escaped tree")
     out = base / name
     out.mkdir(exist_ok=False)
-    require(out.resolve().parent == base.resolve(), "generation escaped base")
+    require(path_key(out.resolve().parent) == path_key(base.resolve()), "generation escaped base")
     return out
 
 
@@ -112,6 +135,7 @@ def validate_inputs(args):
                 "purpose": "trading_inference", "require_labels": False, "sampling": "none",
                 "coverage": "full_calendar", "coverage_verified_against_calendar": True,
                 "horizon": 10, "label_mode": "excess", "y_ret_type": "open_open",
+                "max_codes": 0,
                 "preds_format": "exp_ret/true_ret/dates/codes"}
     for key, value in expected.items():
         require(key in meta and type(meta[key]) is type(value) and meta[key] == value,
@@ -131,11 +155,16 @@ def validate_inputs(args):
     require(meta["first_signal_date"] == days[0] and meta["last_signal_date"] == days[-1],
             "signal bounds mismatch")
     require(meta["n_labeled"] + meta["n_unlabeled"] == meta["n_samples"], "label counts")
+    require(all(type(meta[k]) is int and meta[k] >= 0 for k in ("n_samples", "n_labeled", "n_unlabeled"))
+            and meta["n_samples"] > 0, "invalid label counts", code="metadata_label_counts")
+    label_kind = "partial" if meta["n_unlabeled"] else "complete"
+    require(meta["labels_present"] == label_kind, "labels_present/counts conflict", code="metadata_labels_present")
     checkpoint = source_path(root, meta["checkpoint"])
     identity_path = source_path(root, nested["source_run_identity"])
     require(identity_path.parent == checkpoint.parent, "checkpoint/identity roots mismatch")
     identity = read_json(identity_path)
     validate_windows(identity, fold)
+    require(identity["test_window"]["read"] is False, "training declared test read", code="training_test_read")
     require(identity["predicted_horizon"] == 10 and identity["label_mode"] == "excess",
             "training data/label mismatch")
     require(identity["git_head"] == nested["source_train_git_head"], "training git mismatch")
@@ -166,12 +195,27 @@ def validate_inputs(args):
 
 
 def code_identity():
+    from importlib.metadata import distribution, version
+
     head = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
                           capture_output=True, text=True, check=True).stdout.strip()
     status = subprocess.run(["git", "-C", str(REPO_ROOT), "status", "--porcelain"],
                             capture_output=True, text=True, check=True).stdout
+    package = Path(str(distribution("backtest-core").locate_file("backtest_core")))
+    sources = {str(p.relative_to(package)): sha(p) for p in sorted(package.rglob("*.py"))}
+    wheels = {p.name: sha(p) for p in sorted((REPO_ROOT / "wheels").glob("backtest_core-*.whl"))}
+    require(bool(sources) and bool(wheels), "backtest-core source/wheel identity unavailable",
+            code="execution_dependency_identity_unknown")
     return {"execution_git_head": head, "execution_git_dirty": bool(status),
-            "files": {name: sha(REPO_ROOT / name) for name in CODE_FILES}}
+            "files": {name: sha(REPO_ROOT / name) for name in CODE_FILES},
+            "core_installed_sources": sources, "core_wheels": wheels,
+            "dependency_versions": {name: version(name) for name in
+                                    ("backtest-core", "numpy", "pandas", "pyarrow", "pydantic")}}
+
+
+def ensure_frozen_code(code):
+    require(code.get("execution_git_dirty") is False, "dirty or undeclared execution tree",
+            code="execution_tree_not_frozen")
 
 
 def assert_unchanged(inputs, code):
@@ -179,6 +223,79 @@ def assert_unchanged(inputs, code):
     require(Path(inputs["parquet"]["resolved"]).stat().st_size == inputs["parquet"]["size"],
             "parquet size drift")
     require(code_identity() == code, "execution code drift")
+
+
+def execution_file_identity(path, *, required):
+    path = Path(path)
+    if not path.exists():
+        require(not required, f"missing execution input: {path}", code="execution_input_missing")
+        return {"path": str(path), "exists": False, "resolved": path_key(path.resolve())}
+    require(path.is_file(), f"execution input is not a file: {path}", code="execution_input_unknown")
+    before = path.stat()
+    resolved = path_key(path.resolve(strict=True))
+    digest = sha(path)
+    after = path.stat()
+    require((before.st_size, before.st_mtime_ns, before.st_ino) ==
+            (after.st_size, after.st_mtime_ns, after.st_ino) and resolved == path_key(path.resolve()),
+            f"changed while hashing: {path}", code="execution_input_unstable")
+    return {"path": str(path), "exists": True, "resolved": resolved, "sha256": digest}
+
+
+def execution_input_identity(args, codes):
+    codes = sorted({str(code) for code in codes})
+    require(bool(codes) and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", c) and ".." not in c
+                                for c in codes), "unsafe/unknown raw workset", code="execution_workset_unknown")
+    db = Path(args.status_db)
+    required = [db, Path(args.index_dir) / "000300.SH.parquet"]
+    required += [Path(args.raw_market_dir) / f"{code}.parquet" for code in codes]
+    optional = [Path(str(db) + suffix) for suffix in ("-wal", "-journal")]
+    files = {str(p): {"required": True, **execution_file_identity(p, required=True)} for p in required}
+    files.update({str(p): {"required": False, **execution_file_identity(p, required=False)} for p in optional})
+    snapshot = {"state": "CONTENT_IDENTIFIED", "codes": codes, "files": files,
+                "scope": "all prediction codes; fresh empty accounts; index HS300; SQLite DB/WAL/journal",
+                "sqlite_shm": "coordination only; logical content resides in DB/WAL"}
+    assert_execution_inputs(snapshot)
+    return snapshot
+
+
+def assert_execution_inputs(snapshot):
+    for name, original in snapshot["files"].items():
+        current = execution_file_identity(name, required=False)
+        expected = {key: value for key, value in original.items() if key != "required"}
+        require(current == expected, f"changed/missing/new execution input: {name}", code="execution_input_drift")
+
+
+@contextmanager
+def lock_execution_inputs(snapshot):
+    """Windows read handles deny writes/replacement for the entire consumption interval."""
+    import ctypes
+    from ctypes import wintypes
+
+    require(os.name == "nt", "no enforced content-lock backend on this platform",
+            code="execution_input_not_frozen")
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_file = kernel.CreateFileW
+    open_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                          wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p)
+    open_file.restype = ctypes.c_void_p
+    close = kernel.CloseHandle
+    close.argtypes, close.restype = (ctypes.c_void_p,), wintypes.BOOL
+    handles = []
+    try:
+        for path, item in sorted(snapshot["files"].items()):
+            if not item["exists"]:
+                continue
+            handle = open_file(path, 0x80000000, 0x1, None, 3, 0x80, None)
+            require(handle not in (None, ctypes.c_void_p(-1).value),
+                    f"cannot deny concurrent writes: {path}; winerror={ctypes.get_last_error()}",
+                    code="execution_input_not_frozen")
+            handles.append(handle)
+        assert_execution_inputs(snapshot)
+        yield
+        assert_execution_inputs(snapshot)
+    finally:
+        for handle in reversed(handles):
+            close(handle)
 
 
 def resource_snapshot():
@@ -278,8 +395,15 @@ def captured_factory(evidence):
             require(delegate.strategy is strategy, "delegate instance mismatch")
             require(strategy._occupancy is request.occupancy, "occupancy instance mismatch")
             require(strategy.policy is base.policy, "runtime policy instance mismatch")
+            require(type(strategy.policy) is gate.BatchedPolicyV2, "runtime policy type mismatch",
+                    code="runtime_policy_type")
+            require((type(strategy.policy).__module__, type(strategy.policy).__qualname__) ==
+                    ("backtest.cnn_adapter.batched_v2", "BatchedPolicyV2"),
+                    "runtime policy module/qualname mismatch", code="runtime_policy_type")
             require(built.portfolio_top_n == 100, "portfolio top_n mismatch")
             evidence.update({"module": type(strategy).__module__, "qualname": type(strategy).__qualname__,
+                             "policy_module": type(strategy.policy).__module__,
+                             "policy_qualname": type(strategy.policy).__qualname__,
                              "policy": base.policy.as_dict(), "strategy_id": id(strategy),
                              "occupancy_id": id(request.occupancy), "delegate_same_instance": True,
                              "occupancy_same_instance": True, "portfolio_top_n": built.portfolio_top_n})
@@ -302,15 +426,101 @@ def union_ok(report):
     return True
 
 
+def intent_coverage(rows, orders, trades, execution_days):
+    """Within-arm provenance; IDs never compare across arms, dates need not be signal dates."""
+    from backtest.cnn_adapter.execution_ledger import _derive_run_id, _is_whitelisted_liquidation
+
+    problems, submitted, terminals, fills = [], {}, {}, {}
+    for row in rows:
+        phase, oid = row.get("phase"), row.get("order_id")
+        if phase in ("submitted", "terminal", "fill"):
+            if not isinstance(oid, str) or not oid:
+                problems.append({"code": "event_without_order_id", "phase": phase})
+                continue
+            bucket = {"submitted": submitted, "terminal": terminals, "fill": fills}[phase]
+            bucket.setdefault(oid, []).append(row)
+    saved = {o.get("order_id"): o for o in orders if o.get("order_id")}
+    if len(saved) != len(orders):
+        problems.append({"code": "missing_or_duplicate_saved_order_id"})
+    if not submitted:
+        problems.append({"code": "no_submitted_intent_evidence"})
+    linked, skipped = set(), Counter()
+    for oid, order in saved.items():
+        own, terminal = submitted.get(oid, []), terminals.get(oid, [])
+        if len(own) != 1 or len(terminal) != 1:
+            problems.append({"code": "order_missing_unique_submitted_or_terminal", "order_id": oid})
+            continue
+        sub, end = own[0], terminal[0]
+        active = sub.get("active_orders", {}).get(oid, {})
+        identity = (order.get("instrument_id"), order.get("side"))
+        if ((active.get("instrument_id"), active.get("side")) != identity or
+                sub["sequence_no"] >= end["sequence_no"] or sub["trading_date"] > end["trading_date"]):
+            problems.append({"code": "submitted_identity_or_ordering_mismatch", "order_id": oid})
+            continue
+        linked.add(oid)
+        if order.get("filled_shares") == 0 and end.get("status") == "rejected":
+            skipped[(*identity, end["trading_date"], end.get("reason"))] += 1
+    for oid in set(submitted) - set(saved):
+        problems.append({"code": "submitted_without_saved_order", "order_id": oid})
+    system = set()
+    run_id = _derive_run_id(rows)
+    for oid in (set(terminals) | set(fills)) - set(saved):
+        terminal = terminals.get(oid, [])
+        if len(terminal) == 1 and _is_whitelisted_liquidation(terminal[0], fills, run_id):
+            system.add(oid)
+        else:
+            problems.append({"code": "unproven_system_order", "order_id": oid})
+    matched = 0
+    for trade in trades:
+        oid = trade.get("order_id")
+        if oid in linked | system:
+            own_fills = fills.get(oid, [])
+            day = str(trade.get("execution_time"))[:10]
+            if oid in linked and (trade.get("instrument_id"), trade.get("side")) != (
+                    saved[oid].get("instrument_id"), saved[oid].get("side")):
+                problems.append({"code": "trade_submitted_identity_mismatch", "order_id": oid})
+                continue
+            locked = (trade.get("status") == "locked" and oid in system and trade.get("shares") == 0
+                      and trade.get("reason") == "locked_position" and trade.get("side") == "sell"
+                      and trade.get("instrument_id") == oid.split(":")[-2]
+                      and day == terminals[oid][0]["trading_date"])
+            if locked:
+                matched += 1
+            elif any(f.get("trade") == trade and f["trading_date"] == day
+                     and submitted.get(oid, [{"sequence_no": -1}])[0]["sequence_no"] < f["sequence_no"]
+                     < terminals[oid][0]["sequence_no"] for f in own_fills):
+                matched += 1
+            else:
+                problems.append({"code": "trade_missing_matching_fill", "order_id": oid})
+        elif oid is None and trade.get("status") == "skipped" and trade.get("shares") == 0:
+            key = (trade.get("instrument_id"), trade.get("side"), str(trade.get("execution_time"))[:10], trade.get("reason"))
+            if skipped[key] > 0:
+                skipped[key] -= 1
+                matched += 1
+            else:
+                problems.append({"code": "unidentified_trade_without_submitted_source"})
+        else:
+            problems.append({"code": "trade_without_submitted_source", "order_id": oid})
+    event_days = {r["trading_date"] for r in rows if r.get("phase") != "snapshot"}
+    snapshot_days = {r["trading_date"] for r in rows if r.get("phase") == "snapshot"}
+    return {"ok": not problems, "problems": problems, "submitted_rows": sum(map(len, submitted.values())),
+            "orders_required": len(orders), "orders_linked": len(linked), "system_orders_verified": len(system),
+            "trades_required": len(trades), "trades_linked": matched,
+            "explicit_no_order_days": sorted(set(execution_days) & snapshot_days - event_days)}
+
+
 def check_outputs(out, comparison, signal_days, execution_days, ranking):
     checks = {"comparison": comparison.get("ok") is True}
-    unions = {}
+    unions, intent_reports = {}, {}
     for arm in ARMS:
         folder = out / arm
         nav = load_jsonl(folder / "nav.jsonl")
         checks[arm + "_nav_coverage"] = tuple(row["date"] for row in nav) == tuple(signal_days)
         checks[arm + "_trades_nonempty"] = bool(load_jsonl(folder / "trades_raw.jsonl"))
         ledger = load_jsonl(folder / "ledger.jsonl")
+        intent_reports[arm] = intent_coverage(ledger, load_jsonl(folder / "orders.jsonl"),
+                                            load_jsonl(folder / "trades_raw.jsonl"), execution_days)
+        checks[arm + "_intent_provenance"] = intent_reports[arm]["ok"]
         checks[arm + "_ledger_coverage"] = tuple(sorted({r["trading_date"] for r in ledger})) == tuple(execution_days)
         unions[arm] = summarize_ledger(folder / "ledger.jsonl")
         write_json(out / (arm + "_union.json"), unions[arm])
@@ -330,9 +540,11 @@ def check_outputs(out, comparison, signal_days, execution_days, ranking):
                                     band.get("n_days_checked") == len(signal_days) > 0 and
                                     band.get("n_days_required") == len(signal_days))
     checks["nonvacuous_candidates"] = bool(active)
-    coverage_ok = all(value for key, value in checks.items() if key.endswith("coverage"))
+    coverage_ok = all(value for key, value in checks.items()
+                      if key.endswith(("coverage", "_intent_provenance")))
     return {"ok": all(checks.values()), "checks": checks,
             "completion": "COMPLETE" if coverage_ok else "INCOMPLETE",
+            "intent_coverage": intent_reports,
             "candidate_active_days": len(active), "candidate_active_examples": active[:10]}
 
 
@@ -345,14 +557,26 @@ def build_context(cache, args, index_dates):
 
 
 def execute(args, out, inputs, code):
-    from scripts.research.neighborhood_validation import fee_kwargs, load_index
-
+    ensure_frozen_code(code)
     resource = resource_snapshot()
     write_json(out / "resource.json", resource)
     require(resource["satisfied"], "resource gate rejected/unknown")
     assert_unchanged(inputs, code)
     runtime_args = argparse.Namespace(**{**vars(args), **inputs["execution_paths"]})
     cache = load_preds(inputs["preds"])
+    execution_inputs = execution_input_identity(runtime_args, cache["codes"])
+    execution_inputs["content_lock"] = "Windows GENERIC_READ / FILE_SHARE_READ; existing source files only"
+    write_json(out / "execution_inputs.json", execution_inputs)
+    with lock_execution_inputs(execution_inputs):
+        write_json(out / "execution_inputs_locked.json", {
+            "state": "CONTENT_LOCKED", "manifest_sha256": sha(out / "execution_inputs.json"),
+            "existing_files_held": sum(item["exists"] for item in execution_inputs["files"].values())})
+        return execute_frozen(args, out, inputs, code, cache, runtime_args, execution_inputs)
+
+
+def execute_frozen(args, out, inputs, code, cache, runtime_args, execution_inputs):
+    from scripts.research.neighborhood_validation import fee_kwargs, load_index
+
     index_dates, _ = load_index(runtime_args.index_dir, "000300.SH")
     signal_days, array_report = validate_arrays(cache, inputs["metadata"], index_dates)
     write_json(out / "arrays.json", array_report)
@@ -360,8 +584,10 @@ def execute(args, out, inputs, code):
     payloads, contexts = {}, {}
     for arm in (gate.ArmSpec("A"), gate.ArmSpec("A_deg", captured_factory(evidence))):
         assert_unchanged(inputs, code)
+        assert_execution_inputs(execution_inputs)
         # Rebuild: providers and states may contain lazy caches. No cross-arm state reuse.
         context = build_context(cache, runtime_args, index_dates)
+        assert_execution_inputs(execution_inputs)
         calendar = tuple(d.isoformat() for d in context.calendar)
         require(tuple(d for d in calendar if signal_days[0] <= d <= signal_days[-1]) == signal_days,
                 "context main calendar mismatch")
@@ -388,6 +614,7 @@ def execute(args, out, inputs, code):
         payloads[arm.name] = gate._run_arm(
             arm=arm, common=common, out_dir=out, start_exclusive=context.calendar[0],
             end_inclusive=context.evaluation_end)
+        assert_execution_inputs(execution_inputs)
     write_json(out / "execution_context.json", contexts)
     counters = ((payloads["A_deg"].get("policy_counters") or {}).get("strategy_counters") or {})
     identity_ok = (evidence.get("on_update_count", 0) > 0 and
@@ -401,6 +628,7 @@ def execute(args, out, inputs, code):
     ranking = gate._ranking_closure(cache)
     comparison = gate._compare(out, arm_a="A", arm_b="A_deg", ranking=ranking, days=signal_days)
     checks = check_outputs(out, comparison, signal_days, contexts["A"]["calendar"], ranking)
+    assert_execution_inputs(execution_inputs)
     assert_unchanged(inputs, code)
     return {"verdict": "PASS" if checks["ok"] and identity_ok else "FAIL", "checks": checks,
             "completion": checks.get("completion", "INCOMPLETE"),
@@ -422,10 +650,12 @@ def main(argv=None):
         write_json(out / "input_identity.json", inputs)
         code = code_identity()
         write_json(out / "code_identity.json", code)
-        result = execute(args, out, inputs, code) if args.execute else {"verdict": "DRY_RUN_VALIDATED"}
+        result = execute(args, out, inputs, code) if args.execute else {
+            "verdict": "DRY_RUN_VALIDATED", "execution_input_state": "NOT_FROZEN_WORKSET_NOT_LOADED"}
         assert_unchanged(inputs, code)
     except Exception as exc:  # noqa: BLE001 -- preserve partial evidence; never synthesize PASS
-        result = {"verdict": "ERROR", "completion": "INCOMPLETE", "error_type": type(exc).__name__, "error": str(exc)}
+        result = {"verdict": "ERROR", "completion": "INCOMPLETE", "error_type": type(exc).__name__,
+                  "error_code": getattr(exc, "code", "execution_error"), "error": str(exc)}
     write_json(out / "verdict.json", result)
     write_json(out / "manifest.json", {"files": {str(p.relative_to(out)): sha(p)
                for p in sorted(out.rglob("*")) if p.is_file()}})
