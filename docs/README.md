@@ -22,6 +22,7 @@
 | `FINAL_STATUS_20261108.md` | **当前项目状态的单一入口**：验收目标逐条对照、§5 十条判据当前值、已尝试且未晋级的策略变体清单、关键诊断数据事实、未修复缺陷、研究局限与产物索引；不重跑实验、不复述历史过程 |
 | `walkforward_v2_results_20261110.md` | **v2 十折完整日历回测结果（backtest-core 0.1.3）**：**账面代理口径**联合通过 6/10，未达预注册 8/10（F3/F6 收益为负，F8/F10 跑输基准）；#2/#4 已确认不满足（分母与阈值明确、已复算），#5/#6 满足（账面超额），**#1 税后与 #3 并集口径未测量**，#7–#10 待测；0.1.2 vs 0.1.3 仅 `backtest.json` 全字段层可比（F1–F9 字节相同、F10 新增），逐日 NAV 与逐笔成交未落盘；F1 未桥接残差 −1,152.89 未归因。**§9（2026-11-11 补充）**登记后续实验数值：18 点网格（134/180）、网格 1（换 seed）3/6（`stable_same_sign=0`）、第一门 F10 单折 PASS、E 组三份诊断、beta 诊断 H1 不成立；**不改变 §1–§8 任何判定**（含 §8.2 训练协议与 objective 的差距） |
 | `walkforward_v2_halfyear_results_20261112.md` | **v2 折集 × half_year 训练协议十折结果**：训练窗逐折恰半年（`half_year_ok=10/10`），账面代理口径联合通过 **6/10**，未达 8/10；退市股归零敏感性口径 **5/10**（F8 `002089.SZ` 陈旧估值归零后 #2 转负）；#4（6/10）/#5（4 折负超额）不满足、#6（+0.153512）满足；**#7/#8/#9 的预注册局部阈值输入未测**——`summary.json` 的 `c7=false`、`c8=−0.116303`、`c9=66.7654pp` 均来自 18 点粗网格，只作诊断（正式需 7 阈值 `{590,595,598,600,602,605,610}` 重跑，本轮未做）；#3 只有 positions 计数；与 expanding 十折同为 6/10 但训练窗 4.75~9.25 年 vs 恰半年、失败折身份不同（half_year 未过 F3/F6/F7/F10）；**全部为账面代理口径**，#1 税后与 #3 并集未测、#10 未正式宣告；F1 台账 `bt` 保留 `exit=1`；证据归档 `D:\code\cnn_evidence\halfyear_10fold_20261112\`（完整副本含十折权重/preds/config/epoch_metrics/preds_meta/启动器/台账） |
+| [halfyear_gate1_f1_20261113.md](research/halfyear_gate1_f1_20261113.md) | **固定 F1/v2/half_year 退化门**：源执行 `6dbdf52`，A target vs A_deg/band10，child 0、PASS/COMPLETE；G-A 完成 1 折，118 日 NAV 位级及逐笔/意图一致，三 scope 峰值 10；归档与独立核验已完成。B/C/D、band100 和其他折不在覆盖内，不改变十折 6/10、归零 5/10或正式税后/PIT 门禁 |
 | `beta_labelmode_diag_prereg_20261110.md` | **低 beta 假设诊断预注册（label_mode: excess → absolute）**：事后选折（F3/F8/F10）的开发期诊断，非干净 OOS；H1 充要条件（F8/F10 `Δexcess` 均 >0 且均转正、F3 让出 ≤3.0pp）与 H0 对立假设；判定只用 `primary.target`，rolling 仅辅助；先复现 A 组（excess）与 v2 逐位一致，再跑 B 组；与 `walkforward_prereg_v2_20261109.md` 相互独立且不改其结论 |
 | `beta_labelmode_diag_results_20261111.md` | **低 beta 诊断结果：H1 不成立**：`Δexcess` F3 −3.32pp / F8 −43.12pp / F10 +30.53pp，F8/F10 超额均未转正 → 联合通过 A 0/3、B 0/3（联合门 = 年化≥0 且超额>0；n=3，禁止拼成 x/10）；A 组基线复现全部 0 ULP（年化/超额/逐 epoch/preds SHA256），B 组 preds 全不同证明处理生效；**机制未验证**：无逐日 NAV，处理效应在 F10 为正、F8 为负方向不一致，不得写「学到市场方向」或「beta 是根因」；gitignored 产物已归档至 `D:\code\cnn_evidence\beta_diag_20261111\` |
 | `NEXT_EXPERIMENT_PLAN.md` | **后续执行计划（待实施）**：先验收因果数据与真实账户，再做防御股票池×风格残差四组对照，条件触发仓位、训练及稳健性实验；明确产物、晋级和停止条件 |
@@ -170,8 +171,8 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 | `implemented/bug-fix/2026-11-12-protocol-identity-fail-open-guard.md` | 训练协议身份原语的两处 fail-open 收口：显式 `train_protocol` 分支为何必须交叉校验顶层 `train_window`、`is_known_historical_expanding_path` 由前缀匹配收紧为 `LEGACY_EXPANDING_ROOTS` 精确白名单 |
 | `proposed/feature/2026-11-09-batched-entry-exit-plan.md` | 分批买入/分批卖出的建模与排期提案（v2 主档口径）：现有两套 staged 实现为何不满足、状态机与幂等键设计、四臂（A/B/C/D）实验安排；**proposed，未冻结** |
 | `proposed/feature/2026-11-13-failure-threshold-structure.md` | half_year 十折 #1/#2 门槛与改善量、现金代数参照及既有网格读数的证据边界 |
-| `proposed/feature/2026-11-13-batched-four-arm-dev-protocol.md` | 新四臂开发性对照提案：target 基线、独立退化臂、F1 单折准备方案及待验证门禁；未运行 |
-| `proposed/feature/2026-11-13-batched-implementation-identity.md` | 旧 §8 与 batched_v2 的实现身份、expanding F10 退化证据归属及归档核验边界 |
+| [proposed/feature/2026-11-13-batched-four-arm-dev-protocol.md](agent/note/proposed/feature/2026-11-13-batched-four-arm-dev-protocol.md) | 四臂仍 proposed，B/C/D 未运行；G-A 已完成 F1/band10 1 折，未来 band100 政策须重新评估覆盖 |
+| [proposed/feature/2026-11-13-batched-implementation-identity.md](agent/note/proposed/feature/2026-11-13-batched-implementation-identity.md) | 旧 §8 与 batched_v2 的身份分界、expanding F10 与 half_year F1 两份退化证据各自归属及限制 |
 
 ### 交接文档（`docs/agent/handoff-*.md`）
 

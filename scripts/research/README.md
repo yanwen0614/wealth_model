@@ -2,6 +2,39 @@
 
 本清单记录显式研究工具及其当前状态。没有一个条目是默认生产 backtest 入口。
 
+## half_year 固定 F1 退化门
+
+`halfyear_gate1_run.py` 已实现固定 `F1/v2/half_year` 的 A target vs A_deg/band10。
+G-A 已完成 1 折 PASS，B/C/D 和 band100 仍未运行；结果与范围见[单折报告](../../docs/research/halfyear_gate1_f1_20261113.md)，
+角色定义见[开发协议](../../docs/agent/note/proposed/feature/2026-11-13-batched-four-arm-dev-protocol.md)和[实现身份](../../docs/agent/note/proposed/feature/2026-11-13-batched-implementation-identity.md)。
+
+默认 dry-run，仅校验 schema/路径/字节身份，不运行账户。Python CLI 仅允许
+`--fold F1 --fold-set v2 --train-protocol half_year`；没有 `--all`、任意 `--out-root` 或 band 参数。
+真实执行须显式 `--execute`（PS 为 `-Execute`），并使用全新 generation，不能复用 dry/旧错误目录。
+
+```powershell
+$tree = 'D:\code\cnn_wt_halfyear_gate1'
+$sourceRepo = 'D:\code\cnn_full_20260905\cnn'
+$env:PYTHONPATH = $tree
+$generation = 'f1_gate1_dry_' + [DateTime]::UtcNow.ToString('yyyyMMdd_HHmmss') + '_' + [guid]::NewGuid().ToString('N').Substring(0,8)
+& "$tree\scripts\research\halfyear_gate1_launch.ps1" `
+  -Preds "$sourceRepo\logs\walkforward_v2_halfyear_fullcalendar\F1\preds.npz" `
+  -SourceRepo $sourceRepo -Generation $generation `
+  -RawMarketDir 'Z:/dev/kline/day' -StatusDb 'Z:/dev/quant_data_dev.db' `
+  -IndexDir 'Z:/prd/kline_index/day' -PythonExe "$sourceRepo\.venv\Scripts\python.exe"
+```
+
+执行 tree 必须 clean；`SourceRepo` 是相对 checkpoint/训练身份的只读解析根，不能默猜 cwd，
+其未提交 memory 与执行 tree 的 clean 门分开。已有本地 `.venv` 时 launcher 优先使用它，须确认与指定主环境一致。
+执行固定 CPU/frozen-NPZ/model-inference=false；GPU 查询仅诊断，不写 idle。
+原有三次有效内存采样最小值至少 4 GiB、可读进程信息且无竞争入口、输入身份与锁等门仍有效，无 skip 开关。
+
+StatusDb 传有效绝对 drive locator（如 Z:），不自行换成 UNC 或带 URI 元字符的路径。
+consumer access 与 canonical 身份分开；输入 manifest/锁保留物理身份，消费和漂移检查验证映射未变。
+真实长任务经 tmux 后台、显式进入执行 tree 并保留退出 pane；stdout/stderr 与 launcher 台账位于
+`<tree>/tmp/halfyear_gate1_launch/<generation>`，账户及比较证据位于 `<tree>/tmp/halfyear_gate1/<generation>`。
+真实 child 退出码只读取 launcher 持有进程对象写出的 `launcher.json`；pane 状态不能替代它。
+
 ## 滚动验证（walkforward）工具链
 
 按预注册 `docs/research/walkforward_prereg_20261101.md` 实现，四步流水线。

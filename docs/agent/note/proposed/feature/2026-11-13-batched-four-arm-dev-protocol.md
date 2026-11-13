@@ -1,19 +1,19 @@
 # Agent Note: 分批四臂（A/B/C/D）开发性对照协议
 
-Status: proposed — 记录本次开发性对照实验的四臂定义与固定值；half_year 退化验证尚未运行，不冒称覆盖预注册 §8 旧策略族
+Status: proposed — B/C/D 开发性对照尚未运行；half_year F1/band10 的 G-A 已完成 1 折 PASS，不覆盖 §8 旧族或未来 band100 政策
 
 ## Problem
 
-需要回答「只分批买 / 只分批卖 / 两者同时」相对不分批基线的增量效果。仓库里存在两套分批实现（见 `2026-11-13-batched-implementation-identity.md`），必须先写清本实验用哪套、固定什么、变什么，否则产出不可解释。
+需要回答「只分批买 / 只分批卖 / 两者同时」相对不分批基线的增量效果。仓库里存在两套分批实现（见[身份 note](2026-11-13-batched-implementation-identity.md)），必须先写清本实验用哪套、固定什么、变什么，否则产出不可解释。
 
-本 note 提议一次**新的开发性对照实验**的设计，尚未运行；它不是预注册 §8 旧策略族的复现，也不修改其 16+3 网格。
+本 note 的 B/C/D 开发性对照尚未运行；已完成的是独立的 F1 A/A_deg 退化门，见[结果报告](../../../../research/halfyear_gate1_f1_20261113.md)。四臂提案不是预注册 §8 旧策略族的复现，也不修改其 16+3 网格。
 
 ## Proposal
 
 ### 实现：`batched_v2.BatchedOrdersStrategy` + `BatchedPolicyV2`
 
 - `filled` / `settled` 分别由成交及终态回报更新；发单记账、资格取消等状态变化另按各自路径发生（`batched_v2.py:180-196,203-273,374-376,1065-1068,1227-1247`）。持仓事实只取自 core，支持占用并集（`batched_v2.py:1077`）。
-- `run_cnn_backtest` 已支持 `strategy_factory(request)` 注入：参数是 `StrategyBuildRequest`，返回策略对象或 `StrategyBuildResult(strategy, portfolio_top_n=100)`（`runner.py:322,348-354,474-492`）。已有注入能力可供后续 driver 使用。
+- `run_cnn_backtest` 支持 `strategy_factory(request)` 注入：参数是 `StrategyBuildRequest`，返回策略对象或 `StrategyBuildResult(strategy, portfolio_top_n=100)`（`runner.py:322,348-354,474-492`）。固定 F1 的 `halfyear_gate1_run.py` 已复用该能力。
 
 与旧 §8 族的分界：预注册 §8.7 指定的是 `staged_policy_sweep.py` → `batched_order_strategy.BatchedOrderStrategy`（默认 `exit_rank=20`/`entry_band=10`/`cash_reserve=0.005`，并用 `BatchedPolicy.continuity`）。D0 旧族**已经跑过** 8 折 16+3（`logs/walkforward/F1..F8/staged_backtest.json` 存在），未跑的是 v2 / half_year 协议。旧类的身份本身是明确的，不存在「旧族不知道用哪个类」的问题。
 
@@ -28,7 +28,7 @@ Status: proposed — 记录本次开发性对照实验的四臂定义与固定�
 | C（只分批卖） | `tranches=1` | `exit_tranches=2, exit_interval=3` | |
 | D（两者） | `tranches=3, interval=3` | `exit_tranches=2, exit_interval=3` | |
 
-**B/C/D 共同固定值（未来开发提案，不纳入本轮准备的执行轴）**：
+**B/C/D 共同固定值（未来开发提案，不纳入已完成 F1 的执行轴）**：
 
 ```
 weight_mode   = equal
@@ -39,27 +39,29 @@ cash_reserve  = 0.0
 lot_size      = 100
 ```
 
-上述 policy 值适用于未来 B/C/D 提案；A 使用表中 target 构造路径，不把分批 policy 字段当成 A 的实参。本轮仅准备 F1 的 A target vs A_deg/G 退化门：A_deg 显式 `entry_band=10, tranches=1, exit_tranches=1, interval=3, exit_interval=3, weight_mode="equal", exit_rank=600, cash_reserve=0.0, max_holdings=10, lot_size=100`。历史名映射为 `A_baseline_v2` → A 的 target 角色、`B_degenerate_tranches1` → A_deg/G；历史实例只属于 expanding F10。
+上述 policy 值适用于未来 B/C/D 提案；A 使用表中 target 构造路径，不把分批 policy 字段当成 A 的实参。已完成的 F1 退化门中，A_deg 显式 `entry_band=10, tranches=1, exit_tranches=1, interval=3, exit_interval=3, weight_mode="equal", exit_rank=600, cash_reserve=0.0, max_holdings=10, lot_size=100`，并显式 `portfolio_top_n=100`。历史名映射为 `A_baseline_v2` → A 的 target 角色、`B_degenerate_tranches1` → A_deg/G；历史实例只属于 expanding F10。
 
 `entry_band=100` 既是 `BatchedPolicyV2` 的代码默认值，也是本组合引入的新自由度；**默认值相同不等于继承预注册**。当 `tranches>1` 时，`entry_band` 在实现里同时控制「续建资格」与「新候选」两件事（`batched_v2.py:1065-1072` 逐 code 复核 `rank > entry_band` 则取消剩余腿并 `mark_abandoned`；`batched_v2.py:1090-1097` 新候选按名次截断），因此它不等同于主档的 `target_size`。批数与间隔等参数粒度在旧 §8 有出处，不代表整个新组合已被预注册。
 
-### 退化等价门（开跑前置，当前 0 折）
+### 退化等价门（G-A 当前完成 F1/band10 1 折）
 
 | 门 | 内容 | 当前状态 |
 |---|---|---|
-| G-A | F1 A_deg（`entry_band=10, tranches=1, exit_tranches=1`）与 A（target）在同一冻结快照、等同执行上下文下逐日逐笔等价 | **未运行**（0 折） |
+| G-A | F1 A_deg（`entry_band=10, tranches=1, exit_tranches=1`）与 A（target）在同一冻结快照、等同执行上下文下逐日逐笔等价 | **PASS，完成 1 折**；源执行 `6dbdf52`，不外推至 band100/其他折 |
 | G-B | B/C/D 各臂逐日持仓并集 ≤ 10（三 scope） | 未运行 |
 | G-C | C/D 分批退出在 T+1 锁定/跌停/停牌下的场景区分证据 | 未运行；当前实现为 `ZeroRequestKind.COMPLETE/WAIT` 两态及原因字段，尚缺逐事件证据 |
 
-G-A 未通过前，B/C/D 的任何差异都不能归因于分批。本轮仅准备 **F1、A_deg entry_band=10** 的 A target vs A_deg 退化门：同一冻结快照（同一 preds / checkpoint / 数据）与等同执行上下文；建议单 driver 调用，但无需在同一 OS 进程内运行。`entry_band=100` 只保留为未来开发四臂提案，不纳入本轮执行轴；band10 结果不能自动继承至 band100，须重新评估覆盖。本方案不自动扩成十折或追加运行。
+已完成的 G-A 仅是 **F1、A_deg entry_band=10** 的同快照、等同上下文比较。当前 driver 在同一 child 中顺序运行两臂，各自新建账户/策略并重建 context；这是一种实现选择，不是等价证明的科学必要条件。`entry_band=100` 只保留为未来四臂提案，须重新评估覆盖；本结果不自动扩成十折或追加运行。
 
-既有 gate1 是 **expanding F10 单折**（`gate1_run.py:814` 用 `get_fold_v2` 取 expanding 折），显式 `entry_band=10`、`exit_rank=600`、`cash_reserve=0.0`、`tranches=1`、`exit_tranches=1`、`lot_size=100`、`max_holdings=10`，其 PASS 不覆盖 half_year。half_year 与 expanding 同名折的 test 窗相同，因此不能仅凭 getter 断言「half_year 预测无法运行」；准确状态是：**现有 gate 驱动缺显式 half_year 身份校验与留存、适配验证及新产物路径，尚无已验证的 half_year 驱动**。此外 `gate1_run.py` 硬编码 expanding 且 `--out-root` 必须落在 `logs/gate1` 下（`gate1_run.py:721,741`）。主仓 `tmp/ga_degenerate/ga_runner.py` 仅有 helper、无执行入口，G-A 为 0 折；需要后续独立的 driver / 参数化任务（fold-set、protocol、独立产物根）。新产物须用独立根避开所有既有冻结证据；此要求不改变旧 sweep 的 `_staged` 白名单，也不把 `_staged` 同族一律禁写。
+旧 `gate1_run.py` 仍是 expanding F10、产物限 `logs/gate1`，其 PASS 不转移至 half_year。当前独立驱动 `halfyear_gate1_run.py` 已实现并验证 F1/v2/half_year 身份与路径校验，默认 dry-run，真实执行须显式 `--execute`；产物固定在执行 tree 的 `tmp/halfyear_gate1/<generation>`，generation 独占且不复用。
 
-### 门禁内容（开跑时须逐项实测，不是已通过）
+执行 tree 须 clean，`--source-repo` 独立声明 checkpoint/训练身份根；固定 CPU frozen-NPZ 回放、无模型推理。状态 DB consumer 保留 Z: drive access locator，canonical 路径用于输入身份/锁并在消费前后校验映射。CLI 与 launcher 用法见[脚本 README](../../../../../scripts/research/README.md)。这不改变旧 sweep 的 `_staged` 写入规则。
+
+### 门禁内容（F1 已实测，其他政策/场景仍需独立覆盖）
 
 - 实例身份 + observer 接线：`orders_for` 使用的同一策略实例，其 `on_update` 必须实际收到每个应订阅事件。gate1 用迟绑定 `_DelegateObserver`（`gate1_run.py:377-390`）把事件转给工厂里构造的实例，这是现有接线方式之一。真实要求是 factory 与 extra observer 的初始化次序正确（runner 先调 `strategy_factory(request)`、后 `_assemble_observer`，`runner.py:489` vs `runner.py:540`）、不漏订阅、不接错实例、不重复投递，`on_update` 异常 fail-closed。
 - 显式 `portfolio_top_n=100`（`gate1_run.py:419` 的写法可照抄）；`corporate_actions` 开启时传入同一 `ExecutionOccupancy`；observer 顺序固定 占用 → extra → ledger（`runner.py:256-281`）。
-- `duplicate_event_count == 0`、`stale_snapshot_count == 0` 与事件覆盖需实际核验（gate1 的 run.json 里两者为 0，但那是单折展开时序下的实测值，不是新实验的既得结论）。
+- F1 实测回调 594 次、`duplicate_event_count=0`、`stale_snapshot_count=0`；这只覆盖该折及固定退化政策，不是其他参数组合的既得结论。
 - 原始成交 `trades_raw` ↔ `trades.parquet` 自检；同版本逐日 NAV 位模式、成交多重集、意图比较，另报 slots>0 且 candidate 非空的实际覆盖数，防止空覆盖通过。
 - `config_hash` 跨臂**预期不同**，不得用相等做门禁；它只能标识输入组合，不标识实现类。
 - 三 scope 持仓并集（`row_post_state` / `all_states_pre_post` / `daily_decision`）联合 ≤ 10；空槽/非空日数、缺日计入不完整。
@@ -86,6 +88,7 @@ G-C 当前实现为 `ZeroRequestKind.COMPLETE/WAIT` 两态及原因字段（`bat
 ## Consequences
 
 - 本实验结论不能用于宣告预注册 §8 分批族通过或失败；§8 网格在 D0 已跑、在 v2/half_year 未跑。
-- G-A 未通过（当前 0 折）前，B/C/D 结果不可归因于分批；G-C 缺逐事件证据，只能记为待观测。
-- 未来 B/C/D 提案保留 `entry_band=100`/`exit_rank=600`/`cash_reserve=0.0`；本轮只准备 F1 的 band10 退化门，结果不得自动继承至 band100。
-- 十折与 B/C/D 的开跑需要新的 driver/参数化支持，本 note 不实现、不运行。
+- G-A 完成 F1/band10 1 折不等于未来 B/C/D 的覆盖评估完成；B/C/D 未运行，G-C 仍缺逐事件场景证据。
+- 未来 B/C/D 提案保留 `entry_band=100`/`exit_rank=600`/`cash_reserve=0.0`；F1 的 band10 结果不得自动继承至 band100。
+- 现有驱动只支持固定 F1 退化门；十折及 B/C/D 仍需另行实现/参数化与执行安排，本 note 不授权追加运行。
+- [单折报告](../../../../research/halfyear_gate1_f1_20261113.md)不改变整体 half_year 十折账面 6/10、归零 5/10、正式税后 #1 未关闭及数据源 PIT 仍为假设边界的状态。
