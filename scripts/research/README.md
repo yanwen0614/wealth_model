@@ -77,6 +77,11 @@ consumer access 与 canonical 身份分开；输入 manifest/锁保留物理身�
 
 ## 滚动验证（walkforward）工具链
 
+固定 F1/band10 四臂开发比较由 `four_arm_run.py` / `four_arm_launch.ps1` 提供，默认 dry-run，
+显式 execute 后按 A target→B buy→C sell→D combined 串行。CLI 输入与 F1 gate1 相同，
+不支持 band100、其他折或任意输出根；产物分别位于 `tmp/four_arm/<generation>` 与 `tmp/four_arm_launch/<generation>`。
+冻结范围、五项政策计数及费用/场景覆盖定义见[band10 执行 note](../../docs/agent/note/proposed/feature/2026-11-13-four-arm-band10-run.md)。
+
 按预注册 `docs/research/walkforward_prereg_20261101.md` 实现，四步流水线。
 
 > **协议偏离（必读）**：预注册 §2（`walkforward_prereg_20261101.md:20-22`）规定的是

@@ -8,6 +8,8 @@ Status: proposed — B/C/D 开发性对照尚未运行；half_year F1/band10 的
 
 本 note 的 B/C/D 开发性对照尚未运行；已完成的是独立的 F1 A/A_deg 退化门，见[结果报告](../../../../research/halfyear_gate1_f1_20261113.md)。四臂提案不是预注册 §8 旧策略族的复现，也不修改其 16+3 网格。
 
+固定 F1/band10 的独立开发执行范围与身份绑定见[band10 执行 note](2026-11-13-four-arm-band10-run.md)；本 note 的 band100 提案仍不继承其覆盖。
+
 ## Proposal
 
 ### 实现：`batched_v2.BatchedOrdersStrategy` + `BatchedPolicyV2`
