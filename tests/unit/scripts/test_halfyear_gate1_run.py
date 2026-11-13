@@ -947,6 +947,51 @@ class ResourceTest(unittest.TestCase):
 
 
 class CpuContractTest(unittest.TestCase):
+    def check_fresh_loader_restoration(self, exceptional):
+        code = ("import sys\nfrom scripts.research.halfyear_cpu_contract import CpuReplayGuard\n"
+                "assert 'training.checkpoint' not in sys.modules\nassert 'scripts.eval_bins_mapping' not in sys.modules\n"
+                "try:\n with CpuReplayGuard() as g:\n"
+                "  import scripts.research.walkforward_eval as w\n  import training.checkpoint as c\n"
+                "  assert c.load_model_state.__name__=='blocked'\n"
+                "  assert w.eval_mod.load_model_state.__name__=='blocked'\n"
+                "  assert w.eval_mod.evaluate.__name__=='blocked'\n"
+                + ("  raise RuntimeError('expected exit')\n" if exceptional else "") +
+                "except RuntimeError as e:\n assert str(e)=='expected exit'\n"
+                "print(g.restored,c.load_model_state.__name__,w.eval_mod.load_model_state.__name__,"
+                "w.eval_mod.load_model_state is c.load_model_state)\n"
+                "assert g.restored\nassert w.eval_mod.load_model_state is c.load_model_state\n"
+                "assert w.eval_mod.evaluate.__name__=='evaluate'\n"
+                "for fn in (c.load_model_state,w.eval_mod.load_model_state,w.eval_mod.evaluate):\n"
+                " assert not any(cell.cell_contents is g for cell in (fn.__closure__ or ()))\n")
+        result = subprocess.run([sys.executable, "-c", code], cwd=driver.REPO_ROOT,
+                                env={**os.environ, "CUDA_VISIBLE_DEVICES": "-1", "PYTHONDONTWRITEBYTECODE": "1"},
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("True load_model_state load_model_state True", result.stdout)
+
+    def test_fresh_loader_alias_restoration_normal_exit(self):
+        self.check_fresh_loader_restoration(False)
+
+    def test_fresh_loader_alias_restoration_exceptional_exit(self):
+        self.check_fresh_loader_restoration(True)
+
+    def test_restored_flag_requires_verified_attribute_restoration(self):
+        import torch
+        guard = self.guard()
+        original_init = torch.cuda.init
+        close = guard._stack.close
+        def incomplete_close():
+            close()
+            torch.cuda.init = lambda: None
+        try:
+            with patch.object(guard._stack, "close", side_effect=incomplete_close), \
+                 self.assertRaisesRegex(ValueError, "guard_restore_failed:init"):
+                with guard:
+                    pass
+            self.assertFalse(guard.restored)
+        finally:
+            torch.cuda.init = original_init
+
     def guard(self):
         from scripts.research.halfyear_cpu_contract import CpuReplayGuard
         return CpuReplayGuard()

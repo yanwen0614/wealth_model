@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 CONTRACT = {"execution_backend": "cpu", "prediction_source": "frozen_npz", "model_inference": False}
 _ACTIVE: ContextVar[Any] = ContextVar("halfyear_cpu_guard", default=None)
+_ABSENT = object()
 
 
 class CpuContractError(ValueError):
@@ -37,6 +38,8 @@ class CpuReplayGuard:
         self.torch_version = None
         self._stack = ExitStack()
         self._expected: dict[tuple[int, str], tuple[Any, str, Any]] = {}
+        self._originals: dict[tuple[int, str], tuple[Any, str, Any, Any]] = {}
+        self._replacement_originals: dict[int, tuple[Any, Any]] = {}
 
     def reject(self, operation):
         self.violations.append({"operation": operation})
@@ -50,8 +53,34 @@ class CpuReplayGuard:
     def _patch(self, owner, name, value, *, create=False):
         key = (id(owner), name)
         if key not in self._expected:
+            raw = vars(owner).get(name, _ABSENT)
+            original = self._true_original(raw)
+            effective = self._true_original(getattr(owner, name, _ABSENT))
             self._stack.enter_context(patch.object(owner, name, value, create=create))
             self._expected[key] = (owner, name, vars(owner)[name])
+            self._originals[key] = (owner, name, raw, original)
+            self._replacement_originals[id(value)] = (value, effective)
+
+    def _true_original(self, value):
+        entry = self._replacement_originals.get(id(value))
+        return entry[1] if entry is not None and entry[0] is value else value
+
+    def _restore(self):
+        self._stack.close()
+        # A from-import can copy our replacement before its alias is protected.
+        for owner, name, raw, original in self._originals.values():
+            if raw is not original:
+                if original is _ABSENT:
+                    delattr(owner, name)
+                else:
+                    setattr(owner, name, original)
+        for owner, name, _, original in self._originals.values():
+            if (vars(owner).get(name, _ABSENT) is not original or
+                    (original is _ABSENT and name in vars(owner))):
+                self.reject(f"guard_restore_failed:{name}")
+        if os.environ.get("CUDA_VISIBLE_DEVICES") != self._old_env or _ACTIVE.get() is not self._old_active:
+            self.reject("guard_restore_failed:environment_or_context")
+        self.restored = True
 
     def assert_clean(self):
         if self.violations:
@@ -92,6 +121,7 @@ class CpuReplayGuard:
         if _ACTIVE.get() is not None:
             self.reject("nested CPU guard")
         old_env = os.environ.get("CUDA_VISIBLE_DEVICES")
+        self._old_env, self._old_active = old_env, _ACTIVE.get()
         def restore_env():
             if old_env is None:
                 os.environ.pop("CUDA_VISIBLE_DEVICES", None)
@@ -165,14 +195,12 @@ class CpuReplayGuard:
             self.assert_clean()
             return self
         except BaseException:
-            self._stack.close()
-            self.restored = True
+            self._restore()
             raise
 
     def __exit__(self, exc_type, exc, traceback):
         try:
             self.assert_clean()
         finally:
-            self._stack.close()
-            self.restored = True
+            self._restore()
         return False
