@@ -493,7 +493,7 @@ def _write_jsonl(path: Path, rows: Sequence[Mapping[str, Any]]) -> Path:
 
 
 def _run_arm(*, arm: ArmSpec, common: Mapping[str, Any], out_dir: Path,
-             start_exclusive: date, end_inclusive: date) -> dict[str, Any]:
+             start_exclusive: date, end_inclusive: date, outcome_capture=None) -> dict[str, Any]:
     """跑一条臂：落 nav / ledger / trades_raw / result 三件套 / run.json。"""
     arm_dir = out_dir / arm.name
     arm_dir.mkdir(parents=True, exist_ok=True)
@@ -550,6 +550,8 @@ def _run_arm(*, arm: ArmSpec, common: Mapping[str, Any], out_dir: Path,
         "raw_trades_path": str(raw_trades_path),
         "result_dir": str(result_dir),
     }
+    if outcome_capture is not None:
+        outcome_capture(outcome, payload, arm_dir)
     _write_json(arm_dir / "run.json", payload)
     return payload
 

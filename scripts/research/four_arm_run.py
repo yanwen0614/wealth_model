@@ -1,9 +1,10 @@
-"""Fixed F1/band10 development comparison: A target, B buy, C sell, D combined. Dry by default."""
+"""Single-fold band10 development comparison; default F1, dry by default."""
 from __future__ import annotations
 
 import argparse
 import csv
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,9 @@ from scripts.research.halfyear_cpu_contract import CONTRACT, CpuReplayGuard, act
 ROOT = Path(__file__).resolve().parents[2]
 ARMS = ('A', 'B', 'C', 'D')
 DRIVER_FILES = ('scripts/research/four_arm_run.py', 'scripts/research/four_arm_evidence.py',
-                'scripts/research/four_arm_launch.ps1')
+                'scripts/research/four_arm_launch.ps1', 'scripts/research/four_arm_study.py',
+                'scripts/research/four_arm_reference.py', 'scripts/research/four_arm_scenarios.py',
+                'scripts/research/four_arm_reports.py')
 REFERENCE = Path('D:/code/cnn_evidence/halfyear_gate1_f1_20261113')
 REFERENCE_GENERATION = 'f1_gate1_exec_6dbdf52_20261113_102527_d439e8c5'
 PARAMETERS = {'B': (3, 1), 'C': (1, 2), 'D': (3, 2)}
@@ -95,7 +98,7 @@ def gate_reference(inputs, code):
             'selection': 'fixed before results; not_fresh historical development; formal_actual=false'}
 
 
-def make_factory(arm, evidence, trace):
+def make_factory(arm, evidence, trace, execution_states=None):
     policy = policy_for(arm)
 
     def constructor(delegate):
@@ -118,7 +121,7 @@ def make_factory(arm, evidence, trace):
             frozen.require(type(strategy) is gate.BatchedOrdersStrategy and
                            type(strategy.policy) is gate.BatchedPolicyV2 and
                            strategy._occupancy is request.occupancy, 'strategy/policy/occupancy mismatch')
-            attach_policy_trace(strategy, trace)
+            attach_policy_trace(strategy, trace, execution_states)
             evidence.update({'module': type(strategy).__module__, 'qualname': type(strategy).__qualname__,
                              'policy': policy.as_dict(), 'policy_module': type(policy).__module__,
                              'policy_qualname': type(policy).__qualname__, 'strategy_id': id(strategy),
@@ -139,7 +142,7 @@ def run_arm(arm, common, out, context, evidence):
     delegate = gate._DelegateObserver() if arm != 'A' else None
     kwargs = dict(common)
     if delegate is not None:
-        factory = make_factory(arm, evidence, trace)(delegate)
+        factory = make_factory(arm, evidence, trace, context.states)(delegate)
         kwargs['strategy_factory'] = factory
     kwargs['extra_observers'] = ([delegate] if delegate is not None else []) + [trace]
     try:
@@ -217,6 +220,12 @@ def arm_report(arm, out, payload, signal_days, calendar, benchmark):
     dividends = {segment: {key: checked_snapshot_number(stop, key) - checked_snapshot_number(start, key)
                            for key in dividend_keys}
                  for segment, start, stop in (('main', initial, final_main), ('buffer', final_main, final_buffer))}
+    scenario_report = None
+    if arm in ('C', 'D'):
+        from scripts.research.four_arm_scenarios import associate
+        scenario_report = associate(frozen.load_jsonl(folder / 'policy_execution_trace.jsonl'),
+                                    f'{arm}/policy_execution_trace.jsonl')
+        frozen.write_json(out / (arm + '_scenarios.json'), scenario_report)
     return {'arm': arm, 'coverage_complete': coverage, 'intent_provenance': provenance,
             'data_fingerprint': payload['data_fingerprint'],
             'end_strategy_counters': payload['policy_counters'],
@@ -232,6 +241,10 @@ def arm_report(arm, out, payload, signal_days, calendar, benchmark):
             'costs_main': trade_costs(main_trades, resolver), 'costs_buffer': trade_costs(buffer_trades, resolver),
             'dividends': {'unit': 'CNY; snapshot cumulative paid deltas, not summed snapshots',
                           'policy': 'pretax', 'formal_actual': False, **dividends},
+            'orders': {'total': len(orders), 'statuses': dict(Counter(o['status'] for o in orders)),
+                       'submitted_events_main': sum(r['phase'] == 'submitted' and r['trading_date'] <= end for r in ledger),
+                       'submitted_events_buffer': sum(r['phase'] == 'submitted' and r['trading_date'] > end for r in ledger)},
+            'G_C_observations': scenario_report,
             'zero_mark_sensitivity': {'status': 'NOT_COMPUTED',
                                       'reason': 'not a gate in original four-arm E.2-E.4; no missing fee/tax filled with zero'},
             'formal_actual': False, 'not_fresh': True}
@@ -276,7 +289,11 @@ def execute(args, out, inputs, code, reference):
             workset = frozen.execution_input_identity(identity_args, cache['codes'],
                           access_bindings=inputs['execution_path_bindings'])
             frozen.write_json(out / 'execution_inputs.json', workset)
-            prior = REFERENCE / ('source/tmp/halfyear_gate1/' + REFERENCE_GENERATION)
+            prior = (Path(reference['root']) if reference.get('status') == 'BOUND_PER_FOLD_BAND10'
+                     else REFERENCE / ('source/tmp/halfyear_gate1/' + REFERENCE_GENERATION))
+            if reference.get('study_plan'):
+                from scripts.research.four_arm_reference import bind_sources
+                bind_sources(reference['study_plan'], args.fold, workset)
             frozen.require(frozen.sha(prior / 'execution_inputs.json') == reference['runtime_input_manifest_sha256'],
                            'G-A runtime manifest drift')
             frozen.require(frozen.read_json(prior / 'execution_inputs.json')['files'] == workset['files'],
@@ -300,11 +317,26 @@ def execute_locked(args, out, inputs, code, cache, runtime, workset, reference):
     frozen.write_json(out / 'arrays.json', arrays)
     window = inputs['metadata']['declared_window']
     benchmark = benchmark_window(index_dates, index_close, window['start'], window['end'])
-    prior_file = REFERENCE / ('source/tmp/halfyear_gate1/' + REFERENCE_GENERATION + '/execution_context.json')
+    prior_file = ((Path(reference['root']) / 'execution_context.json')
+                  if reference.get('status') == 'BOUND_PER_FOLD_BAND10' else
+                  REFERENCE / ('source/tmp/halfyear_gate1/' + REFERENCE_GENERATION + '/execution_context.json'))
     frozen.require(frozen.sha(prior_file) == reference['execution_context_sha256'], 'G-A context reference drift')
     prior_context = frozen.read_json(prior_file)['A']
     contexts, reports, identity = {}, {}, {}
+    reuse_a = reference.get('status') == 'BOUND_PER_FOLD_BAND10' and not args.replay_a
+    if reuse_a:
+        saved = reference['saved']
+        reports['A'] = saved['A_report.json']
+        identity['A'] = {'path': 'read-only bound G-A target', 'runtime_class_captured': False,
+                         'source': reference['root'], 'manifest_sha256': reference['manifest_sha256']}
+        contexts['A'] = prior_context
+        frozen.write_json(out / 'A_report.json', reports['A'])
+        frozen.write_json(out / 'A_union.json', frozen.read_json(Path(reference['root']) / 'A_union.json'))
+        frozen.write_json(out / 'A_reference.json', {'root': reference['root'],
+                                                   'manifest_sha256': reference['manifest_sha256']})
     for arm in ARMS:
+        if arm == 'A' and reuse_a:
+            continue
         active_guard().assert_clean()
         assert_unchanged(inputs, code)
         frozen.assert_execution_inputs(workset)
@@ -327,14 +359,24 @@ def execute_locked(args, out, inputs, code, cache, runtime, workset, reference):
         identity[arm] = {'path': 'default target factory=None', 'runtime_class_captured': False} if arm == 'A' else evidence
         reports[arm] = arm_report(arm, out, payload, days, calendar, benchmark)
         frozen.write_json(out / (arm + '_report.json'), reports[arm])
+        if reference.get('status') == 'BOUND_PER_FOLD_BAND10':
+            report = reports[arm]
+            frozen.require(report['coverage_complete'] and report['intent_provenance']['ok'] and
+                           report['raw_parquet_selfcheck']['ok'] and report['union_observed_ok'],
+                           f'{arm} evidence failed; later arms blocked for this fold')
+            if arm != 'A':
+                frozen.require(evidence.get('on_update_count', 0) > 0 and
+                    report['end_strategy_counters']['duplicate_event_count'] == 0 and
+                    report['end_strategy_counters']['stale_snapshot_count'] == 0,
+                    f'{arm} callback evidence failed; later arms blocked')
         frozen.assert_execution_inputs(workset)
         assert_unchanged(inputs, code)
     frozen.write_json(out / 'execution_context.json', contexts)
     frozen.write_json(out / 'runtime_identity.json', identity)
-    return finish_reports(out, reports, identity)
+    return finish_reports(out, reports, identity, fold=getattr(args, 'fold', 'F1'))
 
 
-def finish_reports(out, reports, identity):
+def finish_reports(out, reports, identity, *, fold='F1'):
     source_ok = all(r['coverage_complete'] and r['intent_provenance']['ok'] and
                     r['raw_parquet_selfcheck']['ok'] for r in reports.values())
     observed_union = all(r['union_observed_ok'] for r in reports.values())
@@ -346,20 +388,20 @@ def finish_reports(out, reports, identity):
                     reports[a]['end_strategy_counters']['stale_snapshot_count'] == 0
                     for a in PARAMETERS)
     costs_ok = all(r['costs_main']['filled_event_count'] > 0 for r in reports.values())
-    summary = {'scope': 'F1/v2/half_year/band10/raw/historical/CA-on/pretax; development, not_fresh',
+    summary = {'scope': f'{fold}/v2/half_year/band10/raw/historical/CA-on/pretax; development, not_fresh',
                'arms': reports, 'formal_actual': False,
-               'gate1': 'EXISTING_BOUND_F1_BAND10; not rerun, not generalized',
-               'gate2': 'COMPLETE_F1_ONLY' if source_ok and policy_ok else 'INCOMPLETE',
-               'gate3': 'PASS_OBSERVED_F1_STATES_ONLY' if observed_union else 'FAIL',
+               'gate1': f'BOUND_{fold}_BAND10_ONLY; not generalized',
+               'gate2': f'COMPLETE_{fold}_ONLY' if source_ok and policy_ok else 'INCOMPLETE',
+               'gate3': f'PASS_OBSERVED_{fold}_STATES_ONLY' if observed_union else 'FAIL',
                'gate3_uncovered': ['cross-fold carry', 'other folds', 'unobserved states'],
-               'gate4': 'COMPLETE_F1_COST_DISCLOSURE' if costs_ok else 'INCOMPLETE',
+               'gate4': f'COMPLETE_{fold}_COST_DISCLOSURE' if costs_ok else 'INCOMPLETE',
                'gate5_reconciliation_ok': source_ok,
                'G_C_scenario_gate': 'NOT_VERIFIED; report actual observations, never infer absent scenes',
                'overall_baseline': '6/10 book, 5/10 zero-mark; formal tax budget open'}
     frozen.write_json(out / 'comparison.json', summary)
     complete = source_ok and policy_ok and observed_union and costs_ok
     return {'verdict': 'PASS' if complete else 'FAIL', 'completion': 'COMPLETE' if complete else 'INCOMPLETE',
-            'meaning': 'fixed F1 development evidence collection only; not all protocol gates globally passed',
+            'meaning': f'fixed {fold} development evidence collection only; not all protocol gates globally passed',
             'source_ok': source_ok, 'policy_identity_ok': policy_ok, 'union_observed_ok': observed_union,
             'cost_disclosure_ok': costs_ok, 'formal_actual': False}
 
@@ -369,17 +411,26 @@ def main(argv=None):
     out = claim_generation(args.generation)
     try:
         frozen.write_json(out / 'plan.json', {
-            'arguments': vars(args), 'scope': 'F1/v2/half_year/band10 only', 'arms': list(ARMS),
+            'arguments': vars(args), 'scope': f'{args.fold}/v2/half_year/band10 only', 'arms': list(ARMS),
             'mode': 'execute' if args.execute else 'dry-run', 'execution_contract': CONTRACT,
             'common': {'target_size': 100, 'sell_buffer': 500, 'initial_capital': 1_000_000,
                        'tax': 'pretax', 'CA': True, 'fees': 'historical', 'price': 'raw'},
             'policies': {a: policy_for(a).as_dict() for a in PARAMETERS},
             'band100': 'future proposal, not inherited or automatically executed', 'formal_actual': False})
         inputs = frozen.validate_inputs(args)
-        frozen.write_json(out / 'input_identity.json', inputs)
         code = code_identity()
         frozen.write_json(out / 'code_identity.json', code)
-        reference = gate_reference(inputs, code)
+        if args.fold != 'F1' or args.study_plan:
+            from scripts.research.four_arm_reference import bind_reference, request_plan
+            plan = request_plan(args, inputs, code, 'four_arm')
+            inputs['hashes'][str(Path(args.study_plan).resolve())] = frozen.sha(args.study_plan)
+            frozen.require(args.gate1_reference and args.gate1_manifest_sha256, 'per-fold G-A reference required')
+            reference = bind_reference(args.gate1_reference, args.gate1_manifest_sha256,
+                                       plan, args.fold, inputs, code)
+        else:
+            frozen.require(not args.replay_a and not args.gate1_reference, 'F1 retains its bound reference')
+            reference = gate_reference(inputs, code)
+        frozen.write_json(out / 'input_identity.json', inputs)
         frozen.write_json(out / 'gate1_reference.json', reference)
         result = execute(args, out, inputs, code, reference) if args.execute else {
             'verdict': 'DRY_RUN_VALIDATED', 'completion': 'NOT_EXECUTED',

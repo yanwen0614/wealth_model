@@ -1,4 +1,4 @@
-"""Read-only observations and aggregation for the fixed F1 four-arm experiment."""
+"""Read-only observations and aggregation for the fixed band10 four-arm experiment."""
 from __future__ import annotations
 
 import ast
@@ -72,10 +72,12 @@ def account_view_snapshot(account):
             for key in ('cash', 'available_cash', 'positions', 'locked', 'nav')}
 
 
-def attach_policy_trace(strategy, trace):
+def attach_policy_trace(strategy, trace, execution_states=None):
     original = strategy.orders_for
+    current_decision = {}
 
     def orders_for(**kwargs):
+        current_decision['day'] = kwargs['trading_date']
         before = json_value(strategy.book.episodes)
         result = original(**kwargs)
         day = kwargs['trading_date']
@@ -95,8 +97,11 @@ def attach_policy_trace(strategy, trace):
         hold = strategy.book.hold_state(episode.code)
         decision = classify_zero_request(episode, hold, lot_zero=strategy._held(account, episode.code) == 0)
         frozen.require(decision.reason == reason, 'zero-request trace disagrees with actual decision')
-        trace.emit('exit_zero_request', episode=episode, hold=hold, account=account_view_snapshot(account),
-                   decision=decision, reason=reason)
+        day = current_decision.get('day')
+        state = None if execution_states is None or day is None else execution_states.get((episode.code, day))
+        trace.emit('exit_zero_request', trading_date=day, episode=episode, hold=hold,
+                   account=account_view_snapshot(account), decision=decision, reason=reason,
+                   execution_state=state, execution_state_key=None if day is None else [episode.code, str(day)])
         return reason
 
     strategy._classify_exit_zero = classify_exit

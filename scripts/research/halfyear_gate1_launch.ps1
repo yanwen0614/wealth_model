@@ -3,6 +3,8 @@ param(
     [string]$Parquet, [string]$RawMarketDir = 'Z:/dev/kline/day',
     [string]$StatusDb = 'Z:/dev/quant_data_dev.db',
     [string]$IndexDir = 'Z:/prd/kline_index/day', [string]$PythonExe,
+    [ValidateSet('F1','F2','F3','F4','F5','F6','F7','F8','F9','F10')][string]$Fold = 'F1',
+    [string]$StudyPlan, [switch]$ReplayA,
     [switch]$Execute, [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -84,6 +86,9 @@ if ($MyInvocation.InvocationName -ne '.') {
               '--source-repo', $SourceRepo, '--generation', $Generation,
               '--raw-market-dir', $RawMarketDir, '--status-db', $StatusDb, '--index-dir', $IndexDir)
     if ($Parquet) { $argv += @('--parquet', $Parquet) }
+    $argv += @('--fold', $Fold)
+    if ($StudyPlan) { $argv += @('--study-plan', $StudyPlan) }
+    if ($ReplayA) { $argv += '--replay-a' }
     $argv += $(if ($Execute) { '--execute' } else { '--dry-run' })
     exit (Invoke-HalfyearChild -Exe $PythonExe -Argv $argv -OutputDirectory $output -Tree $tree)
 }

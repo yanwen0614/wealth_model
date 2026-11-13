@@ -42,14 +42,15 @@ F80 列序与 centers 来自 config，不要求旧 meta 存在这些顶层键。
 研究任务未运行；科学协议与待执行门见
 [Agent Note](../../docs/agent/note/proposed/process/2026-11-13-halfyear-seed-study.md)。
 
-## half_year 固定 F1 退化门
+## half_year 单折退化门（默认F1）
 
-`halfyear_gate1_run.py` 已实现固定 `F1/v2/half_year` 的 A target vs A_deg/band10。
-G-A 已完成 1 折 PASS，B/C/D 和 band100 仍未运行；结果与范围见[单折报告](../../docs/research/halfyear_gate1_f1_20261113.md)，
+`halfyear_gate1_run.py` 提供单折 `v2/half_year` 的 A target vs A_deg/band10。
+既有 G-A 的1折PASS只覆盖F1；结果与范围见[单折报告](../../docs/research/halfyear_gate1_f1_20261113.md)，
 角色定义见[开发协议](../../docs/agent/note/proposed/feature/2026-11-13-batched-four-arm-dev-protocol.md)和[实现身份](../../docs/agent/note/proposed/feature/2026-11-13-batched-implementation-identity.md)。
 
 默认 dry-run，仅校验 schema/路径/字节身份，不运行账户。Python CLI 仅允许
-`--fold F1 --fold-set v2 --train-protocol half_year`；没有 `--all`、任意 `--out-root` 或 band 参数。
+`--fold F1..F10 --fold-set v2 --train-protocol half_year`；没有 `--all`、任意 `--out-root` 或 band 参数。
+非F1须绑定 `--study-plan` 的本折generation和完整输入身份，缺失或漂移即拒绝。
 真实执行须显式 `--execute`（PS 为 `-Execute`），并使用全新 generation，不能复用 dry/旧错误目录。
 
 ```powershell
@@ -77,10 +78,21 @@ consumer access 与 canonical 身份分开；输入 manifest/锁保留物理身�
 
 ## 滚动验证（walkforward）工具链
 
-固定 F1/band10 四臂开发比较由 `four_arm_run.py` / `four_arm_launch.ps1` 提供，默认 dry-run，
-显式 execute 后按 A target→B buy→C sell→D combined 串行。CLI 输入与 F1 gate1 相同，
-不支持 band100、其他折或任意输出根；产物分别位于 `tmp/four_arm/<generation>` 与 `tmp/four_arm_launch/<generation>`。
+单折band10四臂开发比较由 `four_arm_run.py` / `four_arm_launch.ps1` 提供，默认F1、dry-run。
+F1沿用原引用检查，显式execute后按A→B→C→D串行；新树的代码漂移不会自动继承旧F1证据。
+F2–F10须提供 `--study-plan`、本折 `--gate1-reference` 及 `--gate1-manifest-sha256`。
+默认只读复用本折G-A的完整A，运行B→C→D；显式 `--replay-a` 必须与54次账户计划一致。
+不支持band100或任意输出根；产物分别位于 `tmp/four_arm/<generation>` 与 `tmp/four_arm_launch/<generation>`。
 冻结范围、五项政策计数及费用/场景覆盖定义见[band10 执行 note](../../docs/agent/note/proposed/feature/2026-11-13-four-arm-band10-run.md)。
+
+`four_arm_study.py plan --input <descriptor.json> --generation <new>` 只生成固定计划，
+`summary --input <index.json> --generation <new>` 只读40格证据；均不启动账户，产物仅 `tmp/four_arm_study/<new>`。
+descriptor包含 `study_id/f1_generation/a_mode/inputs/core/execution_files/source_identity`：
+inputs精确F1–F10，每折含fold、seed、完整science、run_settings、training_head及五类artifact的path/SHA；
+source_identity包含共享files与逐折fold_codes/fold_files，core含版本、源码、wheel与依赖指纹。
+summary索引为 `{plan: <plan.json>, references: {"F2:B": {root: <generation>, manifest_sha256: <SHA>}, ...}}`。
+缺失/失败格不缩分母，全部四臂与逐折差值同时报告，证据完整性和经济判据分开。
+范围、复用约束及真实源清单前提见[逐折执行决策](../../docs/agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
 
 按预注册 `docs/research/walkforward_prereg_20261101.md` 实现，四步流水线。
 

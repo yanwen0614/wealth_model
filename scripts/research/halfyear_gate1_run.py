@@ -1,4 +1,4 @@
-"""Fixed F1/v2/half_year degeneration gate. Default dry-run hashes inputs only."""
+"""Single-fold v2/half_year degeneration gate; defaults to F1 and dry-run."""
 from __future__ import annotations
 
 import argparse
@@ -19,7 +19,7 @@ from scripts.research import gate1_run as gate
 from scripts.research.c3_union_from_ledger import summarize_ledger
 from scripts.research.gate1_compare import load_jsonl, occupied_codes_at_decision
 from scripts.research.halfyear_cpu_contract import CONTRACT, CpuReplayGuard, active_guard
-from scripts.research.walkforward_folds_v2 import get_fold_v2_for_protocol
+from scripts.research.walkforward_folds_v2 import FOLD_NAMES_V2, get_fold_v2_for_protocol
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ARMS = ("A", "A_deg")
@@ -31,18 +31,27 @@ CODE_FILES = (
     "scripts/research/walkforward_eval.py", "backtest/cnn_adapter/runner.py",
     "backtest/cnn_adapter/target_strategy.py", "backtest/cnn_adapter/batched_v2.py",
     "backtest/cnn_adapter/occupancy.py", "backtest/cnn_adapter/execution_ledger.py",
+    "scripts/research/four_arm_run.py", "scripts/research/four_arm_evidence.py",
+    "scripts/research/four_arm_launch.ps1", "scripts/research/four_arm_study.py",
+    "scripts/research/four_arm_reference.py", "scripts/research/four_arm_scenarios.py",
+    "scripts/research/four_arm_reports.py", "scripts/research/walkforward_folds_v2.py",
+    "scripts/research/walkforward_folds.py", "scripts/research/neighborhood_validation.py",
 )
 SCOPES = ("scope_row_post_state", "scope_all_states_pre_post", "scope_daily_decision")
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--fold", choices=("F1",), default="F1")
+    parser.add_argument("--fold", choices=FOLD_NAMES_V2, default="F1")
     parser.add_argument("--fold-set", choices=("v2",), default="v2")
     parser.add_argument("--train-protocol", choices=("half_year",), default="half_year")
     for key in ("preds", "source-repo", "generation"):
         parser.add_argument("--" + key, required=True)
     parser.add_argument("--parquet")
+    parser.add_argument("--study-plan")
+    parser.add_argument("--gate1-reference")
+    parser.add_argument("--gate1-manifest-sha256")
+    parser.add_argument("--replay-a", action="store_true")
     parser.add_argument("--raw-market-dir", default="Z:/dev/kline/day")
     parser.add_argument("--status-db", default="Z:/dev/quant_data_dev.db")
     parser.add_argument("--index-dir", default="Z:/prd/kline_index/day")
@@ -152,13 +161,14 @@ def assert_access_bindings(bindings):
 
 
 def validate_inputs(args):
-    fold = get_fold_v2_for_protocol("F1", "half_year")
+    fold_name = getattr(args, "fold", "F1")
+    fold = get_fold_v2_for_protocol(fold_name, "half_year")
     root = Path(args.source_repo).resolve(strict=True)
     require(root.is_dir(), "source-repo must be a directory")
     preds = Path(args.preds).resolve(strict=True)
     meta_path = preds.with_name("preds_meta.json")
     meta = read_json(meta_path)
-    expected = {"fold": "F1", "train_protocol": "half_year", "completed": True,
+    expected = {"fold": fold_name, "train_protocol": "half_year", "completed": True,
                 "purpose": "trading_inference", "require_labels": False, "sampling": "none",
                 "coverage": "full_calendar", "coverage_verified_against_calendar": True,
                 "horizon": 10, "label_mode": "excess", "y_ret_type": "open_open",
@@ -688,7 +698,7 @@ def check_outputs(out, comparison, signal_days, execution_days, ranking):
 def build_context(cache, args, index_dates):
     from scripts.research.walkforward_eval import build_fold_execution_context
     return build_fold_execution_context(
-        cache, fold_name="F1", index_dates=index_dates, raw_market_dir=args.raw_market_dir,
+        cache, fold_name=getattr(args, "fold", "F1"), index_dates=index_dates, raw_market_dir=args.raw_market_dir,
         status_db=args.status_db, st_policy="roster", corporate_actions=True,
         dividend_tax_policy="pretax")
 
@@ -735,6 +745,10 @@ def execute_frozen(args, out, inputs, code, cache, runtime_args, execution_input
     index_dates, _ = load_index(runtime_args.index_dir, "000300.SH")
     assert_access_bindings(execution_inputs["access_bindings"])
     signal_days, array_report = validate_arrays(cache, inputs["metadata"], index_dates)
+    if getattr(args, "study_plan", None):
+        from scripts.research.four_arm_reference import bind_sources
+        from scripts.research.four_arm_study import read_json
+        bind_sources(read_json(args.study_plan), args.fold, execution_inputs)
     write_json(out / "arrays.json", array_report)
     evidence: dict[str, Any] = {}
     payloads, contexts = {}, {}
@@ -772,9 +786,13 @@ def execute_frozen(args, out, inputs, code, cache, runtime_args, execution_input
                       ic_gate_window=None, ic_gate_min_ic=None, buy_budget_denominator="actual",
                       rank_universe_lookup=None, buy_eligible_lookup=None, **fee_kwargs("historical"))
         assert_access_bindings(execution_inputs["access_bindings"])
+        capture = {}
+        if getattr(args, "study_plan", None):
+            from scripts.research.four_arm_reports import capture_outcome
+            capture["outcome_capture"] = capture_outcome
         payloads[arm.name] = gate._run_arm(
             arm=arm, common=common, out_dir=out, start_exclusive=context.calendar[0],
-            end_inclusive=context.evaluation_end)
+            end_inclusive=context.evaluation_end, **capture)
         assert_access_bindings(execution_inputs["access_bindings"])
         active_guard()
         assert_execution_inputs(execution_inputs)
@@ -791,6 +809,15 @@ def execute_frozen(args, out, inputs, code, cache, runtime_args, execution_input
     ranking = gate._ranking_closure(cache)
     comparison = gate._compare(out, arm_a="A", arm_b="A_deg", ranking=ranking, days=signal_days)
     checks = check_outputs(out, comparison, signal_days, contexts["A"]["calendar"], ranking)
+    if getattr(args, "study_plan", None):
+        from scripts.research.four_arm_run import arm_report
+        from scripts.research.neighborhood_validation import load_index
+        from scripts.research.walkforward_eval import benchmark_window
+        index_dates, index_close = load_index(runtime_args.index_dir, "000300.SH")
+        window = inputs["metadata"]["declared_window"]
+        benchmark = benchmark_window(index_dates, index_close, window["start"], window["end"])
+        report = arm_report("A", out, payloads["A"], signal_days, contexts["A"]["calendar"], benchmark)
+        write_json(out / "A_report.json", report)
     assert_execution_inputs(execution_inputs)
     assert_unchanged(inputs, code)
     return {"verdict": "PASS" if checks["ok"] and identity_ok else "FAIL", "checks": checks,
@@ -802,17 +829,27 @@ def main(argv=None):
     args = parse_args(argv)
     out = claim_generation(args.generation)
     try:
+        study_plan = None
+        if args.fold != "F1" or args.study_plan:
+            from scripts.research.four_arm_study import read_json, validate_plan
+            require(bool(args.study_plan), "non-F1 execution requires study plan")
+            study_plan = validate_plan(read_json(args.study_plan))
         write_json(out / "plan.json", {"arguments": vars(args), "fold": get_fold_v2_for_protocol(
-            "F1", "half_year").as_dict(), "arms": list(ARMS), "completion": "INCOMPLETE",
+            args.fold, "half_year").as_dict(), "arms": list(ARMS), "completion": "INCOMPLETE",
+            "study_plan_sha256": None if study_plan is None else study_plan['plan_sha256'],
             "mode": "execute" if args.execute else "dry-run", "execution_contract": CONTRACT,
             "common": {"price_basis": "raw", "fee_mode": "historical", "corporate_actions": True,
                        "tax_policy": "pretax", "initial_capital": 1_000_000, "terminal_buffer_days": 3,
                        "terminal_strategy": "ExitOnlyStrategy", "target_size": 100, "sell_buffer": 500},
             "A_deg_policy": gate._batched_factory(gate._DelegateObserver()).policy.as_dict()})
         inputs = validate_inputs(args)
-        write_json(out / "input_identity.json", inputs)
         code = code_identity()
         write_json(out / "code_identity.json", code)
+        if study_plan is not None:
+            from scripts.research.four_arm_reference import request_plan
+            request_plan(args, inputs, code, "gate1")
+            inputs['hashes'][str(Path(args.study_plan).resolve())] = sha(args.study_plan)
+        write_json(out / "input_identity.json", inputs)
         result = execute(args, out, inputs, code) if args.execute else {
             "verdict": "DRY_RUN_VALIDATED", "execution_input_state": "NOT_FROZEN_WORKSET_NOT_LOADED",
             "cpu_contract_state": "NOT_ESTABLISHED_DRY_RUN"}

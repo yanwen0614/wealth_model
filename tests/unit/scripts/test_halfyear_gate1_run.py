@@ -33,7 +33,7 @@ class CliAndOutputTest(unittest.TestCase):
 
     def test_fixed_scope(self):
         base = ["--preds", "p", "--source-repo", "s", "--generation", "g"]
-        for extra in (["--all"], ["--fold", "F2"], ["--train-protocol", "expanding"],
+        for extra in (["--all"], ["--fold", "F11"], ["--train-protocol", "expanding"],
                       ["--execute", "--dry-run"], ["--out-root", "logs"]):
             with self.subTest(extra=extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 driver.parse_args(base + extra)

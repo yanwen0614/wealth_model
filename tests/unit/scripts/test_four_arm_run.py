@@ -29,7 +29,8 @@ class FourArmContractTest(unittest.TestCase):
     def test_cli_is_dry_and_fixed(self):
         argv = ['--preds', 'p', '--source-repo', 's', '--generation', 'g']
         self.assertFalse(driver.frozen.parse_args(argv).execute)
-        for extra in (['--fold', 'F2'], ['--all'], ['--entry-band', '100'], ['--out-root', 'logs']):
+        self.assertEqual(driver.frozen.parse_args(argv + ['--fold', 'F2']).fold, 'F2')
+        for extra in (['--fold', 'F11'], ['--all'], ['--entry-band', '100'], ['--out-root', 'logs']):
             with self.subTest(extra=extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 driver.frozen.parse_args(argv + extra)
 

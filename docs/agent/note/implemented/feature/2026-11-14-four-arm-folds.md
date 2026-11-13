@@ -1,0 +1,40 @@
+# Agent Note: band10 四臂的逐折身份与完整汇总
+
+Status: implemented — 单折泛化、固定计划、引用及汇总代码具备；真实全折输入清单与执行证据尚未建立
+
+## Problem
+
+[F1 band10 路径](../../proposed/feature/2026-11-13-four-arm-band10-run.md)的退化证据仅属于 F1。
+将其直接推广到其余折，会混用预测、训练窗口、行情代码集合和执行 context。
+单折结果也不能代表十折完整表现或参数稳定性。
+
+## Decision
+
+- 固定 v2/half_year、seed42、H10/excess/open_open、core0.1.3、raw/historical/CA-on/pretax。
+- F2–F10 各自先执行 A target100/500 与 A_deg1/1/band10/exit600/cash0；本折 G-A 不完整则不运行本折后臂。
+- 通过后按 B3/1→C1/2→D3/2 串行；没有多折自动执行入口、band 参数或按结果选择折的接口。
+- 冻结计划绑定十折完整科学配置、预处理列序、运行设置、每折五类源产物、core及执行文件身份、共享源内容清单、generation映射。
+  配置的未知非操作键参加精确比较。checkpoint SHA 和训练提交逐折保留，不要求跨折相同。
+- 默认只读复用本折 G-A 的 A：引用完整 NAV/ledger/trades/orders/ResultStore/snapshots/report，核验输入、policy、core、代码、context及manifest。
+  不使用历史聚合 backtest.json 替代。九折最低45次账户运行；显式 replay 计划为54次，不静默降级。
+- 各折引用共享的冻结源文件注册表，并核对自己的代码集合、精确文件子集和内容；沿用逐折内容锁和 access/canonical 绑定。
+  源注册表从fixture或独立冻结材料输入，计划工具不扫描行情、不读取NPZ数组，不新增存储平台或active WAL支持。
+- 汇总固定40格，缺失、错误及部分证据保留；经济标准与证据完整性分开，分母恒为10。
+  每臂年化≥0、超额>0、三scope并集≤10，完整十折后才给联合≥8/10判定。
+- G-C关联同code、同日期且先发生的执行回报、locked及执行状态，并给出逐事件引用。
+  COMPLETE/WAIT与reason分别保留；不同日期不借证据，缺失为UNKNOWN/NOT_VERIFIED，不补0。
+- F1沿用独立冻结运行的产物；汇总记录实际执行提交和文件覆盖差异，不宣称40格同执行快照。
+  泛化树的默认F1仍走原引用检查；新的消费文件漂移不会被自动豁免，原F1执行树不受影响。
+
+## Alternatives considered
+
+- 套用F1 G-A或workset/context：不采用，各折预测和源文件集合不同。
+- 每折例行重跑第二份A：不作为默认，完整可绑定的G-A A已包含所需逐日逐笔证据；重放须在计划中显式记账。
+- 扩大既有 AST 排除列表以吞掉任意代码漂移：不采用；固定的eval旧SHA绑定保持原范围，新折引用要求代码身份一致。
+- 等待consumer、正式税务或新存储平台后再准备：不采用，它们不是这条pretax开发路径的依赖。
+
+## Consequences
+
+本工具不证明源数据PIT、active WAL、跨折连续账户、正式税后预算或参数稳定性。
+计划的声明身份不等于实际输入已验证；每折执行仍必须完成实时身份、CPU契约、资源、内容锁和漂移检查。
+F1之外尚无本包真实账户结果；小fixture的分支覆盖不代表真实市场场景覆盖。
