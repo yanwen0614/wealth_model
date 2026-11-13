@@ -21,7 +21,7 @@ Status: proposed — 预注册 §8.2 网格只有一套实现（`staged_policy_s
 | 预算口径 | 十槽预算，**不预估当日卖出回款**（保守） | 纯状态机骨架，`note_issue` 只记账、推进只由 `on_fill` 驱动 |
 | 持仓事实来源 | 策略侧 episode 记账 + `AccountView` | **只来自 core**（`AccountSnapshot`/`AccountView`），禁止用累计成交推断 |
 | 零单语义 | 未区分 | `ZeroRequestKind` 三态（已达标/未达标/无资格）显式区分 |
-| 服务链路 | 预注册 §8.7 指定的 `staged_policy_sweep.py` | D0 旧链路（后复权 + force 清算 + 标签耦合 preds），语义已冻结 |
+| 服务链路 | 预注册 §8.7 指定的 `staged_policy_sweep.py` | half_year 主档链路（成交驱动、持仓取自 core、占用并集），已产出 expanding F10 退化证据 |
 
 两者是**并列的独立实现**，`batched_v2.py` 自己的 docstring 明确写「为什么另开文件：`batched_order_strategy.py` 服务 D0 旧链路……语义已冻结；v2 主档需要『成交驱动、持仓取自 core、占用并集』的新骨架」。
 
@@ -51,7 +51,7 @@ Status: proposed — 预注册 §8.2 网格只有一套实现（`staged_policy_s
 | `ledger.tsv` | 4,092 | 逐笔台账 |
 | `INVALID_run1_*` | 3 项 | 首轮无效运行，保留并隔离 |
 
-`plan.json` 的 `arm_b_policy` 是**决定性证据**：`exit_rank=600` 与 `BatchedPolicyV2` 默认值一致，而 `BatchedPolicy`（旧实现）默认 `exit_rank=20` —— 证明 gate1 跑的是 `BatchedPolicyV2`。`frozen_backtest` 指向 `logs/walkforward_v2_core013_fullcalendar_bt/F10/backtest.json`，即 expanding 协议的 F10，非 half_year。
+`plan.json` 的 `arm_b_policy` 与构造代码共同构成身份证据（参数取值与默认值一致**只能作旁证**，不能独立证明用了哪个类）：`exit_rank=600` 与 `BatchedPolicyV2` 默认值一致，而 `BatchedPolicy`（旧实现）默认 `exit_rank=20` —— 证明 gate1 跑的是 `BatchedPolicyV2`。`frozen_backtest` 指向 `logs/walkforward_v2_core013_fullcalendar_bt/F10/backtest.json`，即 expanding 协议的 F10，非 half_year。
 
 清 `cnn_wt_batch` 树前必须先把整份 `logs/gate1/` 归档到外部并记录 SHA；`INVALID_run1_*` 一并保留并标注隔离。**不得重建或冒充**，也不得因主仓无此相对路径就推翻已关闭的第一门。
 
@@ -75,7 +75,7 @@ Status: proposed — 预注册 §8.2 网格只有一套实现（`staged_policy_s
 
 需说明：`batched_v2` 的默认参数与 §8.2 冻结值不一致（`exit_rank` 600 vs 20、`entry_band` 100 vs 10、`cash_reserve` 0.0 vs 0.005），必须显式传参对齐，不得依赖默认值。
 
-优点：可直接复用 gate1 退化证据（**前提是 `logs/gate1` 产物需先恢复或重跑**）。
+优点：可直接复用 gate1 退化证据（原件在 `cnn_wt_batch`，已归档 `cnn_evidence\gate1_f10_20261111\`，39 载荷/12,789,206 B，双向校验 0 不符；但该 PASS 只覆盖 **expanding F10 单折**，不等于 half_year 十折退化验证已通过）。
 缺点：与预注册 §8.7 不一致，需另立 note 说明偏离；`B_continuity` 映射待定。
 
 ## Alternatives considered
