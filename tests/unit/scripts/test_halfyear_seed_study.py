@@ -1,8 +1,10 @@
 """CPU-only study preparation tests; no models, market IO or account execution."""
 import contextlib
 import copy
+import hashlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from datetime import date
@@ -97,6 +99,7 @@ class StudyTest(unittest.TestCase):
                      lambda a: a.update(codes=np.array(["B", "C"])),
                      lambda a: a.update(true_ret=np.array([0.0, 0.2])),
                      lambda a: a.update(true_ret=np.array([np.nan, 0.3])),
+                     lambda a: a.update(true_ret=np.array([np.inf, 0.2])),
                      lambda a: a.update(exp_ret=np.array([np.inf, 1])),
                      lambda a: a.update(exp_ret=np.array([np.nan, 1]))]
         for mutate in mutations:
@@ -132,12 +135,23 @@ class StudyTest(unittest.TestCase):
             paths["checkpoint"].write_bytes(b"fixture weights never loaded")
             np.savez(paths["npz"], **sample())
             cfg = {**study.TRAIN_CONFIG, "SEED": seed,
+                   "PARQUET_PATH": "fixture.parquet", "SCALER_PATH": None, "ROLLING_SCOPE": "e5",
+                   "CS_RANK_FEATURES": None, "MKT_FACTOR_LIST": None, "MAX_CODES": None,
+                   "FEATURE_COLS": None, "model": "CNNTransformer", "MODEL": "cnn_transformer",
+                   "criterion": "EMDLoss", "EMLossConfig": {"p": 2, "label_smoothing": True, "smooth_eps": 0.1},
+                   "DUAL_HEAD": False, "PURE_REG": False, "LAMBDA_REG": 0.2, "HUBER_DELTA": 1.0,
+                   "SAMPLE_WEIGHT": False, "SAMPLE_WEIGHT_THRESHOLD": -0.02, "SAMPLE_WEIGHT_FACTOR": 2.0,
+                   "GATE_HEAD": False, "GATE_LOSS_LAMBDA": 0.3, "GATE_POS_WEIGHT": 0.5,
+                   "RETAIL_POS_WEIGHT": 2.0, "RETAIL_GAMMA_NEG": 4.0, "RETAIL_LAMBDA_REG": 0.2,
+                   "RETAIL_DEFAULT_THRESHOLD": 0.5, "RETAIL_TARGET_PRECISION": 0.75, "num_classes": 52,
                    "preprocessing": {"seed": seed, "feature_cols_out": study.FEATURES,
                         "feature_cols": list(study.APPROVED_RAW_FEATURES), "mode": "relative",
                         "featurenum": 80, "seq_len": 60, "num_classes": 52},
                    "BINS": list(study.DEFAULT_BINS), "CENTERS": list(study.DEFAULT_CENTERS),
-                   "CNNTransformerConfig": {"featurenum": 80, "seq_len": 60,
-                                            "num_classes": 52, "dropout_rate": 0.3}}
+                    "CNNTransformerConfig": {"featurenum": 80, "seq_len": 60,
+                        "num_classes": 52, "dropout_rate": 0.3, "cnn_out_channels": 128,
+                        "d_model": 256, "nhead": 8, "num_encoder_layers": 4,
+                        "cnn_kernel_sizes": [1, 3, 5, 7, 10], "gate_head": False}}
             rid = {**study.RUN_CONFIG, "fold": fold, "fold_set": "v2", "train_protocol": "half_year",
                    "git_head": SNAPSHOT, "seed": seed, "predicted_horizon": 10,
                    "label_mode": "excess", "featurenum": 80, "seq_len": 60, "normalize": "relative",
@@ -153,9 +167,12 @@ class StudyTest(unittest.TestCase):
                     "inference_script_sha256": study.sha256(study.ROOT / "scripts/research/walkforward_fullcalendar.py"),
                     "horizon": 10, "label_mode": "excess", "require_labels": False,
                     "coverage": "full_calendar", "sampling": "none", "n_samples": 2,
+                    "parquet": "fixture.parquet", "parquet_size": 1,
+                    "n_labeled": 1, "n_unlabeled": 1, "labels_present": "partial",
+                    "first_signal_date": "2020-10-09", "last_signal_date": "2020-10-09",
                     "coverage_verified_against_calendar": True,
                     "per_day_counts": {"2020-10-09": 2},
-                    "declared_window": {"start": fold["test_start"], "end": fold["test_end"]},
+                    "declared_window": {"start": fold["test_start"], "end": fold["test_end"], "trading_days": 1},
                     "checkpoint": str(paths["checkpoint"]),
                     "checkpoint_sha256": study.sha256(paths["checkpoint"]),
                     "preds_sha256": study.sha256(paths["npz"]),
@@ -182,6 +199,175 @@ class StudyTest(unittest.TestCase):
             assert_preds_meta_protocol(destination / "preds_meta.json", "half_year", fold_set="v2")
         with self.assertRaises(FileExistsError):
             study.ensemble(manifest, root=self.root, generation="ensemble1")
+
+    @staticmethod
+    def edit_parent(parent, kind, update):
+        path = Path(parent[kind])
+        value = study.read_json(path)
+        update(value)
+        path.write_text(json.dumps(value), encoding="utf-8")
+        parent["hashes"][kind] = study.sha256(path)
+
+    def shared_npz_case(self, alias):
+        manifest = self.fixtures()
+        source = Path(manifest["parents"][0]["npz"])
+        duplicate = alias(source)
+        for parent in manifest["parents"][1:]:
+            parent["npz"] = str(duplicate)
+            parent["hashes"]["npz"] = study.sha256(duplicate)
+            self.edit_parent(parent, "meta", lambda m, digest=parent["hashes"]["npz"]: m.update(preds_sha256=digest))
+        with self.assertRaisesRegex(ValueError, "physical NPZ"):
+            study.ensemble(manifest, root=self.root, generation="duplicate")
+        self.assertFalse((self.root / "duplicate").exists())
+
+    def test_same_physical_npz_path_rejected(self):
+        self.shared_npz_case(lambda source: source)
+
+    def test_relative_npz_alias_rejected(self):
+        with contextlib.chdir(self.root):
+            self.shared_npz_case(lambda source: Path(os.path.relpath(source)))
+
+    def test_hardlink_npz_alias_rejected(self):
+        def alias(source):
+            link = source.parent / "hardlink.npz"
+            os.link(source, link)
+            return link
+        self.shared_npz_case(alias)
+
+    def test_symlink_npz_alias_rejected(self):
+        def alias(source):
+            link = source.parent / "symlink.npz"
+            try:
+                link.symlink_to(source)
+            except OSError as exc:
+                self.skipTest(f"OS does not permit file symlinks: {exc}")
+            return link
+        self.shared_npz_case(alias)
+
+    def test_identical_content_independent_npz_files_allowed(self):
+        manifest = self.fixtures()
+        self.assertEqual(len({p["hashes"]["npz"] for p in manifest["parents"]}), 1)
+        self.assertEqual(len({Path(p["npz"]).stat().st_ino for p in manifest["parents"]}), 3)
+        result = study.ensemble(manifest, root=self.root, generation="independent")
+        self.assertTrue((result / "COMPLETE.json").is_file())
+
+    def test_unknown_physical_identity_fails_closed(self):
+        manifest = self.fixtures()
+        with patch.object(Path, "samefile", side_effect=OSError("identity unavailable")):
+            with self.assertRaisesRegex(ValueError, "physical NPZ"):
+                study.ensemble(manifest, root=self.root, generation="unknown")
+
+    def test_inference_source_declarations_bound_to_study(self):
+        manifest = self.fixtures()
+        originals = {p["meta"]: Path(p["meta"]).read_bytes() for p in manifest["parents"]}
+        for both in (False, True):
+            for changes in ({"parquet": "other-source.parquet"}, {"parquet_size": 999}):
+                bad = copy.deepcopy(manifest)
+                for parent in (bad["parents"] if both else bad["parents"][:1]):
+                    self.edit_parent(parent, "meta", lambda m, changes=changes: m.update(changes))
+                with self.subTest(all_parents=both, changes=changes), self.assertRaisesRegex(ValueError, "parquet"):
+                    study.ensemble(bad, root=self.root, generation=f"source-{int(both)}-{next(iter(changes))}")
+                for path, content in originals.items():
+                    Path(path).write_bytes(content)
+
+    def test_source_access_and_canonical_paths_may_be_equivalent(self):
+        manifest = self.fixtures()
+        for parent in manifest["parents"]:
+            self.edit_parent(parent, "meta", lambda m: m.update(parquet="relative/../fixture.parquet"))
+        out = study.ensemble(manifest, root=self.root, generation="source-alias")
+        self.assertTrue((out / "COMPLETE.json").is_file())
+
+    def test_all_parents_coherently_different_source_still_rejected_by_study(self):
+        manifest = self.fixtures()
+        for parent in manifest["parents"]:
+            self.edit_parent(parent, "config", lambda c: c.update(PARQUET_PATH="other.parquet"))
+            self.edit_parent(parent, "run_identity", lambda r: r["parquet"].update(path="other.parquet", size=999))
+            digest = parent["hashes"]["run_identity"]
+            def update_meta(meta, digest=digest):
+                meta.update(parquet="other.parquet", parquet_size=999, train_identity_sha256=digest)
+                meta["train_identity"]["source_run_identity_sha256"] = digest
+            self.edit_parent(parent, "meta", update_meta)
+        with self.assertRaisesRegex(ValueError, "study input parquet identity"):
+            study.ensemble(manifest, root=self.root, generation="all-other-data")
+
+    def test_each_actual_array_summary_field_is_required_and_exact(self):
+        manifest = self.fixtures()
+        parent = manifest["parents"][0]
+        original = Path(parent["meta"]).read_bytes()
+        bad_values = {"n_labeled": 2, "n_unlabeled": 0, "labels_present": "complete",
+                      "first_signal_date": "2020-10-01", "last_signal_date": "2021-03-31",
+                      "n_samples": 3, "per_day_counts": {"2020-10-09": 3},
+                      "declared_window": {"start": "2020-10-01", "end": "2021-03-31", "trading_days": 125}}
+        self.assertEqual(np.isfinite(sample()["true_ret"]).sum(), 1)
+        for key, value in bad_values.items():
+            for missing in (False, True):
+                bad = copy.deepcopy(manifest)
+                target = bad["parents"][0]
+                mutate = ((lambda m, key=key: m.pop(key)) if missing else
+                          (lambda m, key=key, value=value: m.update({key: value})))
+                self.edit_parent(target, "meta", mutate)
+                with self.subTest(key=key, missing=missing), self.assertRaises(ValueError):
+                    study.ensemble(bad, root=self.root, generation=f"summary-{key}-{int(missing)}")
+                Path(parent["meta"]).write_bytes(original)
+
+    def test_single_and_all_parent_scientific_variants_rejected(self):
+        manifest = self.fixtures()
+        originals = {p["config"]: Path(p["config"]).read_bytes() for p in manifest["parents"]}
+        mutations = [lambda c: c["CNNTransformerConfig"].update(d_model=128),
+            lambda c: c["CNNTransformerConfig"].update(num_encoder_layers=2),
+            lambda c: c["CNNTransformerConfig"].update(nhead=4),
+            lambda c: c["CNNTransformerConfig"].update(cnn_out_channels=64),
+            lambda c: c["CNNTransformerConfig"].update(cnn_kernel_sizes=[1, 3]),
+            lambda c: c["CNNTransformerConfig"].update(gate_head=True),
+            lambda c: c.update(DUAL_HEAD=True), lambda c: c.update(PURE_REG=True),
+            lambda c: c.update(GATE_HEAD=True), lambda c: c.update(SAMPLE_WEIGHT=True),
+            lambda c: c.update(MODEL="retail_friendly"), lambda c: c.update(model="OtherModel"),
+            lambda c: c.update(criterion="OtherLoss"),
+            lambda c: c["EMLossConfig"].update(smooth_eps=0.2),
+            lambda c: c.update(NEW_TASK_BRANCH=True),
+            lambda c: c["CNNTransformerConfig"].update(new_head=True)]
+        for all_parents in (False, True):
+            for index, mutation in enumerate(mutations):
+                bad = copy.deepcopy(manifest)
+                for parent in (bad["parents"] if all_parents else bad["parents"][:1]):
+                    self.edit_parent(parent, "config", mutation)
+                with self.subTest(all_parents=all_parents, mutation=index), self.assertRaisesRegex(ValueError, "science"):
+                    study.ensemble(bad, root=self.root, generation=f"science-{int(all_parents)}-{index}")
+                for path, content in originals.items():
+                    Path(path).write_bytes(content)
+
+    def test_plan_and_ensemble_bind_the_same_complete_science_contract(self):
+        plan = self.plan()
+        contract = plan["science"]
+        payload = contract["payload"]
+        self.assertEqual(payload["schema"], "halfyear_seed_science_v1")
+        self.assertEqual(payload["config"]["CNNTransformerConfig"], {
+            "featurenum": 80, "seq_len": 60, "num_classes": 52, "cnn_out_channels": 128,
+            "d_model": 256, "nhead": 8, "cnn_kernel_sizes": [1, 3, 5, 7, 10],
+            "num_encoder_layers": 4, "dropout_rate": 0.3, "gate_head": False})
+        self.assertEqual(payload["config"]["EMLossConfig"],
+                         {"p": 2, "label_smoothing": True, "smooth_eps": 0.1})
+        for key in ("DUAL_HEAD", "PURE_REG", "GATE_HEAD", "SAMPLE_WEIGHT"):
+            self.assertIs(payload["config"][key], False)
+        serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        self.assertEqual(contract["sha256"], hashlib.sha256(serialized.encode()).hexdigest())
+        self.assertTrue(all(job["science"] == contract for job in plan["jobs"]))
+        manifest = self.fixtures()
+        manifest["science"] = contract
+        result = study.ensemble(manifest, root=self.root, generation="bound-science")
+        meta = study.read_json(result / "preds_meta.json")
+        self.assertEqual(meta["science"], contract)
+        self.assertTrue(all(p["science_sha256"] == contract["sha256"] for p in meta["parents"]))
+
+    def test_missing_or_noninteger_inference_bytes_rejected(self):
+        manifest = self.fixtures()
+        original = Path(manifest["parents"][0]["meta"]).read_bytes()
+        for index, value in enumerate((None, "1", True, 1.0)):
+            bad = copy.deepcopy(manifest)
+            self.edit_parent(bad["parents"][0], "meta", lambda m, value=value: m.update(parquet_size=value))
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                study.ensemble(bad, root=self.root, generation=f"bytes-{index}")
+            Path(manifest["parents"][0]["meta"]).write_bytes(original)
 
     def test_identity_conflicts_and_hash_tampering_leave_no_output(self):
         manifest = self.fixtures()

@@ -24,6 +24,17 @@ relative/F80/seq60/H10/excess、每股 maxwindows250、dropout0.3、
 loss_on_device=false、cudnn_benchmark=false、prefetch=null。
 推理 batch256/workers0/devicecuda 是本研究统一提案，尚无该研究的验收证据。
 
+科学配置使用 `halfyear_seed_science_v1`：完整 CNNTransformerConfig 固定为
+F80/seq60/classes52/cnn_out128/d_model256/nhead8/layers4/kernels[1,3,5,7,10]/
+dropout0.3/gate_head=false。MODEL=cnn_transformer、model=CNNTransformer、
+criterion=EMDLoss、EMLossConfig={p:2,label_smoothing:true,smooth_eps:0.1}；
+DUAL_HEAD/PURE_REG/GATE_HEAD/SAMPLE_WEIGHT 均 false。相关回归、门头、样本权重和
+retail 分支参数也按真实 config 固定，即使分支未启用也不接受其变化。
+除明确列出的设备、输入路径、seed、折窗、日志/缓存控制与位置及独立核验的 preprocessing，
+config 其余整个字典须与冻结科学配置相同；未知顶层或模型/损失分支键也拒绝。
+每个父均对冻结配置核验，不以三父彼此相同代替。plan、每个节点与 ensemble meta
+记录同一完整科学配置、schema 和规范 JSON SHA256；父记录引用该摘要。
+
 NPZ 只有 exp_ret/true_ret/dates/codes，缺少 52 类概率。
 集成严格按固定 seed 顺序，在 float64 下对三份 exp_ret 取算术均值；
 不取 rank 均值、不标准化。三父须有完全一致且唯一的 date/code 键集；
@@ -34,6 +45,15 @@ true_ret 是 excess 标签，仅保留一份作诊断，不参与交易排名，
 每份父产物校验 checkpoint/config/run_identity/NPZ/meta 的实际 SHA256，
 核对快照、协议、折窗、seed、F80 列序、bins/centers、预处理与数据身份声明。
 完整源数据内容 SHA 的新鲜验证是执行前单独的门；父文件哈希不能代替它。
+三份 NPZ 必须是不同物理文件：核对 canonical path、系统 device/file_id 和 samefile，
+同路径、相对/符号别名、hardlink 均不能充当独立 seed 来源；物理身份未知即拒绝。
+独立文件内容 SHA 完全相同不构成拒绝理由。该检查不替代各父 checkpoint/config/
+run_identity/meta 与 NPZ 的关联校验。
+推理 meta.parquet/parquet_size 与 config 输入、run_identity.parquet 和 study 输入声明
+绑定；相对源路径按研究 checkout 根解释，access/canonical 关系落盘，不读取源内容。
+NPZ 直接重算样本数、finite/NaN 标签计数、partial/complete、首末信号日、逐日计数和
+唯一信号日数，对照 meta 与 declared_window.trading_days；不把声明当作数组事实。
+完整真实交易日历仍继承父 producer 的校验声明，本准备工具不查询行情日历重新认证。
 源数据截至 2026-09-30；若引用旧输入 manifest 的 SHA，须标 reused，
 不能将 size/mtime/path 写成内容 SHA，也不能写 fresh_full_validated。
 

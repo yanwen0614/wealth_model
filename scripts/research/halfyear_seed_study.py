@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import shutil
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,53 @@ RUN_CONFIG = {"early_stop_metric": "rank_ic", "loss_on_device": False,
 ENSEMBLE_BLOCK = "multiple_parent_consumer_and_equivalence_gate_not_implemented"
 FEATURES = [*APPROVED_RAW_FEATURES, *G9_MASK_COLUMNS,
             *(f"cs_{c}" for c in DEFAULT_CS_RANK_FEATURES), *DEFAULT_MKT_FACTOR_FEATURES]
+SCIENCE_SCHEMA = "halfyear_seed_science_v1"
+# Config/defaults.py + factory.py branches, pinned to the half_year ten-fold configs.
+# ModelConfig's constructor defaults are placeholders and are not this contract.
+SCIENCE_CONFIG = {
+    **TRAIN_CONFIG, "SCALER_PATH": None, "ROLLING_SCOPE": "e5", "CS_RANK_FEATURES": None,
+    "MKT_FACTOR_LIST": None, "MAX_CODES": None, "FEATURE_COLS": None,
+    "BINS": list(DEFAULT_BINS), "CENTERS": list(DEFAULT_CENTERS), "num_classes": 52,
+    "model": "CNNTransformer", "MODEL": "cnn_transformer", "criterion": "EMDLoss",
+    "EMLossConfig": {"p": 2, "label_smoothing": True, "smooth_eps": 0.1},
+    "CNNTransformerConfig": {"featurenum": 80, "seq_len": 60, "num_classes": 52,
+        "cnn_out_channels": 128, "d_model": 256, "nhead": 8,
+        "cnn_kernel_sizes": [1, 3, 5, 7, 10], "num_encoder_layers": 4,
+        "dropout_rate": 0.3, "gate_head": False},
+    "DUAL_HEAD": False, "PURE_REG": False, "LAMBDA_REG": 0.2, "HUBER_DELTA": 1.0,
+    "SAMPLE_WEIGHT": False, "SAMPLE_WEIGHT_THRESHOLD": -0.02, "SAMPLE_WEIGHT_FACTOR": 2.0,
+    "GATE_HEAD": False, "GATE_LOSS_LAMBDA": 0.3, "GATE_POS_WEIGHT": 0.5,
+    "RETAIL_POS_WEIGHT": 2.0, "RETAIL_GAMMA_NEG": 4.0, "RETAIL_LAMBDA_REG": 0.2,
+    "RETAIL_DEFAULT_THRESHOLD": 0.5, "RETAIL_TARGET_PRECISION": 0.75,
+}
+# These keys are operational or independently validated per seed/fold/input.
+# Every other config key belongs to the exact science comparison, including unknown keys.
+NON_SCIENCE_CONFIG_KEYS = frozenset({
+    "DEVICE", "PARQUET_PATH", "SEED", "TRAIN_START", "TRAIN_END", "VAL_START", "VAL_END",
+    "TEST_START", "TEST_END", "LOG_DIR", "CACHE_ENABLED", "CACHE_DIR", "REBUILD_CACHE",
+    "run_log_dir", "preprocessing",
+})
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def science_contract() -> dict:
+    payload = {"schema": SCIENCE_SCHEMA, "config": SCIENCE_CONFIG,
+               "run_config": RUN_CONFIG, "optimizer": "AdamW", "feature_cols_out": FEATURES}
+    serialized = _canonical_json(payload)
+    return {"payload": json.loads(serialized),
+            "sha256": hashlib.sha256(serialized.encode("utf-8")).hexdigest()}
+
+
+def _assert_science_config(cfg: dict) -> None:
+    actual = {key: value for key, value in cfg.items() if key not in NON_SCIENCE_CONFIG_KEYS}
+    if _canonical_json(actual) != _canonical_json(SCIENCE_CONFIG):
+        different = sorted(key for key in set(actual) | set(SCIENCE_CONFIG)
+            if key not in actual or key not in SCIENCE_CONFIG
+            or _canonical_json(actual[key]) != _canonical_json(SCIENCE_CONFIG[key]))
+        raise ValueError(f"frozen science config mismatch ({SCIENCE_SCHEMA}): {different}")
 
 
 def sha256(path: Path) -> str:
@@ -97,6 +145,7 @@ def build_plan(*, snapshot: str, generation: str, input_manifest: dict,
         eval_root = destination / f"seed{seed}" / "eval"
         for fold in folds:
             identity = {"snapshot": snapshot, "fold": fold.as_dict(), "seed": seed,
+                        "science": science_contract(),
                         "input_manifest": input_manifest, "verify_mode": "full_required",
                         "output_cache_root": str(destination / "cache" / f"seed{seed}")}
             prefix = ["python", "-m"]
@@ -135,6 +184,7 @@ def build_plan(*, snapshot: str, generation: str, input_manifest: dict,
                                       "global_owner_guard", "dependency_completion"]})
     for fold in folds:
         jobs.append({"id": f"eval:ensemble:{fold.name}", "stage": "eval",
+            "science": science_contract(),
             "snapshot": snapshot, "fold": fold.as_dict(), "seed": list(SEEDS),
             "config": {"weights": [1 / 3] * 3, "aggregation": "float64_mean_exp_ret"},
             "input_manifest": input_manifest, "verify_mode": "full_required",
@@ -149,6 +199,7 @@ def build_plan(*, snapshot: str, generation: str, input_manifest: dict,
               3 if isinstance(j["seed"], list) else SEEDS.index(j["seed"]),
               int(j["fold"]["name"][1:])))
     return {"kind": "halfyear_seed_study_plan", "snapshot": snapshot,
+        "science": science_contract(),
         "generation": generation, "output_root": str(destination), "jobs": jobs,
         "stage_ready": 90, "blocked": 10, "execution_ready": False,
         "inference_proposal": {"batch_size": 256, "workers": 0, "device": "cuda",
@@ -225,6 +276,72 @@ def _equal(actual: Any, expected: Any, label: str) -> None:
         raise ValueError(f"{label}: {actual!r} != {expected!r}")
 
 
+def _npz_sources(parents: list[dict]) -> dict[int, dict]:
+    """Establish distinct physical sources, without conflating equal content with identity."""
+    result: dict[int, dict] = {}
+    previous: list[tuple[Path, tuple[int, int]]] = []
+    try:
+        for parent in parents:
+            path = Path(parent["npz"]).resolve(strict=True)
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_ino <= 0:
+                raise ValueError(f"physical NPZ identity unavailable: {path}")
+            identity = (info.st_dev, info.st_ino)
+            for other, other_identity in previous:
+                if path == other or identity == other_identity or path.samefile(other):
+                    raise ValueError(f"duplicate physical NPZ source: {path} / {other}")
+            previous.append((path, identity))
+            result[parent["seed"]] = {"canonical_path": str(path),
+                                      "device": info.st_dev, "file_id": info.st_ino}
+    except OSError as exc:
+        raise ValueError(f"cannot establish physical NPZ identity: {exc}") from exc
+    return result
+
+
+def _source_path(value: Any) -> Path:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("parquet access path must be a nonempty string")
+    path = Path(value)
+    # This normalizes mapped/UNC and relative access paths; it does not read source contents.
+    return (path if path.is_absolute() else ROOT / path).resolve()
+
+
+def _inference_source(cfg: dict, rid: dict, meta: dict) -> dict:
+    declared = rid.get("parquet")
+    if not isinstance(declared, dict):
+        raise TypeError("run identity parquet must be an object")
+    size = declared.get("size")
+    if type(size) is not int or size < 0:
+        raise ValueError("run identity parquet size must be a nonnegative integer")
+    canonical = _source_path(declared.get("path"))
+    _equal(_source_path(cfg.get("PARQUET_PATH")), canonical, "config parquet identity")
+    _equal(_source_path(meta.get("parquet")), canonical, "inference parquet identity")
+    if type(meta.get("parquet_size")) is not int:
+        raise ValueError("inference parquet_size must be an integer")
+    _equal(meta["parquet_size"], size, "inference parquet_size")
+    return {"training_declaration": declared, "inference_access": meta["parquet"],
+            "config_access": cfg["PARQUET_PATH"], "canonical_path": str(canonical),
+            "verification": "declaration_binding_only_not_fresh_full_validated"}
+
+
+def _assert_meta_summary(meta: dict, canonical: dict, keys: list[tuple[str, str]]) -> None:
+    from collections import Counter
+
+    counts = dict(sorted(Counter(day for day, _ in keys).items()))
+    labeled = int(np.isfinite(canonical["true_ret"]).sum())
+    unlabeled = len(keys) - labeled
+    expected = {"n_samples": len(keys), "n_labeled": labeled, "n_unlabeled": unlabeled,
+        "labels_present": "partial" if unlabeled else "complete",
+        "first_signal_date": keys[0][0], "last_signal_date": keys[-1][0],
+        "per_day_counts": counts}
+    for key, value in expected.items():
+        if key not in meta or _canonical_json(meta[key]) != _canonical_json(value):
+            raise ValueError(f"meta.{key} conflicts with actual prediction arrays")
+    days = meta.get("declared_window", {}).get("trading_days")
+    if type(days) is not int or days != len(counts):
+        raise ValueError("meta.declared_window.trading_days conflicts with actual unique signal days")
+
+
 def validate_parent(parent: dict, *, snapshot: str, fold: dict) -> tuple[dict, dict]:
     """Hash actual files; study-only declarations are kept outside legacy meta."""
     paths = {key: Path(parent[key]).resolve() for key in
@@ -232,6 +349,8 @@ def validate_parent(parent: dict, *, snapshot: str, fold: dict) -> tuple[dict, d
     hashes = {key: sha256(path) for key, path in paths.items()}
     _equal(hashes, parent["hashes"], "study parent hashes")
     cfg, rid, meta = (read_json(paths[k]) for k in ("config", "run_identity", "meta"))
+    _assert_science_config(cfg)
+    inference_source = _inference_source(cfg, rid, meta)
     _equal(paths["checkpoint"].parent / "config.json", paths["config"], "config path")
     _equal(paths["checkpoint"].parent / "run_identity.json", paths["run_identity"], "identity path")
     assert_preds_meta_protocol(paths["meta"], "half_year", fold_set="v2")
@@ -253,10 +372,6 @@ def validate_parent(parent: dict, *, snapshot: str, fold: dict) -> tuple[dict, d
             _equal(rid.get(f"{role}_window", {}).get(edge), fold[f"{role}_{edge}"], "identity window")
     for edge in ("start", "end"):
         _equal(rid.get("test_window", {}).get(edge), fold[f"test_{edge}"], "test window")
-    model = cfg.get("CNNTransformerConfig", {})
-    for key, value in {"featurenum": 80, "seq_len": 60, "num_classes": 52,
-                       "dropout_rate": 0.3}.items():
-        _equal(model.get(key), value, f"model.{key}")
     _equal(cfg.get("BINS"), list(DEFAULT_BINS), "config bins")
     _equal(cfg.get("CENTERS"), list(DEFAULT_CENTERS), "config centers")
     for key, value in {"fold": fold["name"], "horizon": 10, "label_mode": "excess",
@@ -283,14 +398,12 @@ def validate_parent(parent: dict, *, snapshot: str, fold: dict) -> tuple[dict, d
     canonical, keys = canonical_arrays(arrays)
     if any(day < fold["test_start"] or day > fold["test_end"] for day, _ in keys):
         raise ValueError("parent prediction dates outside test window")
-    _equal(meta.get("n_samples"), len(keys), "meta sample count")
-    from collections import Counter
-
-    counts = dict(sorted(Counter(day for day, _ in keys).items()))
-    _equal(meta.get("per_day_counts"), counts, "meta calendar counts")
+    _assert_meta_summary(meta, canonical, keys)
     _equal(meta.get("inference_script_sha256"),
            sha256(ROOT / "scripts/research/walkforward_fullcalendar.py"), "inference source hash")
     record = {"seed": parent["seed"], "weight": 1 / 3, "hashes": hashes,
+              "science_sha256": science_contract()["sha256"],
+              "inference_source_binding": inference_source,
               "paths": {k: str(p) for k, p in paths.items()}}
     preprocessing = dict(cfg.get("preprocessing", {}))
     _equal(preprocessing.pop("seed", None), parent["seed"], "preprocessing seed")
@@ -310,6 +423,8 @@ def validate_parent(parent: dict, *, snapshot: str, fold: dict) -> tuple[dict, d
 def ensemble(manifest: dict, *, root: Path, generation: str) -> Path:
     destination = _new_destination(root, generation)
     snapshot = _snapshot(manifest["snapshot"])
+    if "science" in manifest:
+        _equal(manifest["science"], science_contract(), "study frozen science contract")
     folds = {f.name: f.as_dict() for f in folds_v2_for_protocol("half_year")}
     fold = folds[manifest["fold"]]
     source = manifest.get("input_manifest")
@@ -318,17 +433,21 @@ def ensemble(manifest: dict, *, root: Path, generation: str) -> Path:
     parents = manifest["parents"]
     if len(parents) != 3 or {p["seed"] for p in parents} != set(SEEDS):
         raise ValueError("exactly three unique fixed seed parents required")
+    physical_sources = _npz_sources(parents)
     arrays, records = {}, []
     for parent in sorted(parents, key=lambda p: SEEDS.index(p["seed"])):
         array, record = validate_parent(parent, snapshot=snapshot, fold=fold)
+        record["npz_physical_identity"] = physical_sources[parent["seed"]]
         arrays[parent["seed"]] = array
         _equal(record["shared_identity"]["parquet"], source["parquet_identity"],
                "study input parquet identity")
         records.append(record)
     for record in records[1:]:
         _equal(record["shared_identity"], records[0]["shared_identity"], "parent shared identity")
+    _equal(_npz_sources(parents), physical_sources, "physical NPZ sources changed during validation")
     result, key_hash = mean_predictions(arrays)
     meta = {"kind": "seed_ensemble", "parents": records, "snapshot": snapshot,
+            "science": science_contract(),
             "fold": fold, "aggregation": "float64_mean_exp_ret", "seed_order": list(SEEDS),
             "keyset_sha256": key_hash, "label_mode": "excess", "horizon": 10,
             "true_ret_usage": "diagnostic_excess_only_not_trading", "n_samples": len(result["codes"]),

@@ -26,6 +26,13 @@ python -m scripts.research.halfyear_seed_study ensemble --parents-manifest tmp/p
 现有 meta 中的 `checkpoint` 必须可沿 meta 祖先目录解析到该父 checkpoint。
 快照来自 run_identity.git_head；fold_set 位于 train_identity/run_identity；
 F80 列序与 centers 来自 config，不要求旧 meta 存在这些顶层键。
+三份 NPZ 按 canonical path、device/file_id 与 samefile 去重；未知物理身份拒绝，
+独立文件具有相同内容 SHA 则允许。meta 的 parquet/parquet_size 须绑定训练及 study
+输入声明，源相对路径以 checkout 根解释，并记录 access/canonical 关系；不读取大源文件。
+标签计数、partial/complete、信号首末日、逐日计数及唯一信号日数均由 NPZ 重算后核对。
+`halfyear_seed_science_v1` 在 plan/节点/ensemble meta 写入完整科学配置及 SHA256。
+主档模型锁定 256/8/4/128、kernels[1,3,5,7,10]、dropout0.3 和所有相关 head/task/loss
+开关；逐父与冻结配置比较，未知科学配置键也拒绝。实际完整字段见产物 `science.payload`。
 集成产物 `kind=seed_ensemble`，完整保留三父路径、哈希、seed、等权及键集哈希，
 不提供单 checkpoint 字段。旧协议 consumer 会明确拒绝该类型，尚不能执行 ensemble eval。
 
