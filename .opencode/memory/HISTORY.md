@@ -68,3 +68,4 @@
 [2026-11-13 00:41] 新增十折beta/alpha分解(alpha完美分离10/10)、降beta零和否证、减少持仓否证、板块上限账户层十折(B1=B0=6/10)、税率上界0%仍6/10、预注册§8.2纠正(exit_rank=20/cash_reserve=0.005)、F7退市股成因(模型打高分)、summary税口径3缺陷+helper两漏洞修复、P1-P6 staged参数化、P4证据根写保护纠正、引擎T+1事实纠正；修复记忆压缩事故
 [2026-11-13 01:05] MEMORY 压缩后定点修正3处：P1-P6 改为「在 feat/staged-v2-param 未合入 main」、补回 F8 退市股市值 114,240/9.7654%/days_stale=112、补回归零敏感性年化与超额数值
 [2026-11-13 07:30] MEMORY 更正四处：staged 参数化改为未合入 main 并补 c323446/a0c0429 保护归属；tests 23→45；税率改为已跑十折三口径均 6/10；补两分支待合入
+[2026-11-13 09:35] 合入 staged-v2-param(a0c0429) 与 holding-period-tax-v2(58d789b) 至 main(9745dc8/3ad7ed5)，main 63 tests OK；归档 gate1 证据(cnn_wt_batch 39文件/12,789,206B bad=0)+taxdiff tmp 27文件+stagedv2 tmp 8文件；新增 note 记录分批两套实现身份断裂(gate1=POLICYV2 exit_rank600 vs sweep=BatchedPolicy exit_rank20,PASS不可转移)；删两 worktree

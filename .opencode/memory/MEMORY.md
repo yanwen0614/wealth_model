@@ -238,8 +238,8 @@
 
 ## 待办
 - **v2 正式验收未通过**：half_year 账面 6/10 < 8/10（归零 5/10）；expanding 同 6/10。
-- 分批四臂：第二~四门未跑，C 臂待裁决，实验范围（全 19 次 vs 只 A/B/D）待评审；`staged_policy_sweep` 参数化（P1–P6/P4）在 `feat/staged-v2-param`，**未合入 main**。
-- 两个分支待合入 main：`feat/staged-v2-param`（`a0c0429`，45 tests）与 `feat/holding-period-tax-v2`（`58d789b`，18 tests）；两者均基于 `066f6e7`，与 main **无重叠改动文件**，正常三方合并预计无内容冲突，不需先 rebase/reset/选 ours，合入后在 main 重跑两套测试。
+- 分批四臂：**卡在实现身份裁决**（note `2026-11-13-batched-implementation-identity.md`）。`staged_policy_sweep.py` 用 `batched_order_strategy.BatchedOrderStrategy`+`BatchedPolicy`（`exit_rank=20`），而 gate1 PASS 证据来自 `batched_v2.BatchedOrdersStrategy`+`BatchedPolicyV2`（`exit_rank=600`，`plan.json` 实测），**PASS 不可转移**。另两项待评审：C 臂、实验范围（全 19 次 vs 只 A/B/D）。
+- 两个分支**已合入 main**（`9745dc8` staged / `3ad7ed5` tax，均 `ort` 零冲突）：`feat/staged-v2-param`（`a0c0429`，45 tests）与 `feat/holding-period-tax-v2`（`58d789b`，18 tests）。main 上重跑 63 tests OK、ruff 0、`build_grid` SHA `246fa5e8...` 不变、d0 零漂移。两 worktree 已归档产物后删除。
 - 正式 #1（税后真实资金预算）：仅 20% stress 固定压力情景；持股期差异税率**已跑十折事后重算**（三口径 20% flat / 除权日 FIFO / 卖出日 FIFO 通过折均为同一 6 折 F1/F2/F4/F5/F8/F9，无折翻转），**未关闭正式 #1**，`dividend_tax_policy_implemented=none`。
 - 判据 #10 因果性宣告：审计范围覆盖 19+6 项，未正式宣告。
 - 无干净半年留出窗（2026-01~08 已烧），任何新验证只能复用 10 折。
