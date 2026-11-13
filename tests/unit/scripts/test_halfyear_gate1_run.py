@@ -1,0 +1,567 @@
+"""F1 driver tests: temporary byte inputs, mock execution, no real engine/market."""
+from __future__ import annotations
+
+import copy
+import io
+import json
+import math
+import os
+import subprocess
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import patch
+
+from scripts.research import halfyear_gate1_run as driver
+
+
+def temporary_directory():
+    base = driver.REPO_ROOT / "tmp"
+    base.mkdir(exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix="halfyear_gate1_test_", dir=base)
+
+
+class CliAndOutputTest(unittest.TestCase):
+    def test_default_is_dry(self):
+        args = driver.parse_args(["--preds", "p", "--source-repo", "s", "--generation", "g"])
+        self.assertFalse(args.execute)
+
+    def test_fixed_scope(self):
+        base = ["--preds", "p", "--source-repo", "s", "--generation", "g"]
+        for extra in (["--all"], ["--fold", "F2"], ["--train-protocol", "expanding"],
+                      ["--execute", "--dry-run"], ["--out-root", "logs"]):
+            with self.subTest(extra=extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                driver.parse_args(base + extra)
+
+    def test_exclusive_generation_and_traversal(self):
+        with temporary_directory() as tmp, patch.object(driver, "REPO_ROOT", Path(tmp)):
+            out = driver.claim_generation("one")
+            sentinel = out / "sentinel"
+            sentinel.write_text("keep")
+            with self.assertRaises(FileExistsError):
+                driver.claim_generation("one")
+            self.assertEqual(sentinel.read_text(), "keep")
+            for name in ("../x", "a/b", "a\\b", "..", "C:\\escape", ""):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    driver.claim_generation(name)
+
+
+def dump(path, value):
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+
+class InputFixture(unittest.TestCase):
+    def setUp(self):
+        self.temp = temporary_directory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.repo = self.root / "source"
+        run = self.repo / "logs" / "F1" / "run"
+        run.mkdir(parents=True)
+        self.checkpoint = run / "best_model.pth"
+        self.checkpoint.write_bytes(b"tiny checkpoint")
+        self.parquet = self.root / "data.parquet"
+        self.parquet.write_bytes(b"not real parquet")
+        self.preds = self.root / "preds.npz"
+        self.preds.write_bytes(b"deliberately not npz; dry-run must never load arrays")
+        fold = driver.get_fold_v2_for_protocol("F1", "half_year")
+        self.identity = {"fold": fold.as_dict(), "fold_set": "v2", "train_protocol": "half_year",
+                         "predicted_horizon": 10, "label_mode": "excess", "git_head": "train_head",
+                         "best_epoch": 8, "n_train": 12,
+                         "parquet": {"path": str(self.parquet), "size": self.parquet.stat().st_size}}
+        for part in ("train", "val", "test"):
+            self.identity[part + "_window"] = {s: getattr(fold, part + "_" + s) for s in ("start", "end")}
+        self.identity_path = run / "run_identity.json"
+        dump(self.identity_path, self.identity)
+        nested = {k: copy.deepcopy(self.identity[k]) for k in
+                  ("fold", "fold_set", "train_protocol", "train_window", "val_window", "test_window")}
+        nested.update(source_run_identity=str(self.identity_path.relative_to(self.repo)),
+                      source_run_identity_sha256=driver.sha(self.identity_path),
+                      source_train_git_head="train_head", source_best_epoch=8, source_n_train=12)
+        self.meta = {"fold": "F1", "train_protocol": "half_year", "completed": True,
+                     "purpose": "trading_inference", "require_labels": False, "sampling": "none",
+                     "coverage": "full_calendar", "coverage_verified_against_calendar": True,
+                     "horizon": 10, "label_mode": "excess", "y_ret_type": "open_open",
+                     "preds_format": "exp_ret/true_ret/dates/codes", "n_samples": 2,
+                     "n_labeled": 1, "n_unlabeled": 1,
+                     "declared_window": {"start": fold.test_start, "end": fold.test_end, "trading_days": 2},
+                     "per_day_counts": {"2020-10-09": 1, "2021-03-31": 1},
+                     "first_signal_date": "2020-10-09", "last_signal_date": "2021-03-31",
+                     "checkpoint": str(self.checkpoint.relative_to(self.repo)),
+                     "preds_sha256": driver.sha(self.preds), "checkpoint_sha256": driver.sha(self.checkpoint),
+                     "train_identity_sha256": driver.sha(self.identity_path), "train_identity": nested,
+                     "parquet": str(self.parquet), "parquet_size": self.parquet.stat().st_size}
+        self.meta_path = self.preds.with_name("preds_meta.json")
+        dump(self.meta_path, self.meta)
+        self.argv = ["--preds", str(self.preds), "--source-repo", str(self.repo), "--generation", "test"]
+        self.argv += ["--raw-market-dir", str(self.root), "--index-dir", str(self.root),
+                      "--status-db", str(self.parquet)]
+
+    def validate(self):
+        dump(self.meta_path, self.meta)
+        return driver.validate_inputs(driver.parse_args(self.argv))
+
+
+class MetadataTest(InputFixture):
+
+    def test_nested_real_schema(self):
+        result = self.validate()
+        self.assertEqual(result["run_identity"]["git_head"], "train_head")
+        self.assertIn("not_content_hash", result["parquet"]["verification"])
+
+    def test_missing_and_conflicting_fields(self):
+        original = copy.deepcopy(self.meta)
+        for key, bad in (("completed", False), ("train_protocol", "expanding"), ("horizon", 11),
+                         ("purpose", "label_eval"), ("require_labels", True), ("sampling", "sample"),
+                         ("coverage", "partial"), ("coverage_verified_against_calendar", False),
+                         ("label_mode", "absolute"), ("y_ret_type", "close_close"),
+                         ("preds_sha256", "bad"), ("checkpoint_sha256", "bad"),
+                         ("train_identity_sha256", "bad"), ("parquet_size", 999)):
+            for missing in (False, True):
+                self.meta = copy.deepcopy(original)
+                if missing:
+                    self.meta.pop(key)
+                else:
+                    self.meta[key] = bad
+                with self.subTest(key=key, missing=missing), self.assertRaises((ValueError, KeyError)):
+                    self.validate()
+
+    def test_nested_protocol_window_and_identity_hash(self):
+        original = copy.deepcopy(self.meta)
+        cases = (("fold_set", "d0"), ("train_protocol", "expanding"),
+                 ("source_run_identity_sha256", "wrong"),
+                 ("train_window", {"start": "2010-01-01", "end": "2020-03-31"}),
+                 ("fold", {"name": "F1"}))
+        for key, bad in cases:
+            self.meta = copy.deepcopy(original)
+            self.meta["train_identity"][key] = bad
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.validate()
+
+    def test_source_and_data_path_conflicts(self):
+        for key in ("checkpoint",):
+            self.meta[key] = str(self.parquet)
+            with self.assertRaisesRegex(ValueError, "outside"):
+                self.validate()
+        self.meta["checkpoint"] = str(self.checkpoint.relative_to(self.repo))
+        self.argv += ["--parquet", str(self.preds)]
+        with self.assertRaisesRegex(ValueError, "CLI parquet"):
+            self.validate()
+        self.argv = self.argv[:-2]
+        self.argv[self.argv.index("--source-repo") + 1] = str(self.root / "missing")
+        with self.assertRaises(FileNotFoundError):
+            self.validate()
+
+    def test_dry_run_never_loads_context_resources_or_runner(self):
+        with patch.object(driver, "REPO_ROOT", self.root), patch.object(driver, "code_identity", return_value={}), \
+             patch.object(driver, "load_preds", side_effect=AssertionError("NPZ load")) as load, \
+             patch.object(driver, "build_context", side_effect=AssertionError("context")) as context, \
+             patch.object(driver.gate, "_run_arm", side_effect=AssertionError("runner")) as runner, \
+             patch.object(driver, "resource_snapshot", side_effect=AssertionError("resource")) as resource:
+            self.assertEqual(driver.main(self.argv), 0)
+        verdict = driver.read_json(self.root / "tmp/halfyear_gate1/test/verdict.json")
+        self.assertEqual(verdict["verdict"], "DRY_RUN_VALIDATED")
+        for spy in (load, context, runner, resource):
+            spy.assert_not_called()
+        with patch.object(driver, "REPO_ROOT", self.root), self.assertRaises(FileExistsError):
+            driver.main(self.argv + ["--execute"])
+        self.assertEqual(driver.read_json(self.root / "tmp/halfyear_gate1/test/verdict.json"), verdict)
+
+    def test_training_identity_mutations_fail_even_with_updated_hashes(self):
+        original = copy.deepcopy(self.identity)
+        for key, bad in (("predicted_horizon", 11), ("label_mode", "absolute"),
+                         ("train_protocol", "expanding"), ("fold_set", "d0"),
+                         ("parquet", {"path": str(self.preds), "size": self.parquet.stat().st_size})):
+            identity = copy.deepcopy(original)
+            identity[key] = bad
+            dump(self.identity_path, identity)
+            digest = driver.sha(self.identity_path)
+            self.meta["train_identity_sha256"] = digest
+            self.meta["train_identity"]["source_run_identity_sha256"] = digest
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.validate()
+
+    def test_unknown_resource_and_drift_never_pass(self):
+        for generation, patch_name, error in (("unknown", "resource_snapshot", "unknown GPU"),
+                                               ("drift", "assert_unchanged", "input drift")):
+            argv = list(self.argv) + ["--execute"]
+            argv[argv.index("--generation") + 1] = generation
+            with patch.object(driver, "REPO_ROOT", self.root), patch.object(driver, "code_identity", return_value={}), \
+                 patch.object(driver, "resource_snapshot", return_value={"satisfied": True}), \
+                 patch.object(driver, patch_name, side_effect=ValueError(error)), \
+                 patch.object(driver, "load_preds", side_effect=AssertionError("no load")):
+                self.assertEqual(driver.main(argv), 1)
+            result = driver.read_json(self.root / "tmp/halfyear_gate1" / generation / "verdict.json")
+            self.assertEqual((result["verdict"], result["completion"]), ("ERROR", "INCOMPLETE"))
+
+
+class IsolationTest(unittest.TestCase):
+    def test_concurrent_claim_has_one_winner(self):
+        with temporary_directory() as tmp, patch.object(driver, "REPO_ROOT", Path(tmp)):
+            def claim(_):
+                try:
+                    return driver.claim_generation("concurrent")
+                except FileExistsError:
+                    return None
+            with ThreadPoolExecutor(2) as pool:
+                self.assertEqual(sum(p is not None for p in pool.map(claim, range(2))), 1)
+
+    def test_junction_ancestor_rejected(self):
+        with temporary_directory() as tmp, temporary_directory() as outside:
+            root = Path(tmp)
+            # Junction creation on Windows needs no symlink privilege.
+            if os.name == "nt":
+                completed = subprocess.run(["cmd", "/c", "mklink", "/J", str(root / "tmp"), outside],
+                                           capture_output=True)
+                self.assertEqual(completed.returncode, 0)
+            else:
+                (root / "tmp").symlink_to(outside, target_is_directory=True)
+            with patch.object(driver, "REPO_ROOT", root), self.assertRaisesRegex(ValueError, "escaped"):
+                driver.claim_generation("escape")
+            self.assertEqual(list(Path(outside).iterdir()), [])
+
+
+class ArraysTest(InputFixture):
+    def arrays(self):
+        import numpy as np
+        return {"dates": np.array(["2020-10-09", "2021-03-31"], dtype="datetime64[D]"),
+                "codes": np.array(["AAA", "AAA"]), "exp_ret": np.array([1.0, 2.0]),
+                "true_ret": np.array([float("nan"), 1.0])}
+
+    def test_arrays_keep_unlabeled_rows(self):
+        days, report = driver.validate_arrays(self.arrays(), self.meta, self.arrays()["dates"])
+        self.assertEqual(len(days), 2)
+        self.assertEqual(report["nonfinite_labels"], 1)
+
+    def test_invalid_arrays_and_calendar(self):
+        import numpy as np
+        base = self.arrays()
+        for key, bad in (("codes", np.array(["A"])),
+                         ("dates", np.array(["NaT", "2021-03-31"], dtype="datetime64[D]")),
+                         ("dates", np.array(["2020-10-09", "2020-10-09"], dtype="datetime64[D]")),
+                         ("exp_ret", np.array([1.0, np.nan]))):
+            arrays = dict(base, **{key: bad})
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                driver.validate_arrays(arrays, self.meta, base["dates"])
+        with self.assertRaisesRegex(ValueError, "calendar coverage"):
+            driver.validate_arrays(base, self.meta, np.append(base["dates"], np.datetime64("2020-10-12")))
+
+
+class FactoryTest(unittest.TestCase):
+    def test_private_run_arm_subscribes_one_delegate_and_uses_snapshot_nav(self):
+        from datetime import date
+
+        from backtest.cnn_adapter.runner import _assemble_observer
+        evidence, calls = {}, []
+        anchor, day = date(2020, 9, 30), date(2020, 10, 9)
+        occupancy = SimpleNamespace(occupied_codes=frozenset(), on_update=lambda _: calls.append("occupancy"))
+        adapter = SimpleNamespace(available_dates=(), predictions_for_date=lambda _: ())
+
+        def run(**kwargs):
+            extra = kwargs["extra_observers"]
+            self.assertEqual(len(extra), 1)
+            built = kwargs["strategy_factory"](SimpleNamespace(adapter=adapter, occupancy=occupancy))
+            self.assertIs(extra[0].strategy, built.strategy)
+            with patch.object(built.strategy, "on_update", side_effect=lambda _: calls.append("delegate")):
+                ledger = SimpleNamespace(on_update=lambda _: calls.append("ledger"))
+                observer = cast(Any, _assemble_observer)(occupancy, extra, ledger, need_identities=True)
+                observer.on_update(object())
+            snapshots = [SimpleNamespace(date=day, nav=123.25, cash=12.0, available_cash=12.0, positions={})]
+            return SimpleNamespace(result=SimpleNamespace(account_snapshots=snapshots, order_results=[], trades=[object()]),
+                                   config_hash="factory_hash", data_fingerprint="data", account_evaluation={})
+
+        with temporary_directory() as tmp:
+            out = Path(tmp)
+            with patch.object(driver.gate, "run_cnn_backtest", side_effect=run), \
+                 patch.object(driver.gate, "write_cnn_result", side_effect=lambda _, path: path):
+                result = driver.gate._run_arm(arm=driver.gate.ArmSpec("A_deg", driver.captured_factory(evidence)),
+                         common={}, out_dir=out, start_exclusive=anchor, end_inclusive=day)
+            nav = driver.load_jsonl(out / "A_deg/nav.jsonl")
+            self.assertEqual(nav[0]["nav"], 123.25)
+            self.assertEqual(calls, ["occupancy", "delegate", "ledger"])
+            self.assertEqual(evidence["on_update_count"], 1)
+            self.assertEqual(result["policy"]["entry_band"], 10)
+
+    def test_factory_policy_instance_occupancy_and_callbacks(self):
+        evidence = {}
+        delegate = driver.gate._DelegateObserver()
+        factory = driver.captured_factory(evidence)(delegate)
+        occupancy = SimpleNamespace(occupied_codes=frozenset())
+        adapter = SimpleNamespace(available_dates=(), predictions_for_date=lambda _: ())
+        built = factory(SimpleNamespace(adapter=adapter, occupancy=occupancy))
+        self.assertIs(delegate.strategy, built.strategy)
+        self.assertIs(built.strategy._occupancy, occupancy)
+        self.assertEqual(built.portfolio_top_n, 100)
+        self.assertEqual(factory.policy.as_dict(), {
+            "name": "gate1_degenerate", "tranches": 1, "interval": 3, "weight_mode": "equal",
+            "weights": [1.0],
+            "entry_band": 10, "exit_rank": 600, "exit_tranches": 1, "exit_interval": 3,
+            "max_holdings": 10, "cash_reserve": 0.0, "lot_size": 100})
+        with patch.object(built.strategy, "on_update") as update:
+            token = object()
+            delegate.on_update(token)
+            update.assert_called_once_with(token)
+        self.assertEqual(evidence["on_update_count"], 1)
+        with self.assertRaisesRegex(ValueError, "occupancy"):
+            factory(SimpleNamespace(adapter=object(), occupancy=None))
+
+
+def jsonl(path, rows):
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+class OutputGateTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = temporary_directory()
+        self.addCleanup(self.temp.cleanup)
+        self.out = Path(self.temp.name)
+        self.day = "2020-10-09"
+        self.days = (self.day,)
+        self.calendar = ("2020-09-30", self.day, "2020-10-12", "2020-10-13", "2020-10-14")
+        state = {"positions": {}, "locked": {"LOCKED": 100}, "unlisted_entitlements": {}}
+        self.ledger = [{"trading_date": d, "sequence_no": i, "phase": "snapshot",
+                        "pre_state": state, "post_state": state} for i, d in enumerate(self.calendar, 1)]
+        for arm in driver.ARMS:
+            folder = self.out / arm
+            folder.mkdir()
+            jsonl(folder / "ledger.jsonl", self.ledger)
+            jsonl(folder / "nav.jsonl", [{"date": self.day, "nav": 1.0}])
+            jsonl(folder / "trades_raw.jsonl", [{"instrument_id": "AAA"}])
+        self.comparison = {"ok": True, "band_equivalence": {"status": "pass", "n_days_checked": 1, "n_days_required": 1}}
+
+    def check(self, ranking=lambda _: ("AAA",)):
+        return driver.check_outputs(self.out, self.comparison, self.days, self.calendar, ranking)
+
+    def test_union_not_positions_is_legal(self):
+        result = self.check()
+        self.assertTrue(result["ok"])
+        report = driver.read_json(self.out / "A_union.json")
+        self.assertGreater(report["scope_daily_decision"]["n_union_ne_positions"], 0)
+
+    def test_empty_nav_trades_ledger_and_missing_buffer_fail(self):
+        for filename in ("nav.jsonl", "trades_raw.jsonl", "ledger.jsonl"):
+            path = self.out / "A" / filename
+            original = path.read_text()
+            jsonl(path, [])
+            result = self.check()
+            self.assertFalse(result["ok"], filename)
+            path.write_text(original)
+            for union in self.out.glob("*_union.json"):
+                union.unlink()
+        jsonl(self.out / "A/ledger.jsonl", self.ledger[:-1])
+        self.assertFalse(self.check()["ok"])
+
+    def test_empty_candidates_fail(self):
+        self.assertFalse(self.check(ranking=lambda _: ())["ok"])
+
+    def test_union_overflow_and_missing_scope_fail(self):
+        path = self.out / "A/ledger.jsonl"
+        valid_report = driver.summarize_ledger(path)
+        self.assertTrue(driver.union_ok(valid_report))
+        rows = copy.deepcopy(self.ledger)
+        rows[0]["post_state"]["positions"] = {str(i): 100 for i in range(11)}
+        jsonl(path, rows)
+        self.assertFalse(self.check()["ok"])
+        for scope in driver.SCOPES:
+            incomplete = copy.deepcopy(valid_report)
+            incomplete.pop(scope)
+            self.assertFalse(driver.union_ok(incomplete))
+
+    def test_incomplete_band_is_fail(self):
+        self.comparison["band_equivalence"]["n_days_required"] = 2
+        self.assertFalse(self.check()["ok"])
+
+
+class MiniCompareTest(unittest.TestCase):
+    def test_reused_compare_detects_bit_trade_multiplicity_and_intent(self):
+        from datetime import UTC, datetime, timedelta
+
+        from backtest_core.contracts import EventStatus, Side, TradeEvent
+
+        from backtest.cnn_adapter import execution_ledger as ledger
+        now = datetime(2020, 10, 9, 9, 30, tzinfo=UTC)
+        trade = TradeEvent(now - timedelta(days=1), now, "AAA", Side.BUY, 100, 1.0, 1.0, 100.0,
+                           5.0, 0.0, 0.01, 0.0, 0.1, EventStatus.FILLED, None)
+        raw = ledger.raw_trade_record(trade)
+        with temporary_directory() as tmp:
+            out = Path(tmp)
+            state = {"positions": {}, "locked": {}, "unlisted_entitlements": {}}
+            for arm in driver.ARMS:
+                folder = out / arm
+                folder.mkdir()
+                (folder / "result").mkdir()
+                jsonl(folder / "nav.jsonl", [{"date": "2020-10-09", "nav": 1.0}])
+                jsonl(folder / "trades_raw.jsonl", [raw])
+                jsonl(folder / "orders.jsonl", [])
+                jsonl(folder / "ledger.jsonl", [{"trading_date": "2020-10-09", "sequence_no": 1,
+                       "phase": "snapshot", "post_state": state}])
+            with patch.object(ledger, "_read_result_trades", return_value=[trade]):
+                for mutation in ("none", "nav", "trade", "intent"):
+                    jsonl(out / "A_deg/nav.jsonl", [{"date": "2020-10-09", "nav": 1.0}])
+                    jsonl(out / "A/trades_raw.jsonl", [raw])
+                    if mutation == "nav":
+                        jsonl(out / "A_deg/nav.jsonl", [{"date": "2020-10-09", "nav": math.nextafter(1.0, 2.0)}])
+                    if mutation == "trade":
+                        jsonl(out / "A/trades_raw.jsonl", [raw, raw])
+                    if mutation == "intent":
+                        rows = [{"trading_date": "2020-10-09", "sequence_no": 1, "phase": "submitted",
+                                 "post_state": state, "active_orders": {"one": {"instrument_id": "AAA", "side": "buy"}}}]
+                        jsonl(out / "A/ledger.jsonl", rows)
+                    result = driver.gate._compare(out, arm_a="A", arm_b="A_deg",
+                                                  ranking=lambda _: ("AAA",), days=("2020-10-09",))
+                    self.assertEqual(result["ok"], mutation == "none", mutation)
+                    if mutation == "nav":
+                        self.assertFalse(result["nav"]["ok"])
+                    if mutation == "trade":
+                        self.assertFalse(result["trades"]["ok"])
+                    if mutation == "intent":
+                        self.assertFalse(result["intents"]["ok"])
+
+
+class ExecuteWiringTest(InputFixture):
+    def test_two_fresh_contexts_and_fixed_common_kwargs(self):
+        from datetime import date
+        contexts, requests, strategies = [], [], []
+        days = ("2020-10-09", "2021-03-31")
+        calendar = tuple(date.fromisoformat(d) for d in
+                         ("2020-09-30", *days, "2021-04-01", "2021-04-02", "2021-04-06"))
+
+        def context(*_):
+            from backtest_core.contracts.config import ExecutionConfig
+            value = SimpleNamespace(calendar=calendar, evaluation_end=calendar[2], states=object(),
+                                    actions=SimpleNamespace(fingerprint="same_actions"),
+                                    execution_config=ExecutionConfig(), period_id="F1", diagnostics={})
+            contexts.append(value)
+            return value
+
+        def arm(**kwargs):
+            common, spec = kwargs["common"], kwargs["arm"]
+            self.assertEqual((common["mode"], common["target_size"], common["sell_buffer"]), ("target", 100, 500))
+            self.assertEqual(common["initial_capital"], 1e6)
+            self.assertEqual(common["corporate_action_tax_policy"], "pretax")
+            for key in ("rank_universe_lookup", "buy_eligible_lookup"):
+                self.assertIsNone(common[key])
+            for key in ("min_edge", "strong_buy_threshold"):
+                self.assertEqual(common[key], 0)
+            if spec.factory:
+                delegate = driver.gate._DelegateObserver()
+                factory = spec.factory(delegate)
+                request = SimpleNamespace(adapter=SimpleNamespace(available_dates=(),
+                                          predictions_for_date=lambda _: ()),
+                                          occupancy=SimpleNamespace(occupied_codes=frozenset()))
+                requests.append(request)
+                built = factory(request)
+                strategies.append(built.strategy)
+                with patch.object(built.strategy, "on_update"):
+                    delegate.on_update(object())
+                policy = factory.policy.as_dict()
+                return {"strategy_factory": "batched_degenerate", "config_hash": "deg",
+                        "policy": policy, "policy_counters": {"strategy_counters": built.strategy.counters}}
+            return {"strategy_factory": None, "config_hash": "default"}
+
+        inputs = self.validate()
+        out = self.root / "out"
+        out.mkdir()
+        args = driver.parse_args(self.argv)
+        with patch.object(driver, "resource_snapshot", return_value={"satisfied": True}), \
+             patch.object(driver, "assert_unchanged"), patch.object(driver, "load_preds", return_value={}), \
+             patch("scripts.research.neighborhood_validation.load_index", return_value=([], [])), \
+             patch.object(driver, "validate_arrays", return_value=(days, {})), \
+             patch.object(driver, "build_context", side_effect=context), \
+             patch.object(driver.gate, "_run_arm", side_effect=arm) as runner, \
+             patch.object(driver.gate, "_ranking_closure", return_value=lambda _: ("AAA",)), \
+             patch.object(driver.gate, "_compare", return_value={"ok": True}), \
+             patch.object(driver, "check_outputs", return_value={"ok": True, "completion": "COMPLETE"}):
+            result = driver.execute(args, out, inputs, {})
+            self.assertEqual(runner.call_count, 2)
+            for counter in ("duplicate_event_count", "stale_snapshot_count"):
+                def bad_arm(_counter=counter, **kwargs):
+                    payload = arm(**kwargs)
+                    if kwargs["arm"].name == "A_deg":
+                        payload["policy_counters"]["strategy_counters"][_counter] = 1
+                    return payload
+                runner.side_effect = bad_arm
+                rejected_out = self.root / counter
+                rejected_out.mkdir()
+                self.assertEqual(driver.execute(args, rejected_out, inputs, {})["verdict"], "FAIL")
+            runner.side_effect = RuntimeError("arm failed")
+            with patch.object(driver, "REPO_ROOT", self.root), patch.object(driver, "code_identity", return_value={}):
+                self.assertEqual(driver.main(self.argv + ["--execute"]), 1)
+                verdict = driver.read_json(self.root / "tmp/halfyear_gate1/test/verdict.json")
+                self.assertEqual(verdict["verdict"], "ERROR")
+                self.assertIn("arm failed", verdict["error"])
+        self.assertEqual(result["verdict"], "PASS")
+        self.assertIsNot(contexts[0], contexts[1])
+        self.assertIsNot(contexts[0].states, contexts[1].states)
+        self.assertEqual(len(requests), 3)
+        self.assertIs(strategies[0]._occupancy, requests[0].occupancy)
+
+
+class ResourceTest(unittest.TestCase):
+    def test_input_and_code_drift_detected(self):
+        with temporary_directory() as tmp:
+            file = Path(tmp) / "artifact"
+            file.write_bytes(b"initial")
+            inputs = {"hashes": {str(file): driver.sha(file)},
+                      "parquet": {"resolved": str(file), "size": file.stat().st_size}}
+            with patch.object(driver, "code_identity", return_value={"head": "a"}):
+                driver.assert_unchanged(inputs, {"head": "a"})
+                with self.assertRaisesRegex(ValueError, "code drift"):
+                    driver.assert_unchanged(inputs, {"head": "b"})
+                file.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "input drift"):
+                    driver.assert_unchanged(inputs, {"head": "a"})
+
+    def test_compute_app_query_failure_is_unknown(self):
+        with patch.object(driver.gate, "_sample_free_memory", return_value={"valid": True, "minimum_gb": 8}), \
+             patch.object(driver.subprocess, "run", return_value=SimpleNamespace(returncode=1, stdout="")):
+            with self.assertRaisesRegex(ValueError, "unknown"):
+                driver.resource_snapshot()
+
+    def test_new_entrypoint_competes_and_unknown_memory_rejects(self):
+        process = SimpleNamespace(pid=123, info={"name": "python.exe"},
+                                  cmdline=lambda: ["python", "-m", "scripts.research.halfyear_gate1_run", "--execute"])
+        for memory in ({"valid": True, "minimum_gb": 8}, {"valid": False, "minimum_gb": None}):
+            with patch.object(driver.gate, "_sample_free_memory", return_value=memory), \
+                 patch.object(driver.gate, "_self_and_ancestors", return_value=set()), \
+                 patch.object(driver.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="")), \
+                 patch("psutil.process_iter", return_value=[process]):
+                self.assertFalse(driver.resource_snapshot()["satisfied"])
+
+
+class LauncherTest(unittest.TestCase):
+    def test_actual_fake_children_exit_zero_and_nonzero(self):
+        import sys
+        launcher = driver.REPO_ROOT / "scripts/research/halfyear_gate1_launch.ps1"
+        # Dot-source exposes only the generic child helper, never the driver's execute entry.
+        for code in (0, 7):
+            with temporary_directory() as tmp:
+                out = Path(tmp)
+                command = (f". '{launcher}'; $r = Invoke-HalfyearChild -Exe '{sys.executable}' "
+                           f"-Argv @('-c', 'import sys; print(123); sys.exit({code})') "
+                           f"-OutputDirectory '{out}' -Tree '{driver.REPO_ROOT}'; exit $r")
+                result = subprocess.run(["pwsh", "-NoProfile", "-Command", command],
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, code, result.stderr)
+                record = driver.read_json(out / "launcher.json")
+                self.assertEqual(record["child_exit_code"], code)
+                self.assertGreater(record["pid"], 0)
+                self.assertEqual(record["status"], "EXITED")
+                self.assertIn("123", (out / "stdout.log").read_text())
+
+    def test_absent_exit_code_is_incomplete(self):
+        launcher = driver.REPO_ROOT / "scripts/research/halfyear_gate1_launch.ps1"
+        with temporary_directory() as tmp:
+            command = (f". '{launcher}'; function Start-Process {{ $c = [pscustomobject]@{{Id=123; ExitCode=$null}}; "
+                       "$c | Add-Member ScriptMethod WaitForExit {}; $c | Add-Member ScriptMethod Refresh {}; $c }; "
+                       f"$r = Invoke-HalfyearChild -Exe 'fake' -Argv @('-c','pass') "
+                       f"-OutputDirectory '{tmp}' -Tree '{driver.REPO_ROOT}'; exit $r")
+            result = subprocess.run(["pwsh", "-NoProfile", "-Command", command], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            record = driver.read_json(Path(tmp) / "launcher.json")
+            self.assertIsNone(record["child_exit_code"])
+            self.assertEqual(record["status"], "INCOMPLETE")
