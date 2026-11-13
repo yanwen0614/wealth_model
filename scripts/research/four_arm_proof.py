@@ -129,6 +129,32 @@ def verify_contract(plan, fold, arm, root, code, identity, *, gate1=False):
     return relations
 
 
+def verify_union_source(root, arm, recomputed):
+    relative = f'{arm}/ledger.jsonl'
+    expected = (root / relative).resolve(strict=True)
+    original_entries = study.read_json(root / 'manifest.json')['files']
+    entries = {key.replace('\\', '/'): value for key, value in original_entries.items()}
+    study.require(len(entries) == len(original_entries), 'union manifest path alias collision')
+    for name in (relative, f'{arm}_union.json'):
+        path = (root / name).resolve(strict=True)
+        study.require(path.is_relative_to(root.resolve(strict=True)) and path.is_file() and
+                      entries.get(name) == study.sha(path), 'union source not manifest-bound: ' + name)
+    saved = study.read_json(root / f'{arm}_union.json')
+    normalized = []
+    for record in (recomputed, saved):
+        study.require(isinstance(record, dict) and isinstance(record.get('ledger'), str) and
+                      bool(record['ledger']), 'union ledger source missing/wrong type')
+        source = Path(record['ledger'])
+        study.require(source.is_absolute(), 'union ledger source must be absolute')
+        try:
+            same_source = source.resolve(strict=True) == expected and source.samefile(expected)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ValueError('union ledger source missing/invalid') from exc
+        study.require(same_source, 'union ledger source differs from manifest-bound ledger')
+        normalized.append({**record, 'ledger': str(expected)})
+    study.require(study.digest(normalized[0]) == study.digest(normalized[1]), 'raw union proof differs')
+
+
 def verify_raw(root, arm, identity, context, *, runtime):
     from backtest_core.io import ResultStore
 
@@ -157,7 +183,8 @@ def verify_raw(root, arm, identity, context, *, runtime):
     intents = intent_coverage(ledger, orders, trades, context['calendar'])
     study.require(intents['ok'], 'raw intent provenance failed')
     union = summarize_ledger(folder / 'ledger.jsonl')
-    study.require(union_ok(union) and union == study.read_json(root / f'{arm}_union.json'), 'raw union proof differs')
+    study.require(union_ok(union), 'raw union proof differs')
+    verify_union_source(root, arm, union)
     if arm in ('B', 'C', 'D'):
         events = read_rows(root, f'{arm}/policy_execution_trace.jsonl')
         updates = [r['update'] for r in events if r['kind'] == 'execution']

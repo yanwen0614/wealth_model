@@ -1,6 +1,6 @@
 # Agent Note: band10 四臂的逐折身份与完整汇总
 
-Status: implemented — 单折泛化、固定计划、引用及汇总代码具备；真实全折输入清单与执行证据尚未建立
+Status: implemented — 单折泛化、固定计划、引用及汇总代码具备；账户结论以各generation的完整证据为准
 
 ## Problem
 
@@ -36,6 +36,7 @@ Status: implemented — 单折泛化、固定计划、引用及汇总代码具�
   基准首末close、完整date/close曲线、n−1期数及242年化随报告保留，anchor和buffer不改变声明窗门槛；缺少取值或引用明确拒绝。
   汇总核对benchmark全身份/数值和excess，并使用受信重算值。F1只在精确外部manifest/c5范围内从已封存A报告取得旧基准，不改旧包也不新增通用旧版豁免。
 - union产物由ledger重算后独占写入；已有同名文件必须与重算对象相同才能复用，异值拒绝，禁止覆盖或仅因存在就跳过。
+  消费核验先绑定实际来源，再仅规范ledger路径拼写；其余字段精确比较，见[来源身份规则](../bug-fix/2026-11-14-four-arm-union-ledger-source.md)。
 - G-C关联要求同code、同日期且先发生的执行回报，以及真实捕获的episode/order/exit-leg映射。
   exit-leg来自实际方法调用上下文，不从ID字符串猜测；缺映射或关联不同腿的回报为UNKNOWN。
   quote和locked只作独立观测，不证明WAIT原因；没有lot/order锁定来源时T+1仍为UNKNOWN。
@@ -59,4 +60,4 @@ Status: implemented — 单折泛化、固定计划、引用及汇总代码具�
 
 本工具不证明源数据PIT、active WAL、跨折连续账户、正式税后预算或参数稳定性。
 计划的声明身份不等于实际输入已验证；每折执行仍必须完成实时身份、CPU契约、资源、内容锁和漂移检查。
-F1之外尚无本包真实账户结果；小fixture的分支覆盖不代表真实市场场景覆盖。
+小fixture的分支覆盖不代表真实市场场景覆盖；producer PASS与完整引用消费通过分别核验。
