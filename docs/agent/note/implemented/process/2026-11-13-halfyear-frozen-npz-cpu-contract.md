@@ -60,4 +60,5 @@ CPU 回放仍可能争用 CPU、内存和 IO；启动前采样不是持续调度
 guard 是受信冻结调用链上的 Python API 约束，不是任意代码的 CUDA/模型沙箱：
 不保证拦截刻意缓存的原函数、直接 native/ctypes CUDA 调用、自定义扩展或绕开这些入口的任意推理代码。
 实际受支持路径由 mini/mock 违规、恢复、设备探测和 tiny NPZ 两臂接线测试覆盖。
-真实 Z/UNC 文件长锁、活跃 WAL 消费兼容性和完整单折事件覆盖仍未验证。
+状态 DB consumer 使用不含 URI 元字符的绝对 drive access locator；canonical 路径用于内容身份和锁，消费前后校验映射。
+真实文件句柄锁已取得，drive locator 的独立极小只读查询已验证；完整 context、锁内 SQL/WAL 消费和单折事件覆盖仍未完成。

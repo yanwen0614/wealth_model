@@ -127,6 +127,30 @@ def validate_windows(identity, fold):
             require(declared[side] == getattr(fold, window + "_" + side), "window mismatch")
 
 
+def execution_path_bindings(args):
+    bindings = {}
+    for key, directory in (("raw_market_dir", True), ("index_dir", True), ("status_db", False)):
+        declared = getattr(args, key)
+        require(isinstance(declared, str) and bool(declared), "missing execution locator: " + key)
+        access = Path(os.path.abspath(declared))
+        if key == "status_db":
+            require((os.name != "nt" or re.match(r"^[A-Za-z]:[\\/]", str(access)) is not None)
+                    and not any(char in str(access) for char in ("?", "#", "%")),
+                    "legacy SQLite consumer requires an absolute drive locator without URI metacharacters",
+                    code="status_db_access_unsupported")
+        resolved = access.resolve(strict=True)
+        require(resolved.is_dir() if directory else resolved.is_file(), "invalid execution input: " + key)
+        bindings[key] = {"declared": declared, "access": str(access), "resolved": str(resolved)}
+    return bindings
+
+
+def assert_access_bindings(bindings):
+    for name, binding in bindings.items():
+        current = Path(binding["access"]).resolve(strict=True)
+        require(path_key(current) == path_key(binding["resolved"]),
+                f"execution access remapped: {name}: {binding['access']}", code="execution_access_drift")
+
+
 def validate_inputs(args):
     fold = get_fold_v2_for_protocol("F1", "half_year")
     root = Path(args.source_repo).resolve(strict=True)
@@ -185,14 +209,12 @@ def validate_inputs(args):
     require(hashes[str(checkpoint)] == meta["checkpoint_sha256"], "checkpoint SHA mismatch")
     require(hashes[str(identity_path)] == meta["train_identity_sha256"] ==
             nested["source_run_identity_sha256"], "run identity SHA mismatch")
-    execution_paths = {}
-    for key, directory in (("raw_market_dir", True), ("index_dir", True), ("status_db", False)):
-        path = Path(getattr(args, key)).resolve(strict=True)
-        require(path.is_dir() if directory else path.is_file(), "invalid execution input: " + key)
-        execution_paths[key] = str(path)
+    bindings = execution_path_bindings(args)
     return {"declarations": vars(args), "metadata": meta, "run_identity": identity,
             "source_repo": str(root), "preds": str(preds), "hashes": hashes,
-            "execution_paths": execution_paths,
+            "execution_paths": {name: binding["resolved"] for name, binding in bindings.items()},
+            "execution_access_paths": {name: binding["access"] for name, binding in bindings.items()},
+            "execution_path_bindings": bindings,
             "parquet": {"resolved": str(parquet), "size": parquet.stat().st_size,
                         "verification": "resolved_path_and_size_only_not_content_hash"}}
 
@@ -258,10 +280,12 @@ def ensure_frozen_code(code):
 
 
 def assert_unchanged(inputs, code):
+    assert_access_bindings(inputs.get("execution_path_bindings", {}))
     require(all(sha(path) == digest for path, digest in inputs["hashes"].items()), "input drift")
     require(Path(inputs["parquet"]["resolved"]).stat().st_size == inputs["parquet"]["size"],
             "parquet size drift")
     require(code_identity() == code, "execution code drift")
+    assert_access_bindings(inputs.get("execution_path_bindings", {}))
 
 
 def execution_file_identity(path, *, required):
@@ -280,7 +304,8 @@ def execution_file_identity(path, *, required):
     return {"path": str(path), "exists": True, "resolved": resolved, "sha256": digest}
 
 
-def execution_input_identity(args, codes):
+def execution_input_identity(args, codes, *, access_bindings=None):
+    assert_access_bindings(access_bindings or {})
     codes = sorted({str(code) for code in codes})
     require(bool(codes) and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", c) and ".." not in c
                                 for c in codes), "unsafe/unknown raw workset", code="execution_workset_unknown")
@@ -291,6 +316,7 @@ def execution_input_identity(args, codes):
     files = {str(p): {"required": True, **execution_file_identity(p, required=True)} for p in required}
     files.update({str(p): {"required": False, **execution_file_identity(p, required=False)} for p in optional})
     snapshot = {"state": "CONTENT_IDENTIFIED", "codes": codes, "files": files,
+                "access_bindings": access_bindings or {},
                 "scope": "all prediction codes; fresh empty accounts; index HS300; SQLite DB/WAL/journal",
                 "sqlite_shm": "coordination only; logical content resides in DB/WAL"}
     assert_execution_inputs(snapshot)
@@ -298,10 +324,12 @@ def execution_input_identity(args, codes):
 
 
 def assert_execution_inputs(snapshot):
+    assert_access_bindings(snapshot.get("access_bindings", {}))
     for name, original in snapshot["files"].items():
         current = execution_file_identity(name, required=False)
         expected = {key: value for key, value in original.items() if key != "required"}
         require(current == expected, f"changed/missing/new execution input: {name}", code="execution_input_drift")
+    assert_access_bindings(snapshot.get("access_bindings", {}))
 
 
 @contextmanager
@@ -684,10 +712,13 @@ def execute_cpu(args, out, inputs, code):
     require(resource["satisfied"], "resource gate rejected/unknown")
     active_guard()
     assert_unchanged(inputs, code)
-    runtime_args = argparse.Namespace(**{**vars(args), **inputs["execution_paths"]})
+    runtime_args = argparse.Namespace(**{**vars(args), **inputs["execution_access_paths"]})
+    identity_args = argparse.Namespace(**{**vars(args), **inputs["execution_paths"]})
+    bindings = inputs["execution_path_bindings"]
+    assert_access_bindings(bindings)
     cache = load_preds(inputs["preds"])
     active_guard()
-    execution_inputs = execution_input_identity(runtime_args, cache["codes"])
+    execution_inputs = execution_input_identity(identity_args, cache["codes"], access_bindings=bindings)
     execution_inputs["content_lock"] = "Windows GENERIC_READ / FILE_SHARE_READ; existing source files only"
     write_json(out / "execution_inputs.json", execution_inputs)
     with lock_execution_inputs(execution_inputs):
@@ -700,7 +731,9 @@ def execute_cpu(args, out, inputs, code):
 def execute_frozen(args, out, inputs, code, cache, runtime_args, execution_inputs):
     from scripts.research.neighborhood_validation import fee_kwargs, load_index
 
+    assert_access_bindings(execution_inputs["access_bindings"])
     index_dates, _ = load_index(runtime_args.index_dir, "000300.SH")
+    assert_access_bindings(execution_inputs["access_bindings"])
     signal_days, array_report = validate_arrays(cache, inputs["metadata"], index_dates)
     write_json(out / "arrays.json", array_report)
     evidence: dict[str, Any] = {}
@@ -710,7 +743,9 @@ def execute_frozen(args, out, inputs, code, cache, runtime_args, execution_input
         assert_unchanged(inputs, code)
         assert_execution_inputs(execution_inputs)
         # Rebuild: providers and states may contain lazy caches. No cross-arm state reuse.
+        assert_access_bindings(execution_inputs["access_bindings"])
         context = build_context(cache, runtime_args, index_dates)
+        assert_access_bindings(execution_inputs["access_bindings"])
         active_guard()
         assert_execution_inputs(execution_inputs)
         calendar = tuple(d.isoformat() for d in context.calendar)
@@ -736,9 +771,11 @@ def execute_frozen(args, out, inputs, code, cache, runtime_args, execution_input
                       stop_half=None, stop_full=None, board_cap=None,
                       ic_gate_window=None, ic_gate_min_ic=None, buy_budget_denominator="actual",
                       rank_universe_lookup=None, buy_eligible_lookup=None, **fee_kwargs("historical"))
+        assert_access_bindings(execution_inputs["access_bindings"])
         payloads[arm.name] = gate._run_arm(
             arm=arm, common=common, out_dir=out, start_exclusive=context.calendar[0],
             end_inclusive=context.evaluation_end)
+        assert_access_bindings(execution_inputs["access_bindings"])
         active_guard()
         assert_execution_inputs(execution_inputs)
     write_json(out / "execution_context.json", contexts)

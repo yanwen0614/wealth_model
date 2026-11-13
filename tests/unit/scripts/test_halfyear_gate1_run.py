@@ -110,6 +110,115 @@ class InputFixture(unittest.TestCase):
 
 
 class MetadataTest(InputFixture):
+    @unittest.skipUnless(os.name == "nt", "mapped Windows locator")
+    def check_mapped_status_context(self, remap=False):
+        access, canonical = r"Z:\fixture\status.db", Path(r"\\frozen-host\share\fixture\status.db")
+        target = [canonical]
+        self.argv[self.argv.index("--status-db") + 1] = access
+        resolve, is_file = Path.resolve, Path.is_file
+        def mapped(path, *args, **kwargs):
+            return target[0] if driver.path_key(path) == driver.path_key(access) else resolve(path, *args, **kwargs)
+        def exists(path):
+            return True if driver.path_key(path) == driver.path_key(canonical) else is_file(path)
+        captured = {}
+        def manifest(args, codes, **kwargs):
+            captured["identity"] = args.status_db
+            captured["bindings"] = kwargs.get("access_bindings", {})
+            return {"files": {}, "access_bindings": captured["bindings"]}
+        def context(cache, args, index_dates):
+            captured["consumer"] = args.status_db
+            if remap:
+                target[0] = Path(r"\\other-host\share\fixture\status.db")
+                return object()
+            raise RuntimeError("context captured")
+        out = self.root / "captured"
+        out.mkdir()
+        with patch.object(Path, "resolve", mapped), patch.object(Path, "is_file", exists):
+            inputs = self.validate()
+            with patch.object(driver, "resource_snapshot", return_value={"satisfied": True}), \
+                 patch.object(driver, "assert_unchanged"), patch.object(driver, "load_preds", return_value={"codes": ["AAA"]}), \
+                 patch.object(driver, "execution_input_identity", side_effect=manifest), \
+                 patch("scripts.research.neighborhood_validation.load_index", return_value=([], [])), \
+                 patch.object(driver, "validate_arrays", return_value=(tuple(self.meta["per_day_counts"]), {})), \
+                 patch.object(driver, "build_context", side_effect=context), \
+                 self.assertRaisesRegex(ValueError if remap else RuntimeError,
+                                        "execution_access_drift" if remap else "context captured"):
+                driver.execute(driver.parse_args(self.argv), out, inputs, {"execution_git_dirty": False})
+        self.assertEqual(captured["consumer"], access)
+        self.assertEqual(captured["identity"], str(canonical))
+        self.assertEqual(captured["bindings"]["status_db"],
+                         {"declared": access, "access": access, "resolved": str(canonical)})
+
+    def test_mapped_status_locator_reaches_context_but_manifest_uses_canonical(self):
+        self.check_mapped_status_context()
+
+    def test_remap_during_context_consumption_rejects_before_arm(self):
+        self.check_mapped_status_context(remap=True)
+
+    @unittest.skipUnless(os.name == "nt", "mapped Windows locator")
+    def test_access_remapping_rejects_even_without_content_change(self):
+        access = r"Z:\fixture\status.db"
+        bindings = {"status_db": {"declared": access, "access": access,
+                                  "resolved": r"\\frozen-host\share\fixture\status.db"}}
+        resolve = Path.resolve
+        def remapped(path, *args, **kwargs):
+            return (Path(r"\\other-host\share\fixture\status.db")
+                    if driver.path_key(path) == driver.path_key(access) else resolve(path, *args, **kwargs))
+        with patch.object(Path, "resolve", remapped), self.assertRaisesRegex(ValueError, "execution_access_drift"):
+            driver.assert_execution_inputs({"files": {}, "access_bindings": bindings})
+        target = [Path(bindings["status_db"]["resolved"])]
+        canonical = str(target[0])
+        fingerprint = {"path": canonical, "exists": True, "resolved": driver.path_key(canonical), "sha256": "same"}
+        def dynamic(path, *args, **kwargs):
+            return target[0] if driver.path_key(path) == driver.path_key(access) else resolve(path, *args, **kwargs)
+        def consume(*args, **kwargs):
+            target[0] = Path(r"\\other-host\share\fixture\status.db")
+            return dict(fingerprint)
+        with patch.object(Path, "resolve", dynamic), patch.object(driver, "execution_file_identity", side_effect=consume), \
+             self.assertRaisesRegex(ValueError, "execution_access_drift"):
+            driver.assert_execution_inputs({"files": {canonical: {"required": True, **fingerprint}}, "access_bindings": bindings})
+
+    @unittest.skipUnless(os.name == "nt", "legacy Windows SQLite locator")
+    def test_unsupported_status_locators_reject_before_resolving_them(self):
+        for locator in (r"\\server\share\status.db", str(self.root / "unsafe#name.db"), str(self.root / "unsafe%20.db")):
+            self.argv[self.argv.index("--status-db") + 1] = locator
+            resolve = Path.resolve
+            def checked(path, *args, _locator=locator, _resolve=resolve, **kwargs):
+                if driver.path_key(path) == driver.path_key(_locator):
+                    self.fail("unsupported SQLite locator must fail before filesystem resolution")
+                return _resolve(path, *args, **kwargs)
+            with self.subTest(locator=locator), patch.object(Path, "resolve", checked), \
+                 self.assertRaisesRegex(ValueError, "status_db_access_unsupported"):
+                self.validate()
+
+    def test_existing_sqlite_ro_loader_accepts_local_access_locator(self):
+        import sqlite3
+        from datetime import date
+
+        from backtest.cnn_adapter.ca.raw_execution_states import load_st_roster
+
+        folder = self.root / "sqlite access spaces"
+        folder.mkdir()
+        database = folder / "status.db"
+        connection = sqlite3.connect(database)
+        try:
+            connection.execute("create table history_status (证券代码 text,交易日期 integer,是否ST integer,是否停牌 integer)")
+            connection.execute("insert into history_status values ('AAA',20201009,0,0)")
+            connection.commit()
+        finally:
+            connection.close()
+        bindings = driver.execution_path_bindings(SimpleNamespace(status_db=str(database),
+                                   raw_market_dir=str(self.root), index_dir=str(self.root)))
+        access = bindings["status_db"]["access"]
+        original_hash = driver.sha(database)
+        with patch("backtest.cnn_adapter.ca.raw_execution_states.sqlite3.connect", wraps=sqlite3.connect) as connect:
+            roster = load_st_roster(access, codes=["AAA"], start=date(2020, 10, 9), end=date(2020, 10, 9))
+        self.assertEqual(roster.row_count, 1)
+        self.assertEqual(roster.covered_codes, frozenset({"AAA"}))
+        self.assertEqual(connect.call_args.args[0], f"file:{Path(access).as_posix()}?mode=ro")
+        self.assertIs(connect.call_args.kwargs["uri"], True)
+        self.assertEqual(driver.sha(database), original_hash)
+
     def test_caught_cpu_contract_violation_cannot_become_pass(self):
         import torch
         model = torch.nn.Linear(1, 1)
