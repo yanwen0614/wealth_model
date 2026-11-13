@@ -18,9 +18,9 @@ Status: proposed — 记录两套分批实现的差异与现有退化证据的�
 | `entry_band` 默认 | **10** | **100** |
 | `cash_reserve` 默认 | **0.005** | **0.0** |
 | `continuity` 字段 | 有（`BatchedPolicy.continuity`） | 无 |
-| 预算口径 | 十槽预算，**不预估当日卖出回款**（保守） | 纯状态机骨架，`note_issue` 只记账、推进只由 `on_update` 的 FILL/TERMINAL 驱动（`batched_v2.py:1227-1247`） |
+| 预算口径 | 十槽预算，**不预估当日卖出回款**（保守） | `filled` / `settled` 分别由成交及终态回报更新；发单记账、资格取消等状态变化另按各自路径发生（`batched_v2.py:180-196,203-273,374-376,1065-1068,1227-1247`） |
 | 持仓事实来源 | 策略侧 episode 记账 + `AccountView` | **只来自 core**（`AccountSnapshot`/`AccountView`） |
-| 零单语义 | 未区分 | `ZeroRequestKind` 三态（已达标/未达标/无资格）显式区分 |
+| 零单语义 | 未区分 | 当前实现为 `ZeroRequestKind.COMPLETE/WAIT` 两态及原因字段（`batched_v2.py:55-67,379-393`）；计划要求的场景区分尚缺逐事件证据，不得宣称三态已实现或已验证 |
 | 服务链路 | 预注册 §8.7 指定的 `staged_policy_sweep.py` | `gate1_run.py` 的退化门；新四臂拟用 |
 
 两者是**并列的独立实现**，`batched_v2.py` docstring 明确写「另开文件：`batched_order_strategy.py` 服务 D0 旧链路……语义已冻结」。旧类的身份一直是明确的：`staged_policy_sweep.py:53` 导入 `BatchedOrderStrategy`，`:445` 构造 `BatchedOrderStrategy(adapter, policy)`；其 `policy` 侧的 `continuity` 键与默认值 `exit_rank=20`/`entry_band=10`/`cash_reserve=0.005` 共同构成旁证。D0 旧族**已经跑过** 8 折 16+3（`logs/walkforward/F1..F8/staged_backtest.json` 存在），未跑的是 v2 / half_year 协议。
@@ -65,14 +65,14 @@ Status: proposed — 记录两套分批实现的差异与现有退化证据的�
 | 角色 | 实现 | 归档/旧名 |
 |---|---|---|
 | A（比较基线） | 现有 target 策略，`strategy_factory=None`（`target_size=100, sell_buffer=500`） | 旧名 `A_baseline_v2`（expanding F10 的 target 基线，非本实验的 A） |
-| A_deg / G（退化等价臂） | `BatchedPolicyV2(tranches=1, exit_tranches=1, ...)` | 旧名 `B_degenerate_tranches1` |
+| A_deg / G（本轮准备的退化等价臂） | `BatchedPolicyV2(entry_band=10, tranches=1, exit_tranches=1, ...)`，完整显式参数见 protocol note | 旧名 `B_degenerate_tranches1` |
 
 ### 等价门要求（未运行验证）
 
 - 工厂真实签名是 `strategy_factory(request)`（`StrategyBuildRequest`）；返回策略或 `StrategyBuildResult`。`orders_for` 使用的同一策略实例，其 `on_update` 必须实际收到每个应订阅事件。迟绑定 `_DelegateObserver`（`gate1_run.py:377-390`）是现有接线方式之一；要求是初始化次序正确（runner 先调工厂（`runner.py:489`）、后 `_assemble_observer`（`runner.py:540`））、不漏订阅、不接错实例、不重复投递。
 - 显式 `portfolio_top_n=100`；公司行动开启时把同一 `ExecutionOccupancy` 传入；observer 顺序固定 占用 → extra → ledger（`runner.py:256-281`）；`on_update` 异常 fail-closed。
 - `duplicate_event_count == 0`、`stale_snapshot_count == 0` 与事件覆盖是**待实测要求**；gate1 单折的 0 不能当作新实验的既得结论。
-- 新实验的 A/A_deg 须同折、同冻结快照、同执行上下文（拟先做 F1 单折准备，见 protocol note）。
+- 本轮仅准备 F1 的 A target vs A_deg（`entry_band=10`），须同折、同冻结快照、同执行上下文。band100 保留为未来开发四臂提案，不纳入本轮执行轴；band10 结果不能自动继承至 band100，须重新评估覆盖（见 protocol note）。
 
 引用退化证据必须绑定 code/file SHA、policy/执行上下文、preds/checkpoint/数据、fold/协议，以及 `slots>0` 且 candidate 非空的实际事件覆盖；实质变化需重新评估覆盖，而不是把证据一次判为永久有效或一律失效。`tranches>1` 不能借退化 PASS 宣称分批语义通过。逐日 NAV 位模式、成交多重集、意图、自检与三 scope 并集要求见 protocol note；历史 half_year `backtest.json` / `summary.json` 不含逐日 NAV 或逐笔成交数组，只能作诊断。
 
@@ -87,6 +87,6 @@ Status: proposed — 记录两套分批实现的差异与现有退化证据的�
 ## Consequences
 
 - 两分支已合入 main：`feat/staged-v2-param` @ `a0c0429` → merge `9745dc8`；`feat/holding-period-tax-v2` @ `58d789b` → merge `3ad7ed5`（与当前 `feat/holding-period-tax` 分支不是同一条，不作清理判决）。
-- 新四臂的 half_year 退化（G-A）当前 0 折；G-C 的三态只在内存状态/计数、无逐事件落盘，须新增观察落盘才可逐事件核验，当前仅有弱代理。
+- 新四臂的 half_year 退化（G-A）当前 0 折；G-C 当前实现为 COMPLETE/WAIT 两态及原因字段，计划要求的场景区分尚缺逐事件证据，不得宣称三态已实现或已验证。须新增观察落盘才可逐事件核验，当前仅有弱代理。
 - pretax 与 20% stress 都是代理，不关闭正式 #1 的真实税后资金预算；真实目标门槛仍适用。
 - 任何引用 gate1 PASS 的论述必须限定为 `batched_v2.BatchedOrdersStrategy` + `BatchedPolicyV2`、expanding F10 单折、`entry_band=10`。
