@@ -1,6 +1,6 @@
 # Agent Note: 第一门资源门与 F10 待启动清单
 
-Status: implemented — 门禁与待启动清单已落地；真实重跑未启动
+Status: implemented — 旧 gate1 资源门已落地，expanding F10 真实退化重跑已 PASS；仅覆盖该折及固定政策
 
 ## Problem
 
@@ -57,8 +57,8 @@ B.2 的候选集断言是三态且证据完整才通过：`band_equivalence()` �
 GPU/内存」的窗口。因此：**真实重跑必须由主会话统一排定重任务专用时段（所有者交接），
 不得靠脚本采样自行判定可以抢资源。** 门禁是「不要明知故犯」的最低证据要求，不是调度器。
 
-待启动清单（命令全文、产物路径、判活方式、通过判据、已知限制）见
-`docs/agent/gate1-f10-pending-start-20261111.md`。
+执行清单（命令全文、判活方式、通过判据、已知限制及 F10 完成结果）见
+[F10 执行清单](../../../gate1-f10-pending-start-20261111.md)。
 
 ## Alternatives considered
 
@@ -91,7 +91,7 @@ GPU/内存」的窗口。因此：**真实重跑必须由主会话统一排定�
   「A 无工厂 / B 工厂为 `batched_degenerate` / B `policy` 存在 / B `policy_counters` 存在」
   四项全真，任一不成立即 FAIL。缺了这条，`ArmSpec` 漏传 factory 时两臂会跑同一策略、
   比对「完全一致」，产出空转 PASS（2026-11-11 首次真实运行即发生，已修）。
-- 首折 F10 已通过（126 日 NAV 逐位一致、162/162 成交一致、B.2 全 126 日 pass、
-  身份自证通过）。结果与复跑命令见 `docs/agent/gate1-f10-pending-start-20261111.md`
-  §6.5；产物在 `logs/gate1/`（不入库）。
+- expanding F10 已通过（126 日 NAV 逐位一致、162/162 成交一致、B.2 全 126 日 pass、
+  身份自证通过）。结果见 [F10 执行清单 §6.5](../../../gate1-f10-pending-start-20261111.md#65-首次执行结果f102026-11-11)；
+  产物原件位于 `D:\code\cnn_wt_batch\logs\gate1\`，归档位于 `D:\code\cnn_evidence\gate1_f10_20261111\`。
 - 本门通过只覆盖单折，不代表十折、跨 fold handoff 或四臂通过。

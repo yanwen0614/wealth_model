@@ -83,7 +83,8 @@ F1沿用原引用检查，显式execute后按A→B→C→D串行；新树的代�
 F2–F10须提供 `--study-plan`、本折 `--gate1-reference` 及 `--gate1-manifest-sha256`。
 默认只读复用本折G-A的完整A，运行B→C→D；显式 `--replay-a` 必须与54次账户计划一致。
 不支持band100或任意输出根；产物分别位于 `tmp/four_arm/<generation>` 与 `tmp/four_arm_launch/<generation>`。
-冻结范围、五项政策计数及费用/场景覆盖定义见[band10 执行 note](../../docs/agent/note/proposed/feature/2026-11-13-four-arm-band10-run.md)。
+冻结范围、五项政策计数及费用/场景覆盖定义见[band10 执行 note](../../docs/agent/note/implemented/feature/2026-11-13-four-arm-band10-run.md)。
+固定F1真实四臂已完成，结果见[完整报告](../../docs/research/halfyear_four_arm_f1_band10_20261114.md)；采集完整不等于收入验收，D本折超额为负，G-C未观察场景仍未验证。
 
 `four_arm_study.py plan --input <descriptor.json> --generation <new>` 只生成固定计划，
 `summary --input <index.json> --generation <new>` 只读40格证据；均不启动账户，产物仅 `tmp/four_arm_study/<new>`。

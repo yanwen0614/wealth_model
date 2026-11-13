@@ -1,13 +1,13 @@
 # Agent Note: 固定 F1 band10 开发四臂
 
-Status: proposed — 用户授权开发与冻结审查后串行真实运行；四臂结果尚未产出
+Status: implemented — 固定 F1/band10 四臂已完成；runtime QG PASS限本次证据完整性，D经济判据#2 FAIL
 
 ## Problem
 
-[四臂开发协议](2026-11-13-batched-four-arm-dev-protocol.md)保留 band100 的未来提案，
+[四臂开发协议](../../proposed/feature/2026-11-13-batched-four-arm-dev-protocol.md)保留 band100 的未来提案，
 已关闭的 G-A 仅覆盖 F1/band10。需要在明确的身份范围内运行四臂，并保留原第二至四门的可计算证据。
 
-## Proposal
+## Decision
 
 - 首轮固定 F1/v2/half_year/band10：A 为默认 target，target_size=100、sell_buffer=500。
 - B 为买 3 批/卖 1 批；C 买 1 批/卖 2 批；D 买 3 批/卖 2 批。
@@ -34,3 +34,10 @@ Status: proposed — 用户授权开发与冻结审查后串行真实运行；�
 这是已消费历史窗口上的开发比较，不是干净样本外结论；全部四臂同时报告，不按 test 择优。
 原四臂 E.2–E.4 没有归零敏感性步骤；未计算时明确标出，不伪装为通过。
 总体账面 6/10、归零 5/10；formal_actual=false，正式税后预算未关闭。consumer/seed/wheel 不是本路径的依赖。
+
+## Verification
+
+执行SHA `c5bb8e3`，成功generation `f1_band10_four_arm_c5bb8e3_exec_20261114_retry1`，owner child19752/exit0。
+四臂各118日主窗、3日buffer；三scope观测并集峰10、超限0。runtime QG通过136,933项断言，校验child22628/exit0。
+E.2仅F1采集完成、E.3仅F1观测状态通过、E.4仅F1成本披露完成；zero-request场景未出现，G-C仍NOT_VERIFIED。
+完整结果、费用、身份差异及归档见[结果报告](../../../../research/halfyear_four_arm_f1_band10_20261114.md)。

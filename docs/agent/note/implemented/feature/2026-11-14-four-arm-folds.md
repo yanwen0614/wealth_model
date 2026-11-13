@@ -4,7 +4,7 @@ Status: implemented — 单折泛化、固定计划、引用及汇总代码具�
 
 ## Problem
 
-[F1 band10 路径](../../proposed/feature/2026-11-13-four-arm-band10-run.md)的退化证据仅属于 F1。
+[F1 band10 路径](2026-11-13-four-arm-band10-run.md)的退化证据仅属于 F1。
 将其直接推广到其余折，会混用预测、训练窗口、行情代码集合和执行 context。
 单折结果也不能代表十折完整表现或参数稳定性。
 
