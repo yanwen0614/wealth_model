@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import stat
@@ -306,6 +307,15 @@ def _source_path(value: Any) -> Path:
     return (path if path.is_absolute() else ROOT / path).resolve()
 
 
+def _parquet_identity_view(declared: dict) -> dict:
+    """Normalize only the path; preserve every other declared field and its type."""
+    try:
+        canonical = os.path.normcase(str(_source_path(declared.get("path"))))
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"cannot normalize parquet identity path: {exc}") from exc
+    return {**declared, "path": canonical}
+
+
 def _inference_source(cfg: dict, rid: dict, meta: dict) -> dict:
     declared = rid.get("parquet")
     if not isinstance(declared, dict):
@@ -414,7 +424,8 @@ def validate_parent(parent: dict, *, snapshot: str, fold: dict) -> tuple[dict, d
         _equal(preprocessing.get(key), value, f"preprocessing.{key}")
     if not isinstance(rid.get("parquet"), dict) or not rid["parquet"].get("path"):
         raise ValueError("run identity must declare source parquet identity")
-    record["shared_identity"] = {"preprocessing": preprocessing, "parquet": rid["parquet"]}
+    record["shared_identity"] = {"preprocessing": preprocessing,
+                                  "parquet": _parquet_identity_view(rid["parquet"])}
     _equal({key: sha256(path) for key, path in paths.items()}, hashes,
            "parent files changed during validation")
     return canonical, record
@@ -430,6 +441,7 @@ def ensemble(manifest: dict, *, root: Path, generation: str) -> Path:
     source = manifest.get("input_manifest")
     if not isinstance(source, dict) or not isinstance(source.get("parquet_identity"), dict):
         raise TypeError("study input_manifest requires declared parquet_identity")
+    study_input_identity = _parquet_identity_view(source["parquet_identity"])
     parents = manifest["parents"]
     if len(parents) != 3 or {p["seed"] for p in parents} != set(SEEDS):
         raise ValueError("exactly three unique fixed seed parents required")
@@ -439,11 +451,12 @@ def ensemble(manifest: dict, *, root: Path, generation: str) -> Path:
         array, record = validate_parent(parent, snapshot=snapshot, fold=fold)
         record["npz_physical_identity"] = physical_sources[parent["seed"]]
         arrays[parent["seed"]] = array
-        _equal(record["shared_identity"]["parquet"], source["parquet_identity"],
+        _equal(_canonical_json(record["shared_identity"]["parquet"]), _canonical_json(study_input_identity),
                "study input parquet identity")
         records.append(record)
     for record in records[1:]:
-        _equal(record["shared_identity"], records[0]["shared_identity"], "parent shared identity")
+        _equal(_canonical_json(record["shared_identity"]), _canonical_json(records[0]["shared_identity"]),
+               "parent shared identity")
     _equal(_npz_sources(parents), physical_sources, "physical NPZ sources changed during validation")
     result, key_hash = mean_predictions(arrays)
     meta = {"kind": "seed_ensemble", "parents": records, "snapshot": snapshot,

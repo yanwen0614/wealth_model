@@ -277,6 +277,71 @@ class StudyTest(unittest.TestCase):
         out = study.ensemble(manifest, root=self.root, generation="source-alias")
         self.assertTrue((out / "COMPLETE.json").is_file())
 
+    def set_parent_source_identity(self, parent, **changes):
+        self.edit_parent(parent, "run_identity", lambda r: r["parquet"].update(changes))
+        digest = parent["hashes"]["run_identity"]
+        def update_meta(meta):
+            meta["train_identity_sha256"] = digest
+            meta["train_identity"]["source_run_identity_sha256"] = digest
+        self.edit_parent(parent, "meta", update_meta)
+
+    def test_study_absolute_parent_relative_source_identity_allowed(self):
+        manifest = self.fixtures()
+        manifest["input_manifest"]["parquet_identity"]["path"] = str(study.ROOT / "fixture.parquet")
+        original = copy.deepcopy(manifest)
+        result = study.ensemble(manifest, root=self.root, generation="study-absolute")
+        meta = study.read_json(result / "preds_meta.json")
+        self.assertEqual(manifest, original)
+        self.assertEqual(meta["study_manifest"], original)
+        self.assertEqual(meta["parents"][0]["inference_source_binding"]["training_declaration"]["path"],
+                         "fixture.parquet")
+
+    def test_study_relative_parent_absolute_source_identity_allowed(self):
+        manifest = self.fixtures()
+        absolute = str(study.ROOT / "fixture.parquet")
+        for parent in manifest["parents"]:
+            self.set_parent_source_identity(parent, path=absolute)
+        original = copy.deepcopy(manifest)
+        result = study.ensemble(manifest, root=self.root, generation="parents-absolute")
+        meta = study.read_json(result / "preds_meta.json")
+        self.assertEqual(manifest, original)
+        self.assertEqual(meta["study_manifest"]["input_manifest"]["parquet_identity"]["path"], "fixture.parquet")
+        self.assertTrue(all(p["inference_source_binding"]["training_declaration"]["path"] == absolute
+                            for p in meta["parents"]))
+
+    def test_mixed_parent_source_aliases_allowed_without_modifying_input_files(self):
+        manifest = self.fixtures()
+        aliases = (str(study.ROOT / "fixture.parquet"), "relative/../fixture.parquet", "fixture.parquet")
+        for parent, alias in zip(manifest["parents"], aliases):
+            self.set_parent_source_identity(parent, path=alias)
+        hashes = [{k: study.sha256(Path(p[k])) for k in p["hashes"]} for p in manifest["parents"]]
+        result = study.ensemble(manifest, root=self.root, generation="mixed-aliases")
+        self.assertTrue((result / "COMPLETE.json").is_file())
+        self.assertEqual(hashes, [{k: study.sha256(Path(p[k])) for k in p["hashes"]} for p in manifest["parents"]])
+
+    def test_source_identity_other_fields_and_canonical_path_stay_strict(self):
+        manifest = self.fixtures()
+        for parent in manifest["parents"]:
+            self.set_parent_source_identity(parent, sha256="a" * 64)
+        declared = manifest["input_manifest"]["parquet_identity"]
+        declared["sha256"] = "a" * 64
+        study.ensemble(manifest, root=self.root, generation="same-full-declaration")
+        changes = ({"path": str(study.ROOT / "other.parquet")}, {"size": 2},
+                   {"mtime_ns": 3}, {"mtime_ns": 2.0}, {"sha256": "b" * 64}, {"row_count": 7})
+        for index, update in enumerate(changes):
+            bad = copy.deepcopy(manifest)
+            bad["input_manifest"]["parquet_identity"].update(update)
+            with self.subTest(update=update), self.assertRaisesRegex(ValueError, "study input parquet identity"):
+                study.ensemble(bad, root=self.root, generation=f"identity-conflict-{index}")
+
+    def test_source_identity_normalization_unknown_is_explicitly_rejected(self):
+        for bad in ({}, {"path": None}, {"path": ""}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "parquet access path"):
+                study._parquet_identity_view(bad)
+        with patch.object(study, "_source_path", side_effect=OSError("mapping unknown")):
+            with self.assertRaisesRegex(ValueError, "cannot normalize parquet identity path"):
+                study._parquet_identity_view({"path": "unresolved.parquet", "size": 1})
+
     def test_all_parents_coherently_different_source_still_rejected_by_study(self):
         manifest = self.fixtures()
         for parent in manifest["parents"]:
