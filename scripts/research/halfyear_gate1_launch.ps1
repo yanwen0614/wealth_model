@@ -16,8 +16,11 @@ function Invoke-HalfyearChild {
     $record = [ordered]@{ argv = $Argv; executable = $Exe; start = [DateTimeOffset]::UtcNow.ToString('o') }
     $child = $null
     $oldPath = $env:PYTHONPATH
+    $oldCudaVisible = $env:CUDA_VISIBLE_DEVICES
     try {
         $env:PYTHONPATH = $Tree
+        $env:CUDA_VISIBLE_DEVICES = '-1'
+        $record.environment = @{ PYTHONPATH = $Tree; CUDA_VISIBLE_DEVICES = '-1' }
         # Start-Process concatenates ArgumentList; quote each literal argument for Windows CRT.
         $quoted = foreach ($arg in $Argv) {
             '"' + ([regex]::Replace(([regex]::Replace($arg, '(\\*)"', '$1$1\"')), '(\\+)$', '$1$1')) + '"'
@@ -41,6 +44,7 @@ function Invoke-HalfyearChild {
         $record.error = $_.Exception.Message
     } finally {
         $env:PYTHONPATH = $oldPath
+        $env:CUDA_VISIBLE_DEVICES = $oldCudaVisible
         $path = Join-Path $OutputDirectory 'launcher.json'
         $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew)
         try {

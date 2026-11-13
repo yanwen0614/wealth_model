@@ -20,6 +20,9 @@ Status: implemented — 门禁与待启动清单已落地；真实重跑未启�
 
 ## Decision
 
+本 note 的资源规则适用于旧 `gate1_run.py`；新 halfyear 固定 NPZ 入口的独立 CPU 契约见
+[CPU 回放资源 note](2026-11-13-halfyear-frozen-npz-cpu-contract.md)，不改变本入口的门禁。
+
 资源门三条并列条件，**全部为「实证满足」才放行；未知一律不通过（fail-closed）**：
 
 | 条件 | 通过口径 |

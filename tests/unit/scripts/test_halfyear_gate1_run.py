@@ -110,6 +110,31 @@ class InputFixture(unittest.TestCase):
 
 
 class MetadataTest(InputFixture):
+    def test_caught_cpu_contract_violation_cannot_become_pass(self):
+        import torch
+        model = torch.nn.Linear(1, 1)
+        attempts = {"cuda": lambda: torch.cuda.init(), "forward": lambda: model.forward(torch.ones(1)),
+                    "loader": lambda: torch.load("never_open_this.pth")}
+        for name, invoke in attempts.items():
+            def attempted_execute(*_, _invoke=invoke):
+                try:
+                    _invoke()
+                except ValueError:
+                    pass
+                return {"verdict": "PASS", "completion": "COMPLETE"}
+            argv = self.argv + ["--execute"]
+            argv[argv.index("--generation") + 1] = "sticky_" + name
+            with patch.object(driver, "REPO_ROOT", self.root), \
+                 patch.object(driver, "code_identity", return_value={"execution_git_dirty": False}), \
+                 patch.object(driver, "assert_unchanged"), patch.object(driver, "execute_cpu", side_effect=attempted_execute):
+                self.assertEqual(driver.main(argv), 1)
+            out = self.root / "tmp/halfyear_gate1" / ("sticky_" + name)
+            verdict = driver.read_json(out / "verdict.json")
+            self.assertEqual(verdict["error_code"], "cpu_contract_violation")
+            self.assertEqual(verdict["verdict"], "ERROR")
+            evidence = driver.read_json(out / "cpu_contract.json")
+            self.assertTrue(evidence["violations"])
+            self.assertTrue(evidence["restored"])
     def test_loaded_core_mismatch_stops_before_resources_or_runner(self):
         actual_root, identity = driver.REPO_ROOT, driver.code_identity
         shadow = self.root / "inert_core.py"
@@ -657,6 +682,9 @@ class MiniCompareTest(unittest.TestCase):
 class ExecuteWiringTest(InputFixture):
     def test_two_fresh_contexts_and_fixed_common_kwargs(self):
         from datetime import date
+
+        import numpy as np
+        import torch
         contexts, requests, strategies = [], [], []
         days = ("2020-10-09", "2021-03-31")
         calendar = tuple(date.fromisoformat(d) for d in
@@ -695,6 +723,9 @@ class ExecuteWiringTest(InputFixture):
                         "policy": policy, "policy_counters": {"strategy_counters": built.strategy.counters}}
             return {"strategy_factory": None, "config_hash": "default"}
 
+        np.savez(self.preds, dates=np.array(days, dtype="datetime64[D]"), codes=np.array(["AAA", "AAA"]),
+                 exp_ret=np.array([1.0, 2.0]), true_ret=np.array([np.nan, 1.0]))
+        self.meta["preds_sha256"] = driver.sha(self.preds)
         inputs = self.validate()
         for filename in ("AAA.parquet", "000300.SH.parquet"):
             (self.root / filename).write_bytes(b"tiny execution input")
@@ -702,9 +733,9 @@ class ExecuteWiringTest(InputFixture):
         out.mkdir()
         args = driver.parse_args(self.argv)
         with patch.object(driver, "resource_snapshot", return_value={"satisfied": True}), \
-             patch.object(driver, "assert_unchanged"), patch.object(driver, "load_preds", return_value={"codes": ["AAA"]}), \
-             patch("scripts.research.neighborhood_validation.load_index", return_value=([], [])), \
-             patch.object(driver, "validate_arrays", return_value=(days, {})), \
+             patch.object(driver, "assert_unchanged"), patch.object(driver, "load_preds", wraps=driver.load_preds), \
+             patch("scripts.research.neighborhood_validation.load_index", return_value=(np.array(days, dtype="datetime64[D]"), [1, 1])), \
+             patch.object(torch, "load") as model_loader, patch.object(torch.nn.Module, "_call_impl") as model_forward, \
              patch.object(driver, "build_context", side_effect=context), \
              patch.object(driver.gate, "_run_arm", side_effect=arm) as runner, \
              patch.object(driver.gate, "_ranking_closure", return_value=lambda _: ("AAA",)), \
@@ -713,6 +744,12 @@ class ExecuteWiringTest(InputFixture):
             code = {"execution_git_dirty": False}
             result = driver.execute(args, out, inputs, code)
             self.assertEqual(runner.call_count, 2)
+            cpu_evidence = driver.read_json(out / "cpu_contract.json")
+            self.assertTrue(cpu_evidence["established"])
+            self.assertTrue(cpu_evidence["restored"])
+            self.assertEqual(cpu_evidence["violations"], [])
+            model_loader.assert_not_called()
+            model_forward.assert_not_called()
             for counter in ("duplicate_event_count", "stale_snapshot_count"):
                 def bad_arm(_counter=counter, **kwargs):
                     payload = arm(**kwargs)
@@ -888,20 +925,205 @@ class ResourceTest(unittest.TestCase):
                     driver.assert_unchanged(inputs, {"head": "a"})
 
     def test_compute_app_query_failure_is_unknown(self):
-        with patch.object(driver.gate, "_sample_free_memory", return_value={"valid": True, "minimum_gb": 8}), \
-             patch.object(driver.subprocess, "run", return_value=SimpleNamespace(returncode=1, stdout="")):
-            with self.assertRaisesRegex(ValueError, "unknown"):
-                driver.resource_snapshot()
+        with driver.CpuReplayGuard(), \
+             patch.object(driver.gate, "_sample_free_memory", return_value={"valid": True, "minimum_gb": 8}), \
+             patch.object(driver.subprocess, "run", return_value=SimpleNamespace(returncode=1, stdout="", stderr="query failed")), \
+             patch("psutil.process_iter", return_value=[]):
+            snapshot = driver.resource_snapshot()
+            self.assertTrue(snapshot["satisfied"])
+            self.assertEqual(snapshot["gpu_diagnostic"]["parse_status"], "unknown")
+            self.assertEqual(snapshot["gpu_diagnostic"]["returncode"], 1)
+            self.assertEqual(snapshot["gpu_diagnostic"]["idle_assessment"], "NOT_ASSESSED")
 
     def test_new_entrypoint_competes_and_unknown_memory_rejects(self):
         process = SimpleNamespace(pid=123, info={"name": "python.exe"},
                                   cmdline=lambda: ["python", "-m", "scripts.research.halfyear_gate1_run", "--execute"])
         for memory in ({"valid": True, "minimum_gb": 8}, {"valid": False, "minimum_gb": None}):
-            with patch.object(driver.gate, "_sample_free_memory", return_value=memory), \
+            with driver.CpuReplayGuard(), patch.object(driver.gate, "_sample_free_memory", return_value=memory), \
                  patch.object(driver.gate, "_self_and_ancestors", return_value=set()), \
-                 patch.object(driver.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="")), \
+                 patch.object(driver.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")), \
                  patch("psutil.process_iter", return_value=[process]):
                 self.assertFalse(driver.resource_snapshot()["satisfied"])
+
+
+class CpuContractTest(unittest.TestCase):
+    def guard(self):
+        from scripts.research.halfyear_cpu_contract import CpuReplayGuard
+        return CpuReplayGuard()
+
+    def test_cpu_context_hides_cuda_allows_probe_and_restores(self):
+        import torch
+        old_env = os.environ.get("CUDA_VISIBLE_DEVICES")
+        old_init, old_forward = torch.cuda._lazy_init, torch.nn.Linear.forward
+        with self.guard() as guard:
+            self.assertEqual(os.environ["CUDA_VISIBLE_DEVICES"], "-1")
+            self.assertFalse(torch.cuda.is_available())
+            self.assertEqual(torch.ones(1).device.type, "cpu")
+            self.assertEqual(guard.report()["execution_backend"], "cpu")
+        self.assertEqual(os.environ.get("CUDA_VISIBLE_DEVICES"), old_env)
+        self.assertIs(torch.cuda._lazy_init, old_init)
+        self.assertIs(torch.nn.Linear.forward, old_forward)
+
+    def test_caught_cuda_attempt_stays_fatal(self):
+        import torch
+        with self.assertRaisesRegex(ValueError, "cpu_contract_violation"):
+            with self.guard() as guard:
+                try:
+                    torch.cuda.init()
+                except ValueError:
+                    pass
+                self.assertTrue(guard.report()["violations"])
+
+    def test_caught_model_forward_and_loader_stay_fatal(self):
+        import torch
+        model = torch.nn.Linear(1, 1)
+        for invoke in (lambda: model.forward(torch.ones(1)), lambda: torch.load("never_open_this.pth")):
+            with self.subTest(invoke=invoke), self.assertRaisesRegex(ValueError, "cpu_contract_violation"):
+                with self.guard():
+                    try:
+                        invoke()
+                    except ValueError:
+                        pass
+
+    def test_supported_cuda_paths_are_blocked_without_native_initialization(self):
+        import torch
+        tensor, model = torch.ones(1), torch.nn.Linear(1, 1)
+        calls = (lambda: torch.cuda._lazy_init(), lambda: tensor.cuda(), lambda: tensor.to("cuda"),
+                 lambda: model.cuda(), lambda: model.to(torch.device("cuda:0")),
+                 lambda: torch.empty(1, device="cuda"), lambda: torch.tensor([1], device="cuda"),
+                 lambda: torch.zeros_like(tensor, device="cuda"))
+        for invoke in calls:
+            with self.subTest(invoke=invoke), patch.object(torch._C, "_cuda_init") as native:
+                with self.assertRaisesRegex(ValueError, "cpu_contract_violation"):
+                    with self.guard() as guard:
+                        try:
+                            invoke()
+                        except ValueError:
+                            pass
+                        self.assertTrue(guard.report()["violations"])
+                native.assert_not_called()
+        self.assertFalse(torch.cuda.is_initialized())
+
+    def test_existing_cuda_initialization_rejected_and_state_restored(self):
+        import torch
+        original = torch.cuda._lazy_init
+        old_env = os.environ.get("CUDA_VISIBLE_DEVICES")
+        guard = self.guard()
+        with patch.object(torch.cuda, "is_initialized", return_value=True), \
+             self.assertRaisesRegex(ValueError, "already initialized"):
+            with guard:
+                self.fail("initialized CUDA cannot enter CPU replay")
+        self.assertFalse(guard.established)
+        self.assertTrue(guard.restored)
+        self.assertEqual(os.environ.get("CUDA_VISIBLE_DEVICES"), old_env)
+        self.assertIs(torch.cuda._lazy_init, original)
+
+    def test_new_model_class_and_late_loader_import_are_guarded_and_restored(self):
+        from types import ModuleType
+        from unittest.mock import Mock
+
+        import torch
+        fake: Any = ModuleType("scripts.eval_bins_mapping")
+        original = Mock(name="evaluate_original")
+        fake.evaluate = original
+        model_class = None
+        with self.assertRaisesRegex(ValueError, "cpu_contract_violation"):
+            with self.guard():
+                class Model(torch.nn.Module):
+                    def forward(self, value):
+                        return value
+                model_class = Model
+                with patch.dict(sys.modules, {"scripts.eval_bins_mapping": fake}):
+                    loaded = __import__("scripts.eval_bins_mapping", fromlist=["evaluate"])
+                    try:
+                        loaded.evaluate()
+                    except ValueError:
+                        pass
+        original.assert_not_called()
+        self.assertIs(fake.evaluate, original)
+        assert model_class is not None
+        self.assertEqual(model_class().forward("restored"), "restored")
+
+    def test_cpu_resources_accept_gpu_records_without_idle_claim(self):
+        lines = "\n".join(f"{n}, explorer.exe" for n in range(15)) + "\n2144, [Insufficient Permissions]\n19336, [Insufficient Permissions]\n"
+        with self.guard() as guard, patch.object(driver.gate, "_sample_free_memory", return_value={"valid": True, "minimum_gb": 8}), \
+             patch.object(driver.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=lines, stderr="raw warning")), \
+             patch("psutil.process_iter", return_value=[]):
+            result = driver.resource_snapshot()
+            self.assertTrue(result["satisfied"])
+            diagnostic = result["gpu_diagnostic"]
+            self.assertEqual(diagnostic["raw_stdout"], lines)
+            self.assertEqual(diagnostic["raw_stderr"], "raw warning")
+            self.assertEqual(len(diagnostic["records"]), 17)
+            self.assertEqual(sum(r["name_permission_restricted"] for r in diagnostic["records"]), 2)
+            self.assertEqual(diagnostic["idle_assessment"], "NOT_ASSESSED")
+            self.assertEqual(guard.report()["gpu_diagnostic"], diagnostic)
+
+    def test_gpu_diagnostic_unknown_does_not_replace_cpu_guard(self):
+        timeout = subprocess.TimeoutExpired("nvidia-smi", 20, output=b"\xffpartial", stderr=b"timeout warning")
+        for reply in (SimpleNamespace(returncode=0, stdout="unparseable", stderr=""), OSError("no query executable"), timeout):
+            with self.guard(), patch.object(driver.gate, "_sample_free_memory", return_value={"valid": True, "minimum_gb": 8}), \
+                 patch.object(driver.subprocess, "run", side_effect=reply if isinstance(reply, Exception) else None,
+                              return_value=reply), patch("psutil.process_iter", return_value=[]):
+                result = driver.resource_snapshot()
+                self.assertTrue(result["satisfied"])
+                self.assertEqual(result["gpu_diagnostic"]["parse_status"], "unknown")
+                if reply is timeout:
+                    self.assertEqual(result["gpu_diagnostic"]["raw_stdout_bytes_hex"], b"\xffpartial".hex())
+                    self.assertEqual(result["gpu_diagnostic"]["error"]["type"], "TimeoutExpired")
+        with self.assertRaisesRegex(ValueError, "guard is not active"):
+            driver.resource_snapshot()
+
+    def test_memory_and_process_unknown_remain_blocking(self):
+        from unittest.mock import Mock
+
+        import psutil
+        memories = ({}, {"valid": False, "minimum_gb": None}, {"valid": True, "minimum_gb": float("nan")},
+                    {"valid": True, "minimum_gb": float("inf")}, {"valid": True, "minimum_gb": 3.99})
+        for memory in memories:
+            with self.subTest(memory=memory), self.guard(), \
+                 patch.object(driver.gate, "_sample_free_memory", return_value=memory), \
+                 patch.object(driver, "gpu_diagnostic", return_value={"parse_status": "unknown"}), \
+                 patch("psutil.process_iter", return_value=[]):
+                self.assertFalse(driver.resource_snapshot()["satisfied"])
+        for command in ([], psutil.AccessDenied(123)):
+            process = SimpleNamespace(pid=123, info={"name": "python.exe"},
+                                      cmdline=Mock(side_effect=command if isinstance(command, Exception) else None,
+                                                   return_value=command))
+            with self.guard(), patch.object(driver.gate, "_sample_free_memory", return_value={"valid": True, "minimum_gb": 8}), \
+                 patch.object(driver.gate, "_self_and_ancestors", return_value=set()), \
+                 patch.object(driver, "gpu_diagnostic", return_value={"parse_status": "unknown"}), \
+                 patch("psutil.process_iter", return_value=[process]), self.assertRaisesRegex(ValueError, "unknown"):
+                driver.resource_snapshot()
+
+    def test_guard_precedes_config_import_in_fresh_child(self):
+        code = ("import sys\nfrom scripts.research import halfyear_gate1_run as d\n"
+                "assert 'config.defaults' not in sys.modules\nwith d.CpuReplayGuard() as g:\n"
+                " import config.defaults as c\n assert c._BASE_CONFIG['DEVICE']=='cpu'\n"
+                " import scripts.research.walkforward_eval as w\n assert w.eval_mod.evaluate.__name__=='blocked'\n"
+                " assert g.probes>0\nprint('CPU_BEFORE_CONFIG')")
+        result = subprocess.run([sys.executable, "-c", code], cwd=driver.REPO_ROOT,
+                                env={**os.environ, "CUDA_VISIBLE_DEVICES": "-1", "PYTHONDONTWRITEBYTECODE": "1"},
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CPU_BEFORE_CONFIG", result.stdout)
+
+    def test_default_cuda_device_and_guard_tampering_are_sticky(self):
+        import torch
+        for attempt in (lambda: torch.set_default_device("cuda"),
+                        lambda: torch.set_default_tensor_type("torch.cuda.FloatTensor")):
+            with self.assertRaisesRegex(ValueError, "cpu_contract_violation"):
+                with self.guard():
+                    try:
+                        attempt()
+                    except ValueError:
+                        pass
+        with self.assertRaisesRegex(ValueError, "guard_patch_changed"):
+            with self.guard():
+                torch.cuda._lazy_init = lambda: None
+        with patch.object(torch.cuda, "_lazy_init", None), self.assertRaisesRegex(ValueError, "unsupported guard API"):
+            with self.guard():
+                self.fail("unavailable guard API cannot enter replay")
 
 
 class LauncherTest(unittest.TestCase):
@@ -912,9 +1134,10 @@ class LauncherTest(unittest.TestCase):
         for code in (0, 7):
             with temporary_directory() as tmp:
                 out = Path(tmp)
-                command = (f". '{launcher}'; $r = Invoke-HalfyearChild -Exe '{sys.executable}' "
-                           f"-Argv @('-c', 'import sys; print(123); sys.exit({code})') "
-                           f"-OutputDirectory '{out}' -Tree '{driver.REPO_ROOT}'; exit $r")
+                child_code = f'import os,sys; print(123); print(os.environ.get("CUDA_VISIBLE_DEVICES")); sys.exit({code})'
+                command = (f". '{launcher}'; $env:CUDA_VISIBLE_DEVICES='0,1'; $r = Invoke-HalfyearChild -Exe '{sys.executable}' "
+                           f"-Argv @('-c', '{child_code}') -OutputDirectory '{out}' -Tree '{driver.REPO_ROOT}'; "
+                           "if ($env:CUDA_VISIBLE_DEVICES -ne '0,1') { exit 99 }; exit $r")
                 result = subprocess.run(["pwsh", "-NoProfile", "-Command", command],
                                         capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, code, result.stderr)
@@ -923,6 +1146,8 @@ class LauncherTest(unittest.TestCase):
                 self.assertGreater(record["pid"], 0)
                 self.assertEqual(record["status"], "EXITED")
                 self.assertIn("123", (out / "stdout.log").read_text())
+                self.assertIn("-1", (out / "stdout.log").read_text())
+                self.assertEqual(record["environment"]["CUDA_VISIBLE_DEVICES"], "-1")
 
     def test_absent_exit_code_is_incomplete(self):
         launcher = driver.REPO_ROOT / "scripts/research/halfyear_gate1_launch.ps1"

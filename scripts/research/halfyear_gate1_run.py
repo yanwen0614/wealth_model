@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import ntpath
 import os
 import re
@@ -17,12 +18,14 @@ from typing import Any
 from scripts.research import gate1_run as gate
 from scripts.research.c3_union_from_ledger import summarize_ledger
 from scripts.research.gate1_compare import load_jsonl, occupied_codes_at_decision
+from scripts.research.halfyear_cpu_contract import CONTRACT, CpuReplayGuard, active_guard
 from scripts.research.walkforward_folds_v2 import get_fold_v2_for_protocol
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ARMS = ("A", "A_deg")
 CODE_FILES = (
     "scripts/research/halfyear_gate1_run.py", "scripts/research/gate1_run.py",
+    "scripts/research/halfyear_cpu_contract.py",
     "scripts/research/halfyear_gate1_launch.ps1",
     "scripts/research/gate1_compare.py", "scripts/research/c3_union_from_ledger.py",
     "scripts/research/walkforward_eval.py", "backtest/cnn_adapter/runner.py",
@@ -211,7 +214,7 @@ def code_identity():
             "core_installed_sources": sources, "core_wheels": wheels,
             "core_loaded_origin": loaded_core_identity(package, sources),
             "dependency_versions": {name: version(name) for name in
-                                    ("backtest-core", "numpy", "pandas", "pyarrow", "pydantic")}}
+                                    ("backtest-core", "numpy", "pandas", "pyarrow", "pydantic", "torch")}}
 
 
 def loaded_core_identity(package, sources):
@@ -334,16 +337,54 @@ def lock_execution_inputs(snapshot):
             close(handle)
 
 
+def gpu_diagnostic():
+    command = ["nvidia-smi", "--query-compute-apps=pid,process_name", "--format=csv,noheader,nounits"]
+    result: dict[str, Any] = {"role": "diagnostic_only", "command": command, "returncode": None,
+              "raw_stdout": "", "raw_stderr": "", "error": None, "records": [],
+              "raw_stdout_bytes_hex": None, "raw_stderr_bytes_hex": None,
+              "parse_status": "unknown", "parse_error": None, "idle_assessment": "NOT_ASSESSED"}
+    def retain_stream(target, value):
+        if isinstance(value, bytes):
+            result[target + "_bytes_hex"] = value.hex()
+            value = value.decode("utf-8", errors="replace")
+        result[target] = value
+    try:
+        query = subprocess.run(command, capture_output=True, text=False, timeout=20, check=False)
+        result["returncode"] = query.returncode
+        retain_stream("raw_stdout", query.stdout)
+        retain_stream("raw_stderr", query.stderr)
+        if query.returncode != 0:
+            result["error"] = {"type": "QueryReturnCode", "message": f"nvidia-smi exited {query.returncode}"}
+    except (OSError, subprocess.SubprocessError) as exc:
+        result["error"] = {"type": type(exc).__name__, "message": str(exc)}
+        for source, target in (("stdout", "raw_stdout"), ("stderr", "raw_stderr")):
+            partial = getattr(exc, source, None)
+            if partial is not None:
+                retain_stream(target, partial)
+        return result
+    lines = [line.strip() for line in result["raw_stdout"].splitlines() if line.strip()]
+    for line in lines:
+        pair = line.split(",", 1)
+        if len(pair) != 2 or not pair[0].strip().isascii() or not pair[0].strip().isdigit() or not pair[1].strip():
+            result["parse_error"] = f"unrecognized record: {line}"
+            return result
+        result["records"].append({"pid": int(pair[0]), "process_name": pair[1].strip(),
+                                  "name_permission_restricted": "insufficient permissions" in pair[1].lower()})
+    if query.returncode == 0:
+        result["parse_status"] = "parsed"
+    return result
+
+
 def resource_snapshot():
-    # Do not inherit legacy _gpu_state's failed compute-app query -> empty-list behavior.
+    guard = active_guard()
     memory = gate._sample_free_memory()
-    apps = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,process_name",
-                           "--format=csv,noheader,nounits"],
-                          capture_output=True, text=True, timeout=20, check=False)
-    require(apps.returncode == 0, "GPU compute-app query unknown")
-    lines = [line.strip() for line in apps.stdout.splitlines() if line.strip()]
-    require(all(len(line.split(",")) == 2 and line.split(",")[0].strip().isdigit()
-                for line in lines), "GPU compute-app output unknown")
+    minimum = memory.get("minimum_gb")
+    memory_ok = (memory.get("valid") is True and isinstance(minimum, (int, float))
+                 and not isinstance(minimum, bool) and math.isfinite(minimum) and minimum >= gate.MIN_FREE_GB)
+    memory = {key: ([str(v) if isinstance(v, float) and not math.isfinite(v) else v for v in value]
+                    if key == "readings_gb" else value) for key, value in memory.items()}
+    gpu = gpu_diagnostic()
+    guard.gpu_diagnostic = gpu
     import psutil
 
     excluded = gate._self_and_ancestors()
@@ -366,9 +407,10 @@ def resource_snapshot():
         command = " ".join(argv).replace("\\", "/")
         if any(marker in command for marker in markers):
             competitors.append({"pid": process.pid, "argv": argv})
-    return {"memory": memory, "gpu_compute_apps": lines, "competitors": competitors,
-            "satisfied": bool(memory["valid"] and memory["minimum_gb"] >= gate.MIN_FREE_GB
-                              and not lines and not competitors)}
+    guard.assert_clean()
+    return {**CONTRACT, "cpu_guard_established": guard.established, "memory": memory,
+            "gpu_diagnostic": gpu, "competitors": competitors,
+            "satisfied": bool(memory_ok and not competitors)}
 
 
 def load_preds(path):
@@ -625,12 +667,26 @@ def build_context(cache, args, index_dates):
 
 def execute(args, out, inputs, code):
     ensure_frozen_code(code)
+    guard = CpuReplayGuard()
+    try:
+        with guard:
+            result = execute_cpu(args, out, inputs, code)
+            guard.assert_clean()
+            return {**result, "cpu_contract_state": "ENFORCED"}
+    finally:
+        write_json(out / "cpu_contract.json", guard.report())
+
+
+def execute_cpu(args, out, inputs, code):
+    active_guard()
     resource = resource_snapshot()
     write_json(out / "resource.json", resource)
     require(resource["satisfied"], "resource gate rejected/unknown")
+    active_guard()
     assert_unchanged(inputs, code)
     runtime_args = argparse.Namespace(**{**vars(args), **inputs["execution_paths"]})
     cache = load_preds(inputs["preds"])
+    active_guard()
     execution_inputs = execution_input_identity(runtime_args, cache["codes"])
     execution_inputs["content_lock"] = "Windows GENERIC_READ / FILE_SHARE_READ; existing source files only"
     write_json(out / "execution_inputs.json", execution_inputs)
@@ -650,10 +706,12 @@ def execute_frozen(args, out, inputs, code, cache, runtime_args, execution_input
     evidence: dict[str, Any] = {}
     payloads, contexts = {}, {}
     for arm in (gate.ArmSpec("A"), gate.ArmSpec("A_deg", captured_factory(evidence))):
+        active_guard()
         assert_unchanged(inputs, code)
         assert_execution_inputs(execution_inputs)
         # Rebuild: providers and states may contain lazy caches. No cross-arm state reuse.
         context = build_context(cache, runtime_args, index_dates)
+        active_guard()
         assert_execution_inputs(execution_inputs)
         calendar = tuple(d.isoformat() for d in context.calendar)
         require(tuple(d for d in calendar if signal_days[0] <= d <= signal_days[-1]) == signal_days,
@@ -681,6 +739,7 @@ def execute_frozen(args, out, inputs, code, cache, runtime_args, execution_input
         payloads[arm.name] = gate._run_arm(
             arm=arm, common=common, out_dir=out, start_exclusive=context.calendar[0],
             end_inclusive=context.evaluation_end)
+        active_guard()
         assert_execution_inputs(execution_inputs)
     write_json(out / "execution_context.json", contexts)
     counters = ((payloads["A_deg"].get("policy_counters") or {}).get("strategy_counters") or {})
@@ -708,7 +767,7 @@ def main(argv=None):
     try:
         write_json(out / "plan.json", {"arguments": vars(args), "fold": get_fold_v2_for_protocol(
             "F1", "half_year").as_dict(), "arms": list(ARMS), "completion": "INCOMPLETE",
-            "mode": "execute" if args.execute else "dry-run",
+            "mode": "execute" if args.execute else "dry-run", "execution_contract": CONTRACT,
             "common": {"price_basis": "raw", "fee_mode": "historical", "corporate_actions": True,
                        "tax_policy": "pretax", "initial_capital": 1_000_000, "terminal_buffer_days": 3,
                        "terminal_strategy": "ExitOnlyStrategy", "target_size": 100, "sell_buffer": 500},
@@ -718,11 +777,13 @@ def main(argv=None):
         code = code_identity()
         write_json(out / "code_identity.json", code)
         result = execute(args, out, inputs, code) if args.execute else {
-            "verdict": "DRY_RUN_VALIDATED", "execution_input_state": "NOT_FROZEN_WORKSET_NOT_LOADED"}
+            "verdict": "DRY_RUN_VALIDATED", "execution_input_state": "NOT_FROZEN_WORKSET_NOT_LOADED",
+            "cpu_contract_state": "NOT_ESTABLISHED_DRY_RUN"}
         assert_unchanged(inputs, code)
     except Exception as exc:  # noqa: BLE001 -- preserve partial evidence; never synthesize PASS
         result = {"verdict": "ERROR", "completion": "INCOMPLETE", "error_type": type(exc).__name__,
                   "error_code": getattr(exc, "code", "execution_error"), "error": str(exc)}
+    result = {**CONTRACT, **result}
     write_json(out / "verdict.json", result)
     write_json(out / "manifest.json", {"files": {str(p.relative_to(out)): sha(p)
                for p in sorted(out.rglob("*")) if p.is_file()}})
