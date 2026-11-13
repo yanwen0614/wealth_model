@@ -25,7 +25,8 @@ ARMS = ('A', 'B', 'C', 'D')
 DRIVER_FILES = ('scripts/research/four_arm_run.py', 'scripts/research/four_arm_evidence.py',
                 'scripts/research/four_arm_launch.ps1', 'scripts/research/four_arm_study.py',
                 'scripts/research/four_arm_reference.py', 'scripts/research/four_arm_scenarios.py',
-                'scripts/research/four_arm_reports.py', 'scripts/research/four_arm_proof.py')
+                'scripts/research/four_arm_reports.py', 'scripts/research/four_arm_proof.py',
+                'scripts/research/four_arm_benchmark.py', 'backtest/engine.py')
 REFERENCE = Path('D:/code/cnn_evidence/halfyear_gate1_f1_20261113')
 REFERENCE_GENERATION = 'f1_gate1_exec_6dbdf52_20261113_102527_d439e8c5'
 PARAMETERS = {'B': (3, 1), 'C': (1, 2), 'D': (3, 2)}
@@ -323,6 +324,10 @@ def execute_locked(args, out, inputs, code, cache, runtime, workset, reference):
     frozen.write_json(out / 'arrays.json', arrays)
     window = inputs['metadata']['declared_window']
     benchmark = benchmark_window(index_dates, index_close, window['start'], window['end'])
+    if reference.get('study_plan'):
+        from scripts.research.four_arm_benchmark import trusted_benchmark
+        benchmark = trusted_benchmark(reference['study_plan'], args.fold)
+        frozen.write_json(out / 'benchmark_preflight.json', benchmark)
     prior_file = ((Path(reference['root']) / 'execution_context.json')
                   if reference.get('status') == 'BOUND_PER_FOLD_BAND10' else
                   REFERENCE / ('source/tmp/halfyear_gate1/' + REFERENCE_GENERATION + '/execution_context.json'))
@@ -439,6 +444,10 @@ def main(argv=None):
             plan = request_plan(args, inputs, code, 'four_arm')
             from scripts.research.four_arm_proof import capture_sources
             capture_sources(out, code)
+            from scripts.research.four_arm_benchmark import capture_benchmark
+            capture_benchmark(plan, out)
+            benchmark_path = Path(plan['descriptor']['benchmark']['snapshot_path']).resolve()
+            inputs['hashes'][str(benchmark_path)] = plan['descriptor']['benchmark']['source_sha256']
             inputs['hashes'][str(Path(args.study_plan).resolve())] = frozen.sha(args.study_plan)
             frozen.require(args.gate1_reference and args.gate1_manifest_sha256, 'per-fold G-A reference required')
             reference = bind_reference(args.gate1_reference, args.gate1_manifest_sha256,

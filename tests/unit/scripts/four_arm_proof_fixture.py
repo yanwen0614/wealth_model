@@ -23,7 +23,28 @@ def seal(root):
     return {'root': str(root), 'manifest_sha256': study.sha(root / 'manifest.json')}
 
 
-def build_arm(root, arm, context, days, *, main_navs=None, buffer_navs=None):
+def bind_index_snapshot(source, base, rows):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    original = base / 'index_source/000300.SH.parquet'
+    snapshot = base / 'index_frozen/000300.SH.parquet'
+    original.parent.mkdir()
+    snapshot.parent.mkdir()
+    pq.write_table(pa.Table.from_pylist([{'kline_time': datetime.fromisoformat(day), 'close': close}
+                                       for day, close in rows]), original)
+    with original.open('rb') as reader, snapshot.open('xb') as writer:
+        writer.write(reader.read())
+    old = source['benchmark']['source_path']
+    shared = source['source_identity']
+    del shared['files'][old]
+    shared['files'][str(original)] = {'exists': True, 'sha256': study.sha(original)}
+    for fold, paths in shared['fold_files'].items():
+        shared['fold_files'][fold] = sorted([p for p in paths if p != old] + [str(original)])
+    source['benchmark'] = {'symbol': '000300.SH', 'source_path': str(original),
+        'source_sha256': study.sha(original), 'snapshot_path': str(snapshot), 'snapshot_sha256': study.sha(snapshot)}
+
+
+def build_arm(root, arm, context, days, *, main_navs=None, buffer_navs=None, benchmark=None):
     from backtest_core.contracts import EventStatus, Side, TradeEvent
     from backtest_core.contracts.result import EvaluationResult, MetricMethodology
     from backtest_core.evaluation import evaluate_account
@@ -31,6 +52,8 @@ def build_arm(root, arm, context, days, *, main_navs=None, buffer_navs=None):
 
     from backtest.cnn_adapter.execution_ledger import raw_trade_record
     from scripts.research.c3_union_from_ledger import summarize_ledger
+    if benchmark is None:
+        raise ValueError('fixture requires an independent bound benchmark')
     execution = datetime.fromisoformat(days[0]).replace(hour=9, tzinfo=UTC)
     trade = TradeEvent(execution - timedelta(days=1), execution, 'AAA', Side.BUY,
         100, 1.0, 1.0, 100.0, 5.0, 0.0, .01, 0.0, .1, EventStatus.FILLED, None)
@@ -44,8 +67,8 @@ def build_arm(root, arm, context, days, *, main_navs=None, buffer_navs=None):
              {**sub, 'phase': 'terminal', 'sequence_no': 12, 'status': 'filled'}]
     for row in rows:
         row['event_id'] = 'event_' + str(row['sequence_no'])
-    main_navs = [1_000_000., 1_000_000.] if main_navs is None else list(main_navs)
-    buffer_navs = [1_000_000.] * 3 if buffer_navs is None else list(buffer_navs)
+    main_navs = [1_000_000.] * len(days) if main_navs is None else list(main_navs)
+    buffer_navs = [1_000_000.] * (len(context['calendar']) - len(days) - 1) if buffer_navs is None else list(buffer_navs)
     values = dict(zip(context['calendar'], [1_000_000., *main_navs, *buffer_navs], strict=True))
     snapshots = [{'date': d, 'nav': values[d], 'gross_cash_dividends_paid': 0.,
                   'withheld_cash_dividends_paid': 0.} for d in context['calendar']]
@@ -70,7 +93,7 @@ def build_arm(root, arm, context, days, *, main_navs=None, buffer_navs=None):
     put(root, f'{arm}_union.json', union)
     annual = (1 + metrics['total_return']) ** (242 / (len(days) - 1)) - 1
     report = {**valid_report(), **metrics, 'arm': arm, 'data_fingerprint': 'fixture',
-              'annual': annual, 'excess': annual + .1, 'benchmark': {'annual': -.1},
+              'annual': annual, 'excess': annual - benchmark['annual'], 'benchmark': benchmark,
               'periods': len(days) - 1, 'annualization_days': 242}
     report['costs_main'] = {'filled_event_count': 1, 'totals': {k: raw[k] for k in
         ('amount', 'commission', 'stamp_tax', 'transfer_fee', 'slippage_cost')}}
@@ -87,12 +110,17 @@ def build_arm(root, arm, context, days, *, main_navs=None, buffer_navs=None):
     return runtime
 
 
-def complete_generations(base, *, main_navs=None, buffer_navs=None):
+def complete_generations(base, *, main_navs=None, buffer_navs=None, main_days=None, buffer_days=None, index_rows=None):
+    from scripts.research.four_arm_benchmark import capture_benchmark, trusted_benchmark
     source = descriptor()
-    plan = study.make_plan(source)
     fold = 'F2'
-    days = ['2021-04-01', '2021-04-02']
-    context = {'calendar': ['2021-03-31', *days, '2021-04-05', '2021-04-06', '2021-04-07'],
+    days = ['2021-04-01', '2021-04-02'] if main_days is None else main_days
+    buffer_days = ['2021-04-05', '2021-04-06', '2021-04-07'] if buffer_days is None else buffer_days
+    rows = [(days[0], 100.), (days[-1], 100 * .9 ** ((len(days)-1)/242))] if index_rows is None else index_rows
+    bind_index_snapshot(source, base, rows)
+    plan = study.make_plan(source)
+    benchmark = trusted_benchmark(plan, fold)
+    context = {'calendar': ['2021-03-31', *days, *buffer_days],
                'period_id': fold, 'evaluation_end': days[-1]}
     entry = source['inputs'][fold]
     identity = {'metadata': {'fold': fold, 'per_day_counts': {d: 1 for d in days}},
@@ -106,6 +134,7 @@ def complete_generations(base, *, main_navs=None, buffer_navs=None):
     ga.mkdir()
     four.mkdir()
     for root, stage in ((ga, 'gate1'), (four, 'four_arm')):
+        capture_benchmark(plan, root)
         put(root, 'study_plan.json', plan)
         put(root, 'input_identity.json', identity)
         put(root, 'code_identity.json', code)
@@ -117,14 +146,14 @@ def complete_generations(base, *, main_navs=None, buffer_navs=None):
         put(root, 'verdict.json', {'verdict': 'PASS', 'completion': 'COMPLETE',
             'runtime_identity_ok': True, 'comparison_ok': True})
         put(root, 'comparison.json', {'ok': True})
-    deg = build_arm(ga, 'A_deg', context, days, main_navs=main_navs, buffer_navs=buffer_navs)
-    build_arm(ga, 'A', context, days, main_navs=main_navs, buffer_navs=buffer_navs)
+    deg = build_arm(ga, 'A_deg', context, days, main_navs=main_navs, buffer_navs=buffer_navs, benchmark=benchmark)
+    build_arm(ga, 'A', context, days, main_navs=main_navs, buffer_navs=buffer_navs, benchmark=benchmark)
     put(ga, 'runtime_identity.json', {'identity_ok': True, 'A_deg': deg})
     put(ga, 'execution_context.json', {'A': context, 'A_deg': context})
     put(ga, 'candidate_evidence.jsonl', [{'date': d, 'occupied': [], 'slots': 10,
                                        'ranking100': ['AAA', 'BBB']} for d in days], lines=True)
     ga_ref = seal(ga)
-    runtime = build_arm(four, 'B', context, days, main_navs=main_navs, buffer_navs=buffer_navs)
+    runtime = build_arm(four, 'B', context, days, main_navs=main_navs, buffer_navs=buffer_navs, benchmark=benchmark)
     put(four, 'runtime_identity.json', {'B': runtime})
     put(four, 'execution_context.json', {'A': context, 'B': context})
     put(four, 'gate1_reference.json', {**ga_ref, 'fold': fold, 'plan_sha256': plan['plan_sha256']})

@@ -56,6 +56,8 @@ def read_bound_reports(plan, references, *, visited=frozenset()):
         required |= required_files(arm, gate1=is_gate1)
         if fold == 'F1':
             required.discard('study_plan.json')
+            required.discard('benchmark_reference.json')
+            required.discard('benchmark_source/000300.SH.parquet')
             if plan['descriptor']['f1_coverage'] is None:
                 required.add('F1_EXACT_SOURCE_COVERAGE_PIN')
         # A reused from G-A is linked by a separately pinned immutable reference, never copied.
@@ -121,7 +123,7 @@ def read_bound_reports(plan, references, *, visited=frozenset()):
         report['union'] = study.read_json(root / f'{arm}_union.json')
         runtime = study.read_json(root / 'runtime_identity.json').get(arm, {})
         report.update(verify_raw(root, arm, identity, contexts[arm], runtime=runtime))
-        verified_metrics = verify_report_totals(root, arm, report, identity, contexts[arm])
+        verified_metrics = verify_report_totals(root, arm, report, identity, contexts[arm], plan=plan)
         report['declared_metrics'] = {k: report[k] for k in verified_metrics}
         report.update(verified_metrics)
         report['proof_verified'] = True

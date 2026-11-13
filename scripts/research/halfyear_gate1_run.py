@@ -36,6 +36,7 @@ CODE_FILES = (
     "scripts/research/four_arm_reference.py", "scripts/research/four_arm_scenarios.py",
     "scripts/research/four_arm_reports.py", "scripts/research/walkforward_folds_v2.py",
     "scripts/research/four_arm_proof.py",
+    "scripts/research/four_arm_benchmark.py", "backtest/engine.py",
     "scripts/research/walkforward_folds.py", "scripts/research/neighborhood_validation.py",
 )
 SCOPES = ("scope_row_post_state", "scope_all_states_pre_post", "scope_daily_decision")
@@ -746,10 +747,14 @@ def execute_frozen(args, out, inputs, code, cache, runtime_args, execution_input
     index_dates, _ = load_index(runtime_args.index_dir, "000300.SH")
     assert_access_bindings(execution_inputs["access_bindings"])
     signal_days, array_report = validate_arrays(cache, inputs["metadata"], index_dates)
+    trusted_value = None
     if getattr(args, "study_plan", None):
+        from scripts.research.four_arm_benchmark import trusted_benchmark
         from scripts.research.four_arm_reference import bind_sources
-        from scripts.research.four_arm_study import read_json
-        bind_sources(read_json(args.study_plan), args.fold, execution_inputs)
+        runtime_plan = read_json(args.study_plan)
+        bind_sources(runtime_plan, args.fold, execution_inputs)
+        trusted_value = trusted_benchmark(runtime_plan, args.fold)
+        write_json(out / 'benchmark_preflight.json', trusted_value)
     write_json(out / "arrays.json", array_report)
     evidence: dict[str, Any] = {}
     payloads, contexts = {}, {}
@@ -812,11 +817,7 @@ def execute_frozen(args, out, inputs, code, cache, runtime_args, execution_input
     checks = check_outputs(out, comparison, signal_days, contexts["A"]["calendar"], ranking)
     if getattr(args, "study_plan", None):
         from scripts.research.four_arm_run import arm_report
-        from scripts.research.neighborhood_validation import load_index
-        from scripts.research.walkforward_eval import benchmark_window
-        index_dates, index_close = load_index(runtime_args.index_dir, "000300.SH")
-        window = inputs["metadata"]["declared_window"]
-        benchmark = benchmark_window(index_dates, index_close, window["start"], window["end"])
+        benchmark = trusted_value
         report = arm_report("A", out, payloads["A"], signal_days, contexts["A"]["calendar"], benchmark)
         write_json(out / "A_report.json", report)
         from scripts.research.four_arm_proof import write_candidates
@@ -857,6 +858,10 @@ def main(argv=None):
             inputs['hashes'][str(Path(args.study_plan).resolve())] = sha(args.study_plan)
             from scripts.research.four_arm_proof import capture_sources
             capture_sources(out, code)
+            from scripts.research.four_arm_benchmark import capture_benchmark
+            capture_benchmark(study_plan, out)
+            benchmark_path = Path(study_plan['descriptor']['benchmark']['snapshot_path']).resolve()
+            inputs['hashes'][str(benchmark_path)] = study_plan['descriptor']['benchmark']['source_sha256']
         write_json(out / "input_identity.json", inputs)
         result = execute(args, out, inputs, code) if args.execute else {
             "verdict": "DRY_RUN_VALIDATED", "execution_input_state": "NOT_FROZEN_WORKSET_NOT_LOADED",

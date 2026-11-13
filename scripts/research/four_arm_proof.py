@@ -12,6 +12,7 @@ CONSUMED_FILES = frozenset(['scripts/research/' + p for p in F1_FILES] +
     ['backtest/cnn_adapter/' + p for p in F1_ADAPTER] + ['scripts/research/' + p for p in
     ('four_arm_study.py', 'four_arm_reference.py', 'four_arm_reports.py', 'four_arm_scenarios.py',
      'four_arm_proof.py', 'walkforward_folds_v2.py', 'walkforward_folds.py', 'neighborhood_validation.py')])
+CONSUMED_FILES = CONSUMED_FILES | {'scripts/research/four_arm_benchmark.py', 'backtest/engine.py'}
 
 
 def source_blob(head, path):
@@ -68,6 +69,7 @@ def capture_sources(out, code):
 
 def required_files(arm, *, gate1=False):
     names = {'plan.json', 'study_plan.json', 'runtime_identity.json', 'comparison.json'}
+    names |= {'benchmark_reference.json', 'benchmark_source/000300.SH.parquet'}
     if not gate1:
         names.add('gate1_reference.json')
     for member in ('A', 'A_deg') if gate1 else (arm,):
@@ -244,7 +246,7 @@ def verify_gate1(plan, fold, reference, expected_code):
             counters = run['policy_counters']['strategy_counters']
             study.require(counters['duplicate_event_count'] == 0 and counters['stale_snapshot_count'] == 0,
                           'G-A duplicate/stale callback proof')
-    verify_report_totals(root, 'A', saved['A_report.json'], identity, contexts['A'])
+    verify_report_totals(root, 'A', saved['A_report.json'], identity, contexts['A'], plan=plan)
     study.require(compare_nav(read_rows(root, 'A/nav.jsonl'), read_rows(root, 'A_deg/nav.jsonl'))['ok'] and
                   compare_trades(left_raw=root / 'A/trades_raw.jsonl', right_parquet=root / 'A_deg/result')['ok'] and
                   compare_intents(load_intent_rows(root / 'A/ledger.jsonl'), load_intent_rows(root / 'A_deg/ledger.jsonl'))['ok'],
@@ -283,10 +285,14 @@ def write_candidates(path, ledger_path, days, ranking):
                                      'ranking100': list(ranking(day)[:100])}) + '\n')
 
 
-def verify_report_totals(root, arm, report, identity, context):
+def verify_report_totals(root, arm, report, identity, context, *, plan=None):
     import math
 
+    from scripts.research.four_arm_benchmark import trusted_benchmark, validate_report_benchmark
     from scripts.research.four_arm_reports import read_rows
+    study.require(plan is not None, 'independent study-bound benchmark source/ref required')
+    benchmark = trusted_benchmark(plan, identity['metadata']['fold'], root=root)
+    validate_report_benchmark(report['benchmark'], benchmark)
     run = study.read_json(root / arm / 'run.json')
     recomputed = verify_main_economics(root, arm, identity, context)
     for key in ('total_return', 'max_drawdown', 'turnover'):
@@ -299,7 +305,7 @@ def verify_report_totals(root, arm, report, identity, context):
                   'report annualization coverage differs')
     annual = (1 + report['total_return']) ** (242 / periods) - 1
     study.require(math.isclose(report['annual'], annual, rel_tol=1e-12, abs_tol=1e-12) and
-                  math.isclose(report['excess'], annual - report['benchmark']['annual'], rel_tol=1e-12, abs_tol=1e-12),
+                  math.isclose(report['excess'], annual - benchmark['annual'], rel_tol=1e-12, abs_tol=1e-12),
                   'report annual/excess differs')
     trades = read_rows(root, f'{arm}/trades_raw.jsonl')
     for segment in ('main', 'buffer'):
@@ -318,7 +324,7 @@ def verify_report_totals(root, arm, report, identity, context):
             study.require(report['dividends'][segment][key] == snapshots[stop][key] - snapshots[start][key],
                           'snapshot dividend totals differ')
     raw_annual = (1 + recomputed['total_return']) ** (242 / periods) - 1
-    return {**recomputed, 'annual': raw_annual, 'excess': raw_annual - report['benchmark']['annual']}
+    return {**recomputed, 'annual': raw_annual, 'excess': raw_annual - benchmark['annual'], 'benchmark': benchmark}
 
 
 def verify_f1_coverage(plan, root, manifest_sha, code):

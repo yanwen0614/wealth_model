@@ -69,8 +69,9 @@ def policy(arm):
 
 
 def make_plan(source):
+    from scripts.research.four_arm_benchmark import validate_reference
     from scripts.research.four_arm_proof import CONSUMED_FILES
-    require(set(source) == {'study_id', 'inputs', 'core', 'execution_files', 'source_identity', 'a_mode', 'f1_generation', 'f1_coverage'},
+    require(set(source) == {'study_id', 'inputs', 'core', 'execution_files', 'source_identity', 'benchmark', 'a_mode', 'f1_generation', 'f1_coverage'},
             'unknown or missing study field')
     if source['f1_coverage'] is not None:
         require(set(source['f1_coverage']) == {'manifest_sha256', 'code_identity_sha256'} and
@@ -115,6 +116,7 @@ def make_plan(source):
         require(type(item['exists']) is bool and (not item['exists'] or
                 bool(re.fullmatch('[0-9a-f]{64}', item.get('sha256', '')))), 'source digest')
     require(all(paths == sorted(set(paths)) and paths for paths in shared['fold_files'].values()), 'fold file set')
+    validate_reference(source['benchmark'], shared)
     for codes in source['source_identity']['fold_codes'].values():
         require(bool(codes) and codes == sorted(set(codes)), 'source codes')
     nodes = {}

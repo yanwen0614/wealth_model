@@ -31,6 +31,10 @@ Status: implemented — 单折泛化、固定计划、引用及汇总代码具�
   重算复用core0.1.3 evaluate_account：`[initial_capital, *main_snapshots.nav]`，排除anchor与buffer快照，成交金额仅取主窗filled/partial。
   本路径ResultStore指标由account_runner的metric_end/anchor产生，属于main而非buffer/overall；报告年化继续使用原声明窗242/(信号日数−1)。
   有限浮点误差只用于同算法重算核对，缺指标拒绝；汇总经济判定使用重算值，同时保留原声明值。
+- 每折000300.SH基准绑定study中的独立指数源SHA及逐字节一致的parquet冻结副本，不能以报告中的scalar或各臂相同代替。
+  新generation封存benchmark_source副本和benchmark_reference；读取时核对plan/registry/实际副本SHA，按原benchmark_window重算声明test窗内全部指数交易日。
+  基准首末close、完整date/close曲线、n−1期数及242年化随报告保留，anchor和buffer不改变声明窗门槛；缺少取值或引用明确拒绝。
+  汇总核对benchmark全身份/数值和excess，并使用受信重算值。F1只在精确外部manifest/c5范围内从已封存A报告取得旧基准，不改旧包也不新增通用旧版豁免。
 - union产物由ledger重算后独占写入；已有同名文件必须与重算对象相同才能复用，异值拒绝，禁止覆盖或仅因存在就跳过。
 - G-C关联要求同code、同日期且先发生的执行回报，以及真实捕获的episode/order/exit-leg映射。
   exit-leg来自实际方法调用上下文，不从ID字符串猜测；缺映射或关联不同腿的回报为UNKNOWN。
@@ -48,6 +52,7 @@ Status: implemented — 单折泛化、固定计划、引用及汇总代码具�
 - 扩大既有 AST 排除列表以吞掉任意代码漂移：不采用；固定的eval旧SHA绑定保持原范围，新折引用要求代码身份一致。
 - 无条件扩充源码known-hash集合或以AST相似替代raw身份：不采用，混合换行须有实际raw字节和完整规范内容关系。
 - 用report与run互证经济指标、或将含buffer的整段收益直接当main比较：不采用，原始主窗与core的metric_end/anchor是重算范围。
+- 用同generation中新写的scalar作benchmark证明或比较各臂彼此一致：不采用，独立源内容身份和固定study引用才是基准来源。
 - 等待consumer、正式税务或新存储平台后再准备：不采用，它们不是这条pretax开发路径的依赖。
 
 ## Consequences

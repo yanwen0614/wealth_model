@@ -20,14 +20,19 @@ def descriptor():
             'training_head': f'{index:040x}',
             'artifacts': {kind: {'path': f'/{fold.name}/{kind}', 'sha256': f'{index+1:064x}'}
                           for kind in study.ARTIFACTS}}
+    index = '/index/000300.SH.parquet'
+    index_sha = study.digest('fixture index')
     return {'study_id': 'fixture', 'f1_generation': 'existing_f1', 'f1_coverage': None, 'a_mode': 'reuse', 'inputs': inputs,
             'core': {'version': '0.1.3', 'sources': {'core.py': 'a'*64}, 'wheels': {'core.whl': 'b'*64},
                      'dependencies': {k: '0.1.3' if k == 'backtest-core' else 'fixture'
                                       for k in study.DEPENDENCIES}},
             'execution_files': {p: study.digest('fixture source') for p in CONSUMED_FILES},
-            'source_identity': {'files': {'/db': {'exists': True, 'sha256': 'd'*64}},
+            'benchmark': {'symbol': '000300.SH', 'source_path': index, 'source_sha256': index_sha,
+                          'snapshot_path': '/frozen/000300.SH.parquet', 'snapshot_sha256': index_sha},
+            'source_identity': {'files': {'/db': {'exists': True, 'sha256': 'd'*64},
+                                         index: {'exists': True, 'sha256': index_sha}},
                                 'fold_codes': {f: ['AAA'] for f in inputs},
-                                'fold_files': {f: ['/db'] for f in inputs}}}
+                                'fold_files': {f: ['/db', index] for f in inputs}}}
 
 
 def fixture_config():
@@ -246,10 +251,10 @@ class BindingTest(unittest.TestCase):
     def test_source_workset_must_match_shared_identity_and_fold_codes(self):
         from scripts.research import four_arm_reference as refs
         plan = study.make_plan(descriptor())
-        workset = {'codes': ['AAA'], 'files': {'/db': {'exists': True, 'sha256': 'd'*64}}}
+        workset = {'codes': ['AAA'], 'files': copy.deepcopy(plan['descriptor']['source_identity']['files'])}
         refs.bind_sources(plan, 'F2', workset)
         for changed in ({'codes': ['BBB'], 'files': workset['files']},
-                        {'codes': ['AAA'], 'files': {'/db': {'exists': True, 'sha256': 'e'*64}}}):
+                        {'codes': ['AAA'], 'files': {**workset['files'], '/db': {'exists': True, 'sha256': 'e'*64}}}):
             with self.assertRaises(ValueError):
                 refs.bind_sources(plan, 'F2', changed)
 

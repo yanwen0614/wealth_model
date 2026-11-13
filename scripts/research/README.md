@@ -88,9 +88,11 @@ F2–F10须提供 `--study-plan`、本折 `--gate1-reference` 及 `--gate1-manif
 
 `four_arm_study.py plan --input <descriptor.json> --generation <new>` 只生成固定计划，
 `summary --input <index.json> --generation <new>` 只读40格证据；均不启动账户，产物仅 `tmp/four_arm_study/<new>`。
-descriptor包含 `study_id/f1_generation/f1_coverage/a_mode/inputs/core/execution_files/source_identity`：
+descriptor包含 `study_id/f1_generation/f1_coverage/a_mode/inputs/core/execution_files/source_identity/benchmark`：
 inputs精确F1–F10，每折含fold、seed、完整science、run_settings、training_head及五类artifact的path/SHA；
 source_identity包含共享files与逐折fold_codes/fold_files，core含版本、源码、wheel与依赖指纹。
+benchmark包含固定symbol=000300.SH、source_path/source_sha256及snapshot_path/snapshot_sha256；副本必须与registry中的真实指数源SHA一致。
+读取时按声明test窗全体指数交易日重算基准（n−1、242），并核对报告曲线/取值及excess；不使用策略anchor/buffer或自报annual作信任源。
 execution_files必须覆盖规定的完整消费文件集合，并核对实际记录提交的文件内容。
 源码记录保留raw SHA及CRLF→LF规范关系；新generation的source_snapshot/source_identity随manifest封存，避免历史引用依赖临时checkout。
 f1_coverage为 `null` 时F1格不完整；显式提供原c5 generation的manifest_sha256和code_identity_sha256，才进入精确来源核验。
