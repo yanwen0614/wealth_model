@@ -169,6 +169,9 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 | `implemented/bug-fix/2026-11-10-v2-tied-rank-spearman.md` | v2 判据 #8 改用平均秩 Spearman：`np.argsort` 序位秩把同值拆成互不相同的名次且依赖枚举顺序，为何改 `_average_rank` / `_spearman_average_rank` |
 | `implemented/bug-fix/2026-11-12-protocol-identity-fail-open-guard.md` | 训练协议身份原语的两处 fail-open 收口：显式 `train_protocol` 分支为何必须交叉校验顶层 `train_window`、`is_known_historical_expanding_path` 由前缀匹配收紧为 `LEGACY_EXPANDING_ROOTS` 精确白名单 |
 | `proposed/feature/2026-11-09-batched-entry-exit-plan.md` | 分批买入/分批卖出的建模与排期提案（v2 主档口径）：现有两套 staged 实现为何不满足、状态机与幂等键设计、四臂（A/B/C/D）实验安排；**proposed，未冻结** |
+| `proposed/feature/2026-11-13-failure-threshold-structure.md` | half_year 十折 #1/#2 门槛与改善量、现金代数参照及既有网格读数的证据边界 |
+| `proposed/feature/2026-11-13-batched-four-arm-dev-protocol.md` | 新四臂开发性对照提案：target 基线、独立退化臂、F1 单折准备方案及待验证门禁；未运行 |
+| `proposed/feature/2026-11-13-batched-implementation-identity.md` | 旧 §8 与 batched_v2 的实现身份、expanding F10 退化证据归属及归档核验边界 |
 
 ### 交接文档（`docs/agent/handoff-*.md`）
 
