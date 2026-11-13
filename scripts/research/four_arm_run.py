@@ -437,6 +437,8 @@ def main(argv=None):
         if args.fold != 'F1' or args.study_plan:
             from scripts.research.four_arm_reference import bind_reference, request_plan
             plan = request_plan(args, inputs, code, 'four_arm')
+            from scripts.research.four_arm_proof import capture_sources
+            capture_sources(out, code)
             inputs['hashes'][str(Path(args.study_plan).resolve())] = frozen.sha(args.study_plan)
             frozen.require(args.gate1_reference and args.gate1_manifest_sha256, 'per-fold G-A reference required')
             reference = bind_reference(args.gate1_reference, args.gate1_manifest_sha256,

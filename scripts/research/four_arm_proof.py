@@ -26,6 +26,46 @@ def source_hashes(blob):
     return {hashlib.sha256(b).hexdigest() for b in (lf, lf.replace(b'\n', b'\r\n'))}
 
 
+def verify_source_record(head, relative, checksum, *, raw_path=None):
+    """Preserve the declared raw SHA; only CRLF-to-LF content equivalence is permitted."""
+    import hashlib
+    blob = source_blob(head, relative)
+    canonical = blob.replace(b'\r\n', b'\n')
+    if raw_path is None and checksum in source_hashes(blob):
+        return {'raw_sha256': checksum, 'git_head': head, 'path': relative,
+                'canonical_sha256': hashlib.sha256(canonical).hexdigest(),
+                'relation': 'EXACT_GIT_LF_OR_CRLF_SHA', 'raw_source': None}
+    path = Path(raw_path) if raw_path is not None else Path(__file__).resolve().parents[2] / relative
+    study.require(path.is_file(), 'corresponding raw source required: ' + relative)
+    raw = path.read_bytes()
+    study.require(hashlib.sha256(raw).hexdigest() == checksum, 'recorded raw source SHA differs: ' + relative)
+    study.require(raw.replace(b'\r\n', b'\n') == canonical,
+                  'source has a non-newline difference from recorded Git blob: ' + relative)
+    return {'raw_sha256': checksum, 'git_head': head, 'path': relative,
+            'canonical_sha256': hashlib.sha256(canonical).hexdigest(),
+            'relation': 'RAW_SHA_AND_CRLF_TO_LF_BYTES_VERIFIED', 'raw_source': str(path),
+            'crlf_count': raw.count(b'\r\n'), 'independent_lf_count': raw.count(b'\n') - raw.count(b'\r\n')}
+
+
+def capture_sources(out, code):
+    from scripts.research.halfyear_gate1_run import write_json
+    reused = code.get('reused_gate', code)
+    files = {**reused['files'], **code.get('driver_files', {})}
+    source_root = Path(__file__).resolve().parents[2]
+    relations = {}
+    for relative, checksum in files.items():
+        source = source_root / relative
+        relation = verify_source_record(reused['execution_git_head'], relative, checksum, raw_path=source)
+        target = out / 'source_snapshot' / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open('xb') as handle:
+            handle.write(source.read_bytes())
+        study.require(study.sha(target) == checksum, 'source changed during capture: ' + relative)
+        relations[relative] = {**relation, 'raw_source': 'source_snapshot/' + relative}
+    write_json(out / 'source_identity.json', relations)
+    return relations
+
+
 def required_files(arm, *, gate1=False):
     names = {'plan.json', 'study_plan.json', 'runtime_identity.json', 'comparison.json'}
     if not gate1:
@@ -63,13 +103,28 @@ def verify_contract(plan, fold, arm, root, code, identity, *, gate1=False):
     files = {**reused['files'], **code.get('driver_files', {})}
     study.require(files == plan['descriptor']['execution_files'] and
                   reused['execution_git_dirty'] is False, 'unplanned/dirty execution code')
+    relations = {}
+    entries = study.read_json(root / 'manifest.json')['files']
+    entries = {p.replace('\\', '/'): h for p, h in entries.items()}
     for path, checksum in files.items():
-        study.require(checksum in source_hashes(source_blob(reused['execution_git_head'], path)),
-                      'execution source differs from recorded checkout: ' + path)
+        snapshot = root / 'source_snapshot' / path
+        if snapshot.exists():
+            study.require(entries.get('source_snapshot/' + path) == checksum, 'raw source snapshot not manifest-bound')
+        relations[path] = verify_source_record(reused['execution_git_head'], path, checksum,
+                                               raw_path=snapshot if snapshot.exists() else None)
+    relation_path = root / 'source_identity.json'
+    if relation_path.exists():
+        study.require(entries.get('source_identity.json') == study.sha(relation_path), 'source relation metadata not manifest-bound')
+        declared = study.read_json(relation_path)
+        study.require(set(declared) == set(relations), 'source relation coverage differs')
+        for path, relation in relations.items():
+            for key in ('raw_sha256', 'git_head', 'path', 'canonical_sha256'):
+                study.require(declared[path][key] == relation[key], 'source normalization relation differs: ' + path)
     expected = plan['descriptor']['inputs'][fold]['artifacts']
     actual = {str(Path(k).resolve()).casefold(): v for k, v in identity['hashes'].items()}
     study.require(all(actual.get(str(Path(v['path']).resolve()).casefold()) == v['sha256']
                       for v in expected.values()), 'generation input/config identity differs')
+    return relations
 
 
 def verify_raw(root, arm, identity, context, *, runtime):
@@ -91,6 +146,7 @@ def verify_raw(root, arm, identity, context, *, runtime):
     manifest = store.read_manifest(folder / 'result')
     stored = store.read(folder / 'result')
     study.require(bool(stored.account_metrics), 'ResultStore account metrics missing')
+    main_metrics = verify_main_economics(root, arm, identity, context, stored=stored)
     run = study.read_json(folder / 'run.json')
     study.require(manifest.config_hash == run['config_hash'] and manifest.data_fingerprint == run['data_fingerprint']
                   and manifest.trades_location == 'result' and manifest.layer == 'account', 'ResultStore identity differs')
@@ -118,7 +174,42 @@ def verify_raw(root, arm, identity, context, *, runtime):
                       policies[-1]['counters'] == run['policy_counters'], 'policy callback/counter trace differs')
     return {'union': union, 'intent_provenance': intents, 'raw_parquet_selfcheck': {
             'ok': True, 'raw_count': comparison.raw_count, 'parquet_count': comparison.parquet_count},
-            'coverage_complete': True}
+            'coverage_complete': True, 'main_metrics_recomputed': main_metrics}
+
+
+def verify_main_economics(root, arm, identity, context, *, stored=None):
+    """Core 0.1.3 metric_end/anchor semantics: main metrics exclude settlement buffer."""
+    import math
+
+    from backtest_core.evaluation import evaluate_account
+    from backtest_core.io import ResultStore
+
+    from scripts.research.four_arm_reports import read_rows
+    if stored is None:
+        stored = ResultStore(root / arm / 'result').read(root / arm / 'result')
+    snapshots = read_rows(root, f'{arm}/all_snapshots.jsonl')
+    days = sorted(identity['metadata']['per_day_counts'])
+    calendar = context['calendar']
+    study.require(days and calendar and context['evaluation_end'] == days[-1] and
+                  [r['date'] for r in snapshots] == calendar, 'main metric snapshot/calendar coverage differs')
+    study.require([d for d in calendar if calendar[0] < d <= days[-1]] == days, 'main metric window differs')
+    initial = float(study.SCOPE['initial_capital'])
+    study.require(snapshots[0]['nav'] == initial, 'fresh-account anchor differs from initial capital')
+    main = [float(r['nav']) for r in snapshots if calendar[0] < r['date'] <= days[-1]]
+    trades = read_rows(root, f'{arm}/trades_raw.jsonl')
+    amounts = tuple(float(t['amount']) for t in trades
+                    if t['execution_time'][:10] <= days[-1] and t['status'] in ('filled', 'partial'))
+    # Same numeric vector and filled amounts as runner.py / account_runner metric_end.
+    recomputed = evaluate_account([initial, *main], stored.methodology, trade_amounts=amounts)
+    run = study.read_json(root / arm / 'run.json')
+    for key in ('total_return', 'max_drawdown', 'turnover'):
+        for label, values in (('ResultStore main', stored.account_metrics), ('run main', run['account_evaluation'])):
+            value = values.get(key)
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+                raise ValueError(label + ' metric missing/nonfinite: ' + key)
+            study.require(math.isclose(value, recomputed[key], rel_tol=1e-12, abs_tol=1e-12),
+                          label + ' metric conflicts with raw main NAV/trades: ' + key)
+    return {k: recomputed[k] for k in ('total_return', 'max_drawdown', 'turnover')}
 
 
 def verify_gate1(plan, fold, reference, expected_code):
@@ -135,7 +226,7 @@ def verify_gate1(plan, fold, reference, expected_code):
     study.require(required_files('A', gate1=True) <= set(files), 'G-A raw proof files missing')
     study.require(saved['code_identity.json'] == expected_code.get('reused_gate', expected_code), 'G-A execution identity differs')
     identity, code = saved['input_identity.json'], saved['code_identity.json']
-    verify_contract(plan, fold, 'A', root, code, identity, gate1=True)
+    relations = verify_contract(plan, fold, 'A', root, code, identity, gate1=True)
     bind_sources(plan, fold, saved['execution_inputs.json'])
     contexts = saved['execution_context.json']
     study.require(contexts['A'] == contexts['A_deg'], 'G-A context mismatch')
@@ -175,6 +266,7 @@ def verify_gate1(plan, fold, reference, expected_code):
         study.require(small == broad and row['slots'] == slots, 'candidate equivalence failed')
         active += bool(slots and small)
     study.require(active > 0, 'G-A candidate evidence vacuous')
+    saved['verified_source_relations'] = relations
     return root, files, saved
 
 
@@ -196,8 +288,11 @@ def verify_report_totals(root, arm, report, identity, context):
 
     from scripts.research.four_arm_reports import read_rows
     run = study.read_json(root / arm / 'run.json')
+    recomputed = verify_main_economics(root, arm, identity, context)
     for key in ('total_return', 'max_drawdown', 'turnover'):
-        study.require(report[key] == run['account_evaluation'][key], 'report/run metric differs: ' + key)
+        study.require(report[key] == run['account_evaluation'][key] and study.finite(report[key]) and
+                      math.isclose(report[key], recomputed[key], rel_tol=1e-12, abs_tol=1e-12),
+                      'report metric conflicts with raw main NAV/trades: ' + key)
     days = sorted(identity['metadata']['per_day_counts'])
     periods = len(days) - 1
     study.require(periods > 0 and report['periods'] == periods and report['annualization_days'] == 242,
@@ -222,12 +317,12 @@ def verify_report_totals(root, arm, report, identity, context):
         for key in ('gross_cash_dividends_paid', 'withheld_cash_dividends_paid'):
             study.require(report['dividends'][segment][key] == snapshots[stop][key] - snapshots[start][key],
                           'snapshot dividend totals differ')
+    raw_annual = (1 + recomputed['total_return']) ** (242 / periods) - 1
+    return {**recomputed, 'annual': raw_annual, 'excess': raw_annual - report['benchmark']['annual']}
 
 
 def verify_f1_coverage(plan, root, manifest_sha, code):
     """Only the explicit c5 source snapshot; no generic mismatch or AST exclusion waiver."""
-    import hashlib
-    import subprocess
     coverage = plan['descriptor']['f1_coverage']
     study.require(coverage is not None and coverage['manifest_sha256'] == manifest_sha and
                   coverage['code_identity_sha256'] == study.sha(root / 'code_identity.json'), 'F1 exact source pin missing')
@@ -237,15 +332,12 @@ def verify_f1_coverage(plan, root, manifest_sha, code):
     paths = ['scripts/research/' + p for p in F1_FILES] + ['backtest/cnn_adapter/' + p for p in F1_ADAPTER]
     actual = {**reused['files'], **code['driver_files']}
     study.require(set(actual) == set(paths), 'F1 source coverage set differs')
-    checkout = Path(__file__).resolve().parents[2]
+    relations = {}
     for path in paths:
-        blob = subprocess.run(['git', 'show', F1_HEAD + ':' + path], cwd=checkout,
-                              capture_output=True, check=True).stdout
-        lf = blob.replace(b'\r\n', b'\n')
-        known = {hashlib.sha256(b).hexdigest() for b in (lf, lf.replace(b'\n', b'\r\n'))}
-        study.require(actual[path] in known, 'F1 file differs from exact c5 source: ' + path)
+        relations[path] = verify_source_record(F1_HEAD, path, actual[path])
         if path.startswith('backtest/cnn_adapter/'):
-            study.require(plan['descriptor']['execution_files'].get(path) in known, 'planned policy/core differs from F1')
+            verify_source_record(F1_HEAD, path, plan['descriptor']['execution_files'][path])
     binding = study.read_json(root / 'gate1_reference.json')
     study.require(binding['status'] == 'BOUND_F1_BAND10_ONLY' and binding['generation'] ==
                   'f1_gate1_exec_6dbdf52_20261113_102527_d439e8c5', 'F1 closed G-A reference differs')
+    return relations

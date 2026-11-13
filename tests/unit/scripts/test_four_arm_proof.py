@@ -13,7 +13,14 @@ from tests.unit.scripts.test_four_arm_study import descriptor
 
 class PersistedProofTest(unittest.TestCase):
     def test_f1_requires_exact_c5_source_pair_pin_not_arbitrary_head(self):
-        from scripts.research.four_arm_proof import F1_ADAPTER, F1_FILES, F1_HEAD, source_blob, source_hashes, verify_f1_coverage
+        from scripts.research.four_arm_proof import (
+            F1_ADAPTER,
+            F1_FILES,
+            F1_HEAD,
+            source_blob,
+            source_hashes,
+            verify_f1_coverage,
+        )
         paths = ['scripts/research/' + p for p in F1_FILES] + ['backtest/cnn_adapter/' + p for p in F1_ADAPTER]
         files = {p: sorted(source_hashes(source_blob(F1_HEAD, p)))[0] for p in paths}
         with tempfile.TemporaryDirectory() as tmp:

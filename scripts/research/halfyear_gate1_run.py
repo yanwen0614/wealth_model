@@ -855,6 +855,8 @@ def main(argv=None):
             from scripts.research.four_arm_reference import request_plan
             request_plan(args, inputs, code, "gate1")
             inputs['hashes'][str(Path(args.study_plan).resolve())] = sha(args.study_plan)
+            from scripts.research.four_arm_proof import capture_sources
+            capture_sources(out, code)
         write_json(out / "input_identity.json", inputs)
         result = execute(args, out, inputs, code) if args.execute else {
             "verdict": "DRY_RUN_VALIDATED", "execution_input_state": "NOT_FROZEN_WORKSET_NOT_LOADED",

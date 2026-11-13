@@ -88,11 +88,12 @@ def read_bound_reports(plan, references, *, visited=frozenset()):
             verify_report_totals,
         )
         if fold == 'F1':
-            verify_f1_coverage(plan, root, reference['manifest_sha256'], code)
+            relations = verify_f1_coverage(plan, root, reference['manifest_sha256'], code)
         elif is_gate1:
-            verify_gate1(plan, fold, reference, code)
+            _, _, source_saved = verify_gate1(plan, fold, reference, code)
+            relations = source_saved['verified_source_relations']
         else:
-            verify_contract(plan, fold, arm, root, code, identity)
+            relations = verify_contract(plan, fold, arm, root, code, identity)
             dependency = study.read_json(root / 'gate1_reference.json')
             study.require(dependency['fold'] == fold and dependency['plan_sha256'] == plan['plan_sha256'],
                           'wrong per-fold G-A dependency')
@@ -120,7 +121,9 @@ def read_bound_reports(plan, references, *, visited=frozenset()):
         report['union'] = study.read_json(root / f'{arm}_union.json')
         runtime = study.read_json(root / 'runtime_identity.json').get(arm, {})
         report.update(verify_raw(root, arm, identity, contexts[arm], runtime=runtime))
-        verify_report_totals(root, arm, report, identity, contexts[arm])
+        verified_metrics = verify_report_totals(root, arm, report, identity, contexts[arm])
+        report['declared_metrics'] = {k: report[k] for k in verified_metrics}
+        report.update(verified_metrics)
         report['proof_verified'] = True
         verdict = study.read_json(root / 'verdict.json')
         report['generation_verdict'] = verdict
@@ -132,6 +135,7 @@ def read_bound_reports(plan, references, *, visited=frozenset()):
                       actual_code['dependency_versions'] == core['dependencies'], 'report dependency identity mismatch')
         files = {**actual_code['files'], **code.get('driver_files', {})}
         bindings[node] = {'root': str(root), 'manifest_sha256': reference['manifest_sha256'],
+            'source_relations': relations,
             'execution_head': actual_code['execution_git_head'],
             'same_execution_files': files == plan['descriptor']['execution_files'],
             'different_files': sorted(k for k in set(files) | set(plan['descriptor']['execution_files'])

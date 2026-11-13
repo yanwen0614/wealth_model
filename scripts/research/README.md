@@ -91,9 +91,11 @@ descriptor包含 `study_id/f1_generation/f1_coverage/a_mode/inputs/core/executio
 inputs精确F1–F10，每折含fold、seed、完整science、run_settings、training_head及五类artifact的path/SHA；
 source_identity包含共享files与逐折fold_codes/fold_files，core含版本、源码、wheel与依赖指纹。
 execution_files必须覆盖规定的完整消费文件集合，并核对实际记录提交的文件内容。
+源码记录保留raw SHA及CRLF→LF规范关系；新generation的source_snapshot/source_identity随manifest封存，避免历史引用依赖临时checkout。
 f1_coverage为 `null` 时F1格不完整；显式提供原c5 generation的manifest_sha256和code_identity_sha256，才进入精确来源核验。
 summary索引为 `{plan: <plan.json>, references: {"F2:B": {root: <generation>, manifest_sha256: <SHA>}, ...}}`。
 新折generation须持有完整study_plan、generation plan、runtime、ResultStore和本折成功G-A引用；汇总重新对账原始证明，不信任单独PASS声明。
+收益/回撤/换手按core0.1.3主窗NAV与主窗成交重算，并同时核对ResultStore、run及report；buffer快照和成交不混入main指标。
 缺失/失败格不缩分母，全部四臂与逐折差值同时报告，证据完整性和经济判据分开。
 范围、复用约束及真实源清单前提见[逐折执行决策](../../docs/agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
 
