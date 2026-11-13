@@ -116,6 +116,48 @@ class CostEvidenceTest(unittest.TestCase):
 
 
 class TraceContractTest(unittest.TestCase):
+    def test_exit_leg_capture_preserves_episode_and_returns(self):
+        from backtest.cnn_adapter.batched_v2 import EpisodeState, HoldState
+        day = date(2021, 4, 1)
+        account = SimpleNamespace(cash=100., available_cash=100., positions={'AAA': 100},
+                                  locked={'AAA': 100}, nav=200.)
+        for leg in (0, 1):
+            episode = EpisodeState('AAA', 'ACTUAL_EPISODE')
+            episode._exit_tranche_of_order['ACTUAL_ORDER'] = leg
+            class Tiny:
+                def __init__(self, episode=episode):
+                    self.book = SimpleNamespace(episodes=[episode], hold_state=lambda code:
+                        HoldState('AAA', True, True, 100, 100, 0))
+                    self.policy = SimpleNamespace(as_dict=lambda: {})
+                    self.counters = {}
+                    self._rank_cache = {}
+                def _held(self, account, code):
+                    return 100
+                def _classify_exit_zero(self, episode, account):
+                    return 'locked'
+                def _exit_b_leg_order(self, episode, account):
+                    self._classify_exit_zero(episode, account)
+                    return ()
+                def _exit_tranche_order(self, episode, account):
+                    self._classify_exit_zero(episode, account)
+                    return ()
+                def orders_for(self, leg=leg, episode=episode, **kwargs):
+                    return (self._exit_tranche_order if leg == 0 else self._exit_b_leg_order)(episode, account)
+            strategy = Tiny()
+            before = evidence.json_value(episode)
+            plain = strategy.orders_for(trading_date=day, signal_time=datetime(2021, 4, 1, tzinfo=UTC), account=account)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'trace.jsonl'
+                trace = evidence.Trace(path)
+                evidence.attach_policy_trace(strategy, trace)
+                observed = strategy.orders_for(trading_date=day, signal_time=datetime(2021, 4, 1, tzinfo=UTC), account=account)
+                trace.close()
+                zero = driver.frozen.load_jsonl(path)[0]
+            self.assertEqual(observed, plain)
+            self.assertEqual(evidence.json_value(episode), before)
+            self.assertEqual(zero['exit_leg'], leg)
+            self.assertEqual(zero['exit_order_legs'], {'ACTUAL_ORDER': leg})
+
     def test_factory_keeps_type_occupancy_and_observes_without_changing_orders(self):
         from backtest_core.engine.account_runner import _AccountStateView
         day = date(2020, 10, 9)

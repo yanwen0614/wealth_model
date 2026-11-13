@@ -25,7 +25,7 @@ ARMS = ('A', 'B', 'C', 'D')
 DRIVER_FILES = ('scripts/research/four_arm_run.py', 'scripts/research/four_arm_evidence.py',
                 'scripts/research/four_arm_launch.ps1', 'scripts/research/four_arm_study.py',
                 'scripts/research/four_arm_reference.py', 'scripts/research/four_arm_scenarios.py',
-                'scripts/research/four_arm_reports.py')
+                'scripts/research/four_arm_reports.py', 'scripts/research/four_arm_proof.py')
 REFERENCE = Path('D:/code/cnn_evidence/halfyear_gate1_f1_20261113')
 REFERENCE_GENERATION = 'f1_gate1_exec_6dbdf52_20261113_102527_d439e8c5'
 PARAMETERS = {'B': (3, 1), 'C': (1, 2), 'D': (3, 2)}
@@ -199,7 +199,13 @@ def arm_report(arm, out, payload, signal_days, calendar, benchmark):
     trades = frozen.load_jsonl(folder / 'trades_raw.jsonl')
     orders = frozen.load_jsonl(folder / 'orders.jsonl')
     union = frozen.summarize_ledger(folder / 'ledger.jsonl')
-    frozen.write_json(out / (arm + '_union.json'), union)
+    union_path = out / (arm + '_union.json')
+    if union_path.exists():
+        import json
+        if json.loads(union_path.read_text(encoding='utf-8')) != union:
+            raise ValueError('existing union differs from re-derived ledger union: ' + arm)
+    else:
+        frozen.write_json(union_path, union)
     provenance = frozen.intent_coverage(ledger, orders, trades, calendar)
     raw_check = compare_trade_events(folder / 'trades_raw.jsonl', folder / 'result')
     coverage = (tuple(row['date'] for row in nav) == tuple(signal_days) and
@@ -410,13 +416,21 @@ def main(argv=None):
     args = frozen.parse_args(argv)
     out = claim_generation(args.generation)
     try:
+        study_plan = None
+        if args.study_plan:
+            from scripts.research.four_arm_study import read_json, validate_plan
+            study_plan = validate_plan(read_json(args.study_plan))
         frozen.write_json(out / 'plan.json', {
             'arguments': vars(args), 'scope': f'{args.fold}/v2/half_year/band10 only', 'arms': list(ARMS),
+            'fold': frozen.get_fold_v2_for_protocol(args.fold, 'half_year').as_dict(), 'stage': 'four_arm',
+            'study_plan_sha256': None if study_plan is None else study_plan['plan_sha256'],
             'mode': 'execute' if args.execute else 'dry-run', 'execution_contract': CONTRACT,
             'common': {'target_size': 100, 'sell_buffer': 500, 'initial_capital': 1_000_000,
                        'tax': 'pretax', 'CA': True, 'fees': 'historical', 'price': 'raw'},
             'policies': {a: policy_for(a).as_dict() for a in PARAMETERS},
             'band100': 'future proposal, not inherited or automatically executed', 'formal_actual': False})
+        if study_plan is not None:
+            frozen.write_json(out / 'study_plan.json', study_plan)
         inputs = frozen.validate_inputs(args)
         code = code_identity()
         frozen.write_json(out / 'code_identity.json', code)

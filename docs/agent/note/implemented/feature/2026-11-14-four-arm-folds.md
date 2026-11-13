@@ -21,9 +21,17 @@ Status: implemented — 单折泛化、固定计划、引用及汇总代码具�
   源注册表从fixture或独立冻结材料输入，计划工具不扫描行情、不读取NPZ数组，不新增存储平台或active WAL支持。
 - 汇总固定40格，缺失、错误及部分证据保留；经济标准与证据完整性分开，分母恒为10。
   每臂年化≥0、超额>0、三scope并集≤10，完整十折后才给联合≥8/10判定。
-- G-C关联同code、同日期且先发生的执行回报、locked及执行状态，并给出逐事件引用。
-  COMPLETE/WAIT与reason分别保留；不同日期不借证据，缺失为UNKNOWN/NOT_VERIFIED，不补0。
+- 汇总要求generation plan、冻结study plan及本折成功G-A的完整manifest依赖链。
+  执行文件集合精确匹配计划，逐文件核对记录提交中的源码；原始ResultStore三件套、NAV/snapshots、成交、意图、候选与union重新对账。
+  成本按raw事件原顺序重算，股息按快照累计值差重算；报告中的PASS或哈希声明不能替代这些证明。
+- union产物由ledger重算后独占写入；已有同名文件必须与重算对象相同才能复用，异值拒绝，禁止覆盖或仅因存在就跳过。
+- G-C关联要求同code、同日期且先发生的执行回报，以及真实捕获的episode/order/exit-leg映射。
+  exit-leg来自实际方法调用上下文，不从ID字符串猜测；缺映射或关联不同腿的回报为UNKNOWN。
+  quote和locked只作独立观测，不证明WAIT原因；没有lot/order锁定来源时T+1仍为UNKNOWN。
+  COMPLETE/WAIT与reason分别保留；跨日、其他episode/order及未来回报均不借证据。
 - F1沿用独立冻结运行的产物；汇总记录实际执行提交和文件覆盖差异，不宣称40格同执行快照。
+  F1须在计划内显式pin原generation manifest及code_identity，且来源仅限c5提交、精确15文件集合及其实际内容。
+  原策略/runner/occupancy/ledger五文件与新计划也须保持该来源内容；没有精确coverage pin则该格不完整，不泛化源码或AST豁免。
   泛化树的默认F1仍走原引用检查；新的消费文件漂移不会被自动豁免，原F1执行树不受影响。
 
 ## Alternatives considered

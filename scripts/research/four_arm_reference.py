@@ -92,7 +92,8 @@ def load_reference(root, expected_manifest_sha):
 
 
 def bind_reference(root, manifest_sha, plan, fold, inputs, code):
-    root, files, saved = load_reference(root, manifest_sha)
+    from scripts.research.four_arm_proof import verify_gate1
+    root, files, saved = verify_gate1(plan, fold, {'root': str(root), 'manifest_sha256': manifest_sha}, code)
     expected_generation = plan['nodes'][fold + ':G-A']['generation']
     study.require(root.name == expected_generation, 'G-A generation replacement')
     study.require(saved['plan.json']['fold'] == plan['descriptor']['inputs'][fold]['fold'], 'G-A wrong fold')

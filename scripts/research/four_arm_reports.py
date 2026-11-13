@@ -3,6 +3,7 @@ from collections import Counter
 from pathlib import Path
 
 from scripts.research import four_arm_study as study
+from scripts.research.four_arm_proof import required_files
 
 
 def read_rows(root, relative):
@@ -51,6 +52,12 @@ def read_bound_reports(plan, references, *, visited=frozenset()):
                     'execution_context.json',
                     f'{arm}_report.json', f'{arm}_union.json', f'{arm}/ledger.jsonl',
                     f'{arm}/nav.jsonl', f'{arm}/trades_raw.jsonl', f'{arm}/orders.jsonl', f'{arm}/run.json'}
+        is_gate1 = fold != 'F1' and root.name == plan['nodes'][fold + ':G-A']['generation']
+        required |= required_files(arm, gate1=is_gate1)
+        if fold == 'F1':
+            required.discard('study_plan.json')
+            if plan['descriptor']['f1_coverage'] is None:
+                required.add('F1_EXACT_SOURCE_COVERAGE_PIN')
         # A reused from G-A is linked by a separately pinned immutable reference, never copied.
         if arm == 'A' and 'A_reference.json' in entries:
             linked = study.read_json(root / 'A_reference.json')
@@ -63,14 +70,34 @@ def read_bound_reports(plan, references, *, visited=frozenset()):
             reports[node] = {'generation_complete': False, 'failure': study.read_json(root / 'verdict.json'),
                              'missing_evidence_files': sorted(required - set(entries))}
             bindings[node] = {'root': str(root), 'manifest_sha256': reference['manifest_sha256'],
-                              'comparison_scope': 'incomplete evidence only'}
+                               'same_execution_files': False,
+                               'comparison_scope': 'incomplete evidence only'}
             continue
         identity = study.read_json(root / 'input_identity.json')
+        code = study.read_json(root / 'code_identity.json')
         study.require(identity['metadata']['fold'] == fold, 'report fold mismatch')
         from scripts.research.four_arm_reference import bind_sources
         bind_sources(plan, fold, study.read_json(root / 'execution_inputs.json'))
         contexts = study.read_json(root / 'execution_context.json')
         study.require(contexts.get(arm) and contexts[arm] == contexts.get('A'), 'report arm context differs')
+        from scripts.research.four_arm_proof import (
+            verify_contract,
+            verify_f1_coverage,
+            verify_gate1,
+            verify_raw,
+            verify_report_totals,
+        )
+        if fold == 'F1':
+            verify_f1_coverage(plan, root, reference['manifest_sha256'], code)
+        elif is_gate1:
+            verify_gate1(plan, fold, reference, code)
+        else:
+            verify_contract(plan, fold, arm, root, code, identity)
+            dependency = study.read_json(root / 'gate1_reference.json')
+            study.require(dependency['fold'] == fold and dependency['plan_sha256'] == plan['plan_sha256'],
+                          'wrong per-fold G-A dependency')
+            _, _, saved_gate = verify_gate1(plan, fold, dependency, code)
+            study.require(contexts[arm] == saved_gate['execution_context.json']['A'], 'G-A consumed context differs')
         expected = plan['descriptor']['inputs'][fold]['artifacts']
         actual = {str(Path(k).resolve()).casefold(): v for k, v in identity['hashes'].items()}
         for kind in ('preds', 'metadata', 'checkpoint', 'identity'):
@@ -91,10 +118,13 @@ def read_bound_reports(plan, references, *, visited=frozenset()):
         report['orders'] = {**report.get('orders', {}), 'total': len(orders),
                             'statuses': dict(Counter(o['status'] for o in orders))}
         report['union'] = study.read_json(root / f'{arm}_union.json')
+        runtime = study.read_json(root / 'runtime_identity.json').get(arm, {})
+        report.update(verify_raw(root, arm, identity, contexts[arm], runtime=runtime))
+        verify_report_totals(root, arm, report, identity, contexts[arm])
+        report['proof_verified'] = True
         verdict = study.read_json(root / 'verdict.json')
         report['generation_verdict'] = verdict
         report['generation_complete'] = verdict.get('completion') == 'COMPLETE' and verdict.get('verdict') == 'PASS'
-        code = study.read_json(root / 'code_identity.json')
         actual_code = code.get('reused_gate', code)
         core = plan['descriptor']['core']
         study.require(actual_code['core_installed_sources'] == core['sources'] and

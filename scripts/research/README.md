@@ -87,10 +87,13 @@ F2–F10须提供 `--study-plan`、本折 `--gate1-reference` 及 `--gate1-manif
 
 `four_arm_study.py plan --input <descriptor.json> --generation <new>` 只生成固定计划，
 `summary --input <index.json> --generation <new>` 只读40格证据；均不启动账户，产物仅 `tmp/four_arm_study/<new>`。
-descriptor包含 `study_id/f1_generation/a_mode/inputs/core/execution_files/source_identity`：
+descriptor包含 `study_id/f1_generation/f1_coverage/a_mode/inputs/core/execution_files/source_identity`：
 inputs精确F1–F10，每折含fold、seed、完整science、run_settings、training_head及五类artifact的path/SHA；
 source_identity包含共享files与逐折fold_codes/fold_files，core含版本、源码、wheel与依赖指纹。
+execution_files必须覆盖规定的完整消费文件集合，并核对实际记录提交的文件内容。
+f1_coverage为 `null` 时F1格不完整；显式提供原c5 generation的manifest_sha256和code_identity_sha256，才进入精确来源核验。
 summary索引为 `{plan: <plan.json>, references: {"F2:B": {root: <generation>, manifest_sha256: <SHA>}, ...}}`。
+新折generation须持有完整study_plan、generation plan、runtime、ResultStore和本折成功G-A引用；汇总重新对账原始证明，不信任单独PASS声明。
 缺失/失败格不缩分母，全部四臂与逐折差值同时报告，证据完整性和经济判据分开。
 范围、复用约束及真实源清单前提见[逐折执行决策](../../docs/agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
 

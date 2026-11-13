@@ -107,7 +107,8 @@ class FoldIdentityTest(unittest.TestCase):
             execute = Mock(side_effect=AssertionError('account forbidden'))
             legacy = Mock(return_value={})
             frozen = SimpleNamespace(parse_args=lambda argv: args, validate_inputs=lambda args: {},
-                write_json=lambda path, data: path.write_text(json.dumps(data)), sha=study.sha, require=study.require)
+                write_json=lambda path, data: path.write_text(json.dumps(data)), sha=study.sha, require=study.require,
+                get_fold_v2_for_protocol=get_fold_v2_for_protocol)
             bindings = {'frozen': frozen, 'Path': Path, 'ARMS': ('A', 'B', 'C', 'D'), 'CONTRACT': {}, 'PARAMETERS': 'BCD',
                 'claim_generation': lambda name: Path(tmp), 'code_identity': lambda: {}, 'assert_unchanged': Mock(),
                 'gate_reference': legacy, 'policy_for': lambda arm: SimpleNamespace(as_dict=lambda: study.policy(arm)),

@@ -35,6 +35,7 @@ CODE_FILES = (
     "scripts/research/four_arm_launch.ps1", "scripts/research/four_arm_study.py",
     "scripts/research/four_arm_reference.py", "scripts/research/four_arm_scenarios.py",
     "scripts/research/four_arm_reports.py", "scripts/research/walkforward_folds_v2.py",
+    "scripts/research/four_arm_proof.py",
     "scripts/research/walkforward_folds.py", "scripts/research/neighborhood_validation.py",
 )
 SCOPES = ("scope_row_post_state", "scope_all_states_pre_post", "scope_daily_decision")
@@ -818,6 +819,8 @@ def execute_frozen(args, out, inputs, code, cache, runtime_args, execution_input
         benchmark = benchmark_window(index_dates, index_close, window["start"], window["end"])
         report = arm_report("A", out, payloads["A"], signal_days, contexts["A"]["calendar"], benchmark)
         write_json(out / "A_report.json", report)
+        from scripts.research.four_arm_proof import write_candidates
+        write_candidates(out / 'candidate_evidence.jsonl', out / 'A/ledger.jsonl', signal_days, ranking)
     assert_execution_inputs(execution_inputs)
     assert_unchanged(inputs, code)
     return {"verdict": "PASS" if checks["ok"] and identity_ok else "FAIL", "checks": checks,
@@ -836,12 +839,15 @@ def main(argv=None):
             study_plan = validate_plan(read_json(args.study_plan))
         write_json(out / "plan.json", {"arguments": vars(args), "fold": get_fold_v2_for_protocol(
             args.fold, "half_year").as_dict(), "arms": list(ARMS), "completion": "INCOMPLETE",
+            "stage": "gate1",
             "study_plan_sha256": None if study_plan is None else study_plan['plan_sha256'],
             "mode": "execute" if args.execute else "dry-run", "execution_contract": CONTRACT,
             "common": {"price_basis": "raw", "fee_mode": "historical", "corporate_actions": True,
                        "tax_policy": "pretax", "initial_capital": 1_000_000, "terminal_buffer_days": 3,
                        "terminal_strategy": "ExitOnlyStrategy", "target_size": 100, "sell_buffer": 500},
             "A_deg_policy": gate._batched_factory(gate._DelegateObserver()).policy.as_dict()})
+        if study_plan is not None:
+            write_json(out / 'study_plan.json', study_plan)
         inputs = validate_inputs(args)
         code = code_identity()
         write_json(out / "code_identity.json", code)

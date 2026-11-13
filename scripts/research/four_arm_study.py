@@ -69,8 +69,12 @@ def policy(arm):
 
 
 def make_plan(source):
-    require(set(source) == {'study_id', 'inputs', 'core', 'execution_files', 'source_identity', 'a_mode', 'f1_generation'},
+    from scripts.research.four_arm_proof import CONSUMED_FILES
+    require(set(source) == {'study_id', 'inputs', 'core', 'execution_files', 'source_identity', 'a_mode', 'f1_generation', 'f1_coverage'},
             'unknown or missing study field')
+    if source['f1_coverage'] is not None:
+        require(set(source['f1_coverage']) == {'manifest_sha256', 'code_identity_sha256'} and
+                all(bool(re.fullmatch('[0-9a-f]{64}', h)) for h in source['f1_coverage'].values()), 'F1 exact coverage pin')
     require(source['a_mode'] in ('reuse', 'replay'), 'explicit A reuse/replay mode required')
     require(bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,60}', source['study_id'])), 'study id')
     require(bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,95}', source['f1_generation'])), 'F1 generation')
@@ -94,6 +98,7 @@ def make_plan(source):
         require(len(set(paths)) == 10, 'folds must have distinct source artifact paths: ' + kind)
     require(source['core']['version'] == '0.1.3' and source['core']['sources'] and
             source['core']['wheels'] and source['execution_files'], 'core/code identity')
+    require(set(source['execution_files']) == CONSUMED_FILES, 'complete consumed code identity required')
     require(set(source['core']) == {'version', 'sources', 'wheels', 'dependencies'} and
             set(source['core']['dependencies']) == set(DEPENDENCIES) and
             source['core']['dependencies']['backtest-core'] == '0.1.3', 'dependency identity')

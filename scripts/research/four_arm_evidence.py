@@ -76,6 +76,20 @@ def attach_policy_trace(strategy, trace, execution_states=None):
     original = strategy.orders_for
     current_decision = {}
 
+    def capture_exit_call(name, leg):
+        method = getattr(strategy, name)
+        def wrapped(*args, **kwargs):
+            previous = current_decision.get('exit_leg')
+            current_decision['exit_leg'] = leg
+            try:
+                return method(*args, **kwargs)
+            finally:
+                current_decision['exit_leg'] = previous
+        setattr(strategy, name, wrapped)
+
+    capture_exit_call('_exit_tranche_order', 0)
+    capture_exit_call('_exit_b_leg_order', 1)
+
     def orders_for(**kwargs):
         current_decision['day'] = kwargs['trading_date']
         before = json_value(strategy.book.episodes)
@@ -101,6 +115,8 @@ def attach_policy_trace(strategy, trace, execution_states=None):
         state = None if execution_states is None or day is None else execution_states.get((episode.code, day))
         trace.emit('exit_zero_request', trading_date=day, episode=episode, hold=hold,
                    account=account_view_snapshot(account), decision=decision, reason=reason,
+                   exit_leg=current_decision.get('exit_leg'),
+                   exit_order_legs=dict(episode._exit_tranche_of_order),
                    execution_state=state, execution_state_key=None if day is None else [episode.code, str(day)])
         return reason
 

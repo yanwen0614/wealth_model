@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from scripts.research import four_arm_study as study
+from scripts.research.four_arm_proof import CONSUMED_FILES
 from scripts.research.walkforward_folds_v2 import folds_v2_for_protocol
 
 
@@ -19,11 +20,11 @@ def descriptor():
             'training_head': f'{index:040x}',
             'artifacts': {kind: {'path': f'/{fold.name}/{kind}', 'sha256': f'{index+1:064x}'}
                           for kind in study.ARTIFACTS}}
-    return {'study_id': 'fixture', 'f1_generation': 'existing_f1', 'a_mode': 'reuse', 'inputs': inputs,
+    return {'study_id': 'fixture', 'f1_generation': 'existing_f1', 'f1_coverage': None, 'a_mode': 'reuse', 'inputs': inputs,
             'core': {'version': '0.1.3', 'sources': {'core.py': 'a'*64}, 'wheels': {'core.whl': 'b'*64},
                      'dependencies': {k: '0.1.3' if k == 'backtest-core' else 'fixture'
                                       for k in study.DEPENDENCIES}},
-            'execution_files': {'driver.py': 'c'*64},
+            'execution_files': {p: study.digest('fixture source') for p in CONSUMED_FILES},
             'source_identity': {'files': {'/db': {'exists': True, 'sha256': 'd'*64}},
                                 'fold_codes': {f: ['AAA'] for f in inputs},
                                 'fold_files': {f: ['/db'] for f in inputs}}}
@@ -141,7 +142,7 @@ def valid_report():
 
 
 class ReportReferenceTest(unittest.TestCase):
-    def test_pinned_raw_report_roundtrip_and_drift_not_zero(self):
+    def test_pinned_rows_without_generation_and_ga_proof_are_incomplete(self):
         from scripts.research.four_arm_reports import read_bound_reports
         source = descriptor()
         plan = study.make_plan(source)
@@ -172,9 +173,9 @@ class ReportReferenceTest(unittest.TestCase):
             manifest = {'files': {str(p.relative_to(root)): study.sha(p) for p in root.rglob('*') if p.is_file()}}
             (root / 'manifest.json').write_text(json.dumps(manifest))
             references = {'F2:B': {'root': str(root), 'manifest_sha256': study.sha(root / 'manifest.json')}}
-            loaded, bindings = read_bound_reports(plan, references)
-            self.assertTrue(study.economics(loaded['F2:B'])[0])
-            self.assertTrue(bindings['F2:B']['same_execution_files'])
+            loaded, _bindings = read_bound_reports(plan, references)
+            self.assertFalse(study.economics(loaded['F2:B'])[0])
+            self.assertIn('missing_evidence_files', loaded['F2:B'])
             (root / 'B_report.json').write_text('{}')
             with self.assertRaisesRegex(ValueError, 'file drift'):
                 read_bound_reports(plan, references)
@@ -195,7 +196,7 @@ class BindingTest(unittest.TestCase):
             'A_union.json': valid_report()['union'], 'execution_inputs.json': {}}
         root = Path(plan['nodes']['F2:G-A']['generation'])
         files = {'execution_inputs.json': 'a'*64, 'execution_context.json': 'b'*64}
-        with patch.object(refs, 'load_reference', return_value=(root, files, saved)), patch.object(refs, 'bind_sources'):
+        with patch('scripts.research.four_arm_proof.verify_gate1', return_value=(root, files, saved)), patch.object(refs, 'bind_sources'):
             result = refs.bind_reference(root, 'c'*64, plan, 'F2', {'hashes': {}}, {'reused_gate': {'files': {}}})
             self.assertEqual(result['fold'], 'F2')
             for key, change in (('plan.json', {'fold': plan['descriptor']['inputs']['F1']['fold']}),
