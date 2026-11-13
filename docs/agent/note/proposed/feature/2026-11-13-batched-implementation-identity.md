@@ -1,10 +1,10 @@
 # Agent Note: 分批四臂的实现身份与退化证据归属
 
-Status: proposed — 预注册 §8.2 网格只有一套实现（`staged_policy_sweep.py` → `BatchedOrderStrategy`），而 gate1 退化证据来自另一套实现（`gate1_run.py` → `batched_v2.BatchedOrdersStrategy`）；四臂究竟落在哪套实现、沿用旧实现需补哪些证据，尚未裁决
+Status: proposed — 记录两套分批实现的差异与现有退化证据的归属；新四臂拟用 `batched_v2`，其 half_year 退化验证尚未运行
 
 ## Problem
 
-分批四臂（A/B/C/D）准备开跑前，必须先冻结「用哪个类」，因为仓库里存在**两套互不相同**的分批策略实现，且现有退化证据只覆盖其中一套。
+分批四臂（A/B/C/D）的准备方案须明确「用哪个类」，因为仓库里存在**两套互不相同**的分批策略实现，且现有退化证据只覆盖其中一套。新四臂处于拟议、未运行状态。
 
 ### 两套实现的身份差异（源码实测，非文档转述）
 
@@ -12,83 +12,81 @@ Status: proposed — 预注册 §8.2 网格只有一套实现（`staged_policy_s
 |---|---|---|
 | 类名 | `BatchedOrderStrategy` | `BatchedOrdersStrategy`（多一个 s） |
 | 策略参数类 | `BatchedPolicy` | `BatchedPolicyV2` |
-| 文件大小 | 16,496 B | 69,269 B |
+| 文件字节（`git cat-file -s`，HEAD `242c97d`） | 16,496 | 67,932 |
 | 构造签名 | `(prediction_adapter, policy)` | `(prediction_adapter, policy, *, occupancy=None, book=None)` |
 | `exit_rank` 默认 | **20** | **600** |
 | `entry_band` 默认 | **10** | **100** |
 | `cash_reserve` 默认 | **0.005** | **0.0** |
-| `continuity` 字段 | 有 | 无 |
-| 预算口径 | 十槽预算，**不预估当日卖出回款**（保守） | 纯状态机骨架，`note_issue` 只记账、推进只由 `on_fill` 驱动 |
-| 持仓事实来源 | 策略侧 episode 记账 + `AccountView` | **只来自 core**（`AccountSnapshot`/`AccountView`），禁止用累计成交推断 |
+| `continuity` 字段 | 有（`BatchedPolicy.continuity`） | 无 |
+| 预算口径 | 十槽预算，**不预估当日卖出回款**（保守） | 纯状态机骨架，`note_issue` 只记账、推进只由 `on_update` 的 FILL/TERMINAL 驱动（`batched_v2.py:1227-1247`） |
+| 持仓事实来源 | 策略侧 episode 记账 + `AccountView` | **只来自 core**（`AccountSnapshot`/`AccountView`） |
 | 零单语义 | 未区分 | `ZeroRequestKind` 三态（已达标/未达标/无资格）显式区分 |
-| 服务链路 | 预注册 §8.7 指定的 `staged_policy_sweep.py` | half_year 主档链路（成交驱动、持仓取自 core、占用并集），已产出 expanding F10 退化证据 |
+| 服务链路 | 预注册 §8.7 指定的 `staged_policy_sweep.py` | `gate1_run.py` 的退化门；新四臂拟用 |
 
-两者是**并列的独立实现**，`batched_v2.py` 自己的 docstring 明确写「为什么另开文件：`batched_order_strategy.py` 服务 D0 旧链路……语义已冻结；v2 主档需要『成交驱动、持仓取自 core、占用并集』的新骨架」。
+两者是**并列的独立实现**，`batched_v2.py` docstring 明确写「另开文件：`batched_order_strategy.py` 服务 D0 旧链路……语义已冻结」。旧类的身份一直是明确的：`staged_policy_sweep.py:53` 导入 `BatchedOrderStrategy`，`:445` 构造 `BatchedOrderStrategy(adapter, policy)`；其 `policy` 侧的 `continuity` 键与默认值 `exit_rank=20`/`entry_band=10`/`cash_reserve=0.005` 共同构成旁证。D0 旧族**已经跑过** 8 折 16+3（`logs/walkforward/F1..F8/staged_backtest.json` 存在），未跑的是 v2 / half_year 协议。
 
-### 证据归属断裂
+`B_continuity` 是旧类独有字段，**不是**新四臂的阻塞项；只有当将来要把旧 16+3 网格迁移到 `batched_v2` 时，才需要它的映射方案。
 
-`gate1_run.py`（`scripts/research/gate1_run.py`）：
-- L38 `from backtest.cnn_adapter.batched_v2 import BatchedOrdersStrategy, BatchedPolicyV2`
-- L400 `policy = BatchedPolicyV2(...)`
-- L415 `strategy = BatchedOrdersStrategy(request.adapter, policy, occupancy=request.occupancy)`
+### 证据归属分裂
 
-`staged_policy_sweep.py`（预注册 §8.7 指定的唯一实现）：
-- L35 `from backtest.cnn_adapter.batched_order_strategy import (..., BatchedOrderStrategy, BatchedPolicy, ...)`
-- L136 `strategy = BatchedOrderStrategy(adapter, policy)`
+- **gate1**（`scripts/research/gate1_run.py`）：L38 `from backtest.cnn_adapter.batched_v2 import BatchedOrdersStrategy, BatchedPolicyV2`；L400 构造 `BatchedPolicyV2`；L415 `BatchedOrdersStrategy(request.adapter, policy, occupancy=request.occupancy)`；L510-511 把工厂与 `_DelegateObserver` 分别接成 `strategy_factory` / `extra_observers`。
+- **staged sweep**：`staged_policy_sweep.py:53` 导入旧类，`:445` 构造旧类。
 
-**⟹ gate1 的退化等价性 PASS 证明的是 `batched_v2.BatchedOrdersStrategy` 在 `BatchedPolicyV2` 参数下的行为，不能转移到 `staged_policy_sweep.py` 使用的 `BatchedOrderStrategy`。** 两者名字近似但实现不同、默认参数不同（`exit_rank` 20 vs 600、`entry_band` 10 vs 100、`cash_reserve` 0.005 vs 0.0）。
+**⟹ gate1 的退化等价性 PASS 证明的是 `batched_v2.BatchedOrdersStrategy` 在 `BatchedPolicyV2` 参数下的行为，不能转移到旧类。** 两者名字近似但实现不同、默认参数不同。
 
-### gate1 证据的实际位置与内容
+### gate1 证据的实际内容
 
-`logs/gate1/` 在主工作区不存在，但**原始证据完整保存在 `D:\code\cnn_wt_batch\logs\gate1\`**（实测目录存在，非丢失）：
+原件在主工作区无 `logs/gate1/`，完整副本在 `D:\code\cnn_wt_batch\logs\gate1\`，已归档 `D:\code\cnn_evidence\gate1_f10_20261111\`：
 
-| 文件 | 字节 | 内容 |
-|---|---:|---|
-| `verdict.json` | 7,452 | `verdict="PASS"`、`arm_identity_ok=true`、`comparison.ok=true` |
-| `comparison.json` | 2,561 | `band_equivalence.status="pass"`；`trades.left_count=162`、`right_count=162`、`left_only=0`、`right_only=0` |
-| `plan.json` | 4,544 | `fold="F10"`；`arm_b_policy` 实测 `exit_rank=600`、`entry_band=10`、`cash_reserve=0.0`、`exit_tranches=1`、`tranches=1` |
-| `A_baseline_v2/`、`B_degenerate_tranches1/` | 目录 | 两臂产物 |
-| `ledger.tsv` | 4,092 | 逐笔台账 |
-| `INVALID_run1_*` | 3 项 | 首轮无效运行，保留并隔离 |
+| 项 | 值 |
+|---|---|
+| 归档体积 | 现存 batch 树 39 载荷 / 12,789,206 B；归档清单 40 文件 / 12,793,419 B（含 `PENDING_START.md`、`SHA256SUMS.csv`） |
+| `verdict.json` | `verdict="PASS"`、`arm_identity_ok=true`、`comparison.ok=true` |
+| `comparison.json` | `band_equivalence.status="pass"`（`n_days_checked=126`，`n_mismatch=0`）；`trades.left_count=162`、`right_count=162`、`left_only=0`、`right_only=0`；`nav.n_nav_mismatch=0`；`intents.n_mismatch=0` |
+| `plan.json` | `fold="F10"`；`arm_b_policy` 实测 `exit_rank=600`、`entry_band=10`、`cash_reserve=0.0`、`exit_tranches=1`、`tranches=1`、`lot_size=100`、`max_holdings=10`；`frozen_backtest` 指向 `logs/walkforward_v2_core013_fullcalendar_bt/F10/backtest.json`（expanding） |
+| `run.json` | A 臂 `strategy_factory=null`、`policy=null`、`config_hash=05a0fba4…`；B 臂 `strategy_factory="batched_degenerate"`、`policy` 含 `tranches=1`、`policy_counters` 含 `duplicate_event_count=0`、`stale_snapshot_count=0`、`config_hash=de1b3a81…` |
+| `INVALID_run1_*` | 4 项顶层条目（`INVALID_run1_comparison.json`、`INVALID_run1_verdict.json`、`INVALID_run1_A_baseline_v2/`、`INVALID_run1_B_degenerate_tranches1/`），首轮无效运行，保留并隔离 |
 
-`plan.json` 的 `arm_b_policy` 与构造代码共同构成身份证据（参数取值与默认值一致**只能作旁证**，不能独立证明用了哪个类）：`exit_rank=600` 与 `BatchedPolicyV2` 默认值一致，而 `BatchedPolicy`（旧实现）默认 `exit_rank=20` —— 证明 gate1 跑的是 `BatchedPolicyV2`。`frozen_backtest` 指向 `logs/walkforward_v2_core013_fullcalendar_bt/F10/backtest.json`，即 expanding 协议的 F10，非 half_year。
+**实现类身份不能靠单一证据**：`exit_rank=600` 与 `BatchedPolicyV2` 默认值一致只是旁证（默认值可被显式传参覆盖）；缺少 `continuity` 也不能独立证明身份。联合证据包括：`BatchedOrdersStrategy.__init__` 显式拒绝非 `BatchedPolicyV2`（`batched_v2.py:823-824`）、其构造签名接收 `occupancy=`/`book=`（旧类不接收，误传会 `TypeError`）、`gate1_run.py:415` 的工厂构造，以及 `run.json` 的实例 `policy` 与 `policy_counters`（A 臂两者皆 `null`）。`config_hash` 两臂本就预期不同（`05a0…` vs `de1b…`），不能作为类身份判据。
 
-清 `cnn_wt_batch` 树前必须先把整份 `logs/gate1/` 归档到外部并记录 SHA；`INVALID_run1_*` 一并保留并标注隔离。**不得重建或冒充**，也不得因主仓无此相对路径就推翻已关闭的第一门。
+### 证据的两处补充核验
+
+- `cnn_evidence\gate1_f10_20261111\` 的 `SHA256SUMS.csv` 覆盖 39 个载荷；archive ↔ 现存 batch 源树逐项 SHA/字节一致，共 12,789,206 B。加清单本身为 40 文件 / 12,793,419 B。
+- `cnn_evidence\holding_period_tax_20261113\` 27 文件 / 110,603 B、`cnn_evidence\staged_v2_param_20261113\` 8 文件 / 61,600 B——核验边界仅 archive → manifest，源树已删，不能声明完成源树双向比对。
+
+清 `cnn_wt_batch` 树前必须先把整份 `logs/gate1/` 归档并记录 SHA；`INVALID_run1_*` 一并保留并标注隔离。**不得重建或冒充**，也不得因主仓无此相对路径就推翻已关闭的第一门。
 
 ## Proposal
 
-四臂实验开跑前必须二选一并写清：
+新四臂**拟用** `batched_v2.BatchedOrdersStrategy` + `BatchedPolicyV2`（定义与固定值见 `2026-11-13-batched-four-arm-dev-protocol.md`），与旧 §8 族分开：旧族走 `staged_policy_sweep.py`，新实验不冒称覆盖其 16+3 网格。
 
-### 选项 1：沿用 `staged_policy_sweep.py`（§8.7 指定实现）
+各角色与归档原名的对应关系（避免沿用旧名造成混淆）：
 
-需承认：现有的 gate1 退化 PASS **不覆盖**这条路。开跑前必须为 `BatchedOrderStrategy` 单独做退化验证：
-- 退化臂（`N=1, exit_tranches=1`）与 `CnnTargetOrderStrategy` 基线逐日逐笔等价
-- 事件契约（T+1 锁定、零手、拒单、部分成交）在 `BatchedOrderStrategy` 下的行为自证
-- 结果必须独立落盘，不得引用 `logs/gate1` 的 PASS
+| 角色 | 实现 | 归档/旧名 |
+|---|---|---|
+| A（比较基线） | 现有 target 策略，`strategy_factory=None`（`target_size=100, sell_buffer=500`） | 旧名 `A_baseline_v2`（expanding F10 的 target 基线，非本实验的 A） |
+| A_deg / G（退化等价臂） | `BatchedPolicyV2(tranches=1, exit_tranches=1, ...)` | 旧名 `B_degenerate_tranches1` |
 
-优点：与预注册 §8.7 字面一致；`build_grid()` 的 16 点 SHA 已冻结（`246fa5e8...`）。
-缺点：需要新做退化验证；`BatchedOrderStrategy` 明确「不预估当日卖出回款」（保守口径），与 v2 主档的成交驱动语义不同。
+### 等价门要求（未运行验证）
 
-### 选项 2：换接 `batched_v2.BatchedOrdersStrategy`
+- 工厂真实签名是 `strategy_factory(request)`（`StrategyBuildRequest`）；返回策略或 `StrategyBuildResult`。`orders_for` 使用的同一策略实例，其 `on_update` 必须实际收到每个应订阅事件。迟绑定 `_DelegateObserver`（`gate1_run.py:377-390`）是现有接线方式之一；要求是初始化次序正确（runner 先调工厂（`runner.py:489`）、后 `_assemble_observer`（`runner.py:540`））、不漏订阅、不接错实例、不重复投递。
+- 显式 `portfolio_top_n=100`；公司行动开启时把同一 `ExecutionOccupancy` 传入；observer 顺序固定 占用 → extra → ledger（`runner.py:256-281`）；`on_update` 异常 fail-closed。
+- `duplicate_event_count == 0`、`stale_snapshot_count == 0` 与事件覆盖是**待实测要求**；gate1 单折的 0 不能当作新实验的既得结论。
+- 新实验的 A/A_deg 须同折、同冻结快照、同执行上下文（拟先做 F1 单折准备，见 protocol note）。
 
-需承认：这会偏离 §8.7 的字面指定（§8.7 写的是 `staged_policy_sweep.py` ≠ `batched_v2`），且 `batched_v2` 的参数类**没有** `continuity` 字段 → B 档 `B_continuity` 需要一个映射方案（等价参数或显式声明该点不可用）。
-
-需说明：`batched_v2` 的默认参数与 §8.2 冻结值不一致（`exit_rank` 600 vs 20、`entry_band` 100 vs 10、`cash_reserve` 0.0 vs 0.005），必须显式传参对齐，不得依赖默认值。
-
-优点：可直接复用 gate1 退化证据（原件在 `cnn_wt_batch`，已归档 `cnn_evidence\gate1_f10_20261111\`，39 载荷/12,789,206 B，双向校验 0 不符；但该 PASS 只覆盖 **expanding F10 单折**，不等于 half_year 十折退化验证已通过）。
-缺点：与预注册 §8.7 不一致，需另立 note 说明偏离；`B_continuity` 映射待定。
+引用退化证据必须绑定 code/file SHA、policy/执行上下文、preds/checkpoint/数据、fold/协议，以及 `slots>0` 且 candidate 非空的实际事件覆盖；实质变化需重新评估覆盖，而不是把证据一次判为永久有效或一律失效。`tranches>1` 不能借退化 PASS 宣称分批语义通过。逐日 NAV 位模式、成交多重集、意图、自检与三 scope 并集要求见 protocol note；历史 half_year `backtest.json` / `summary.json` 不含逐日 NAV 或逐笔成交数组，只能作诊断。
 
 ## Alternatives considered
 
-- **认为两者是同义改名，直接沿用 gate1 PASS**：落败。实测类名不同（`BatchedOrderStrategy` vs `BatchedOrdersStrategy`）、文件不同、默认参数不同（`exit_rank` 20 vs 600 等 3 项）、`batched_v2` docstring 明确声明是「另开文件」的新骨架。这是不同实现，不是别名。
-- **只跑外部对照 A（`target 100/500`）就宣称分批族有结论**：落败。预注册 §8.4 第 11 条要求分批族必须与 3 个外部对照 + `C_batch1_n1` **并列报告**；只跑 A 不构成分批证据。
-- **用外部 A 的完整政策绩效与分批臂比较，把差异归因于「分批」**：落败。A（`exit_rank=600`）与分批族（`exit_rank=20`）在退出规则上就不同，差异混杂了退出阈值效应，不能归因纯分批。可以比较完整政策绩效（允许），不能把差异归因于分批机制本身。
-- **认为 `419a97b` 需要重新合入**：落败。`git merge-base --is-ancestor 419a97b main` exit=0，已是 main 祖先，再 merge 是无操作。真正要防的是用旧树文件整段覆盖新 main，不是重复合并。
+- **认为两者是同义改名，直接沿用 gate1 PASS**：落败。实测类名不同、文件不同、默认参数不同（`exit_rank` 20 vs 600、`entry_band` 10 vs 100、`cash_reserve` 0.005 vs 0.0）、`batched_v2` docstring 明确声明是「另开文件」的新骨架。这是不同实现，不是别名。
+- **新四臂沿用旧类 `BatchedOrderStrategy`（§8.7 字面实现）**：不作为本轮路径。需为旧类新做退化验证，且其默认 `exit_rank=20`/`entry_band=10`/`cash_reserve=0.005` 会替换主档退出与预算口径；旧族 16+3 在 D0 的既有产物不等于本次 half_year 证据。
+- **把旧 16+3 网格整体迁移到 `batched_v2`**：不在本轮范围。该做法才需要 `B_continuity` 的映射方案与 grid SHA 重算，属独立任务。
+- **只跑 A（`target 100/500`）就宣称分批族有结论**：落败。预注册 §8.4 第 11 条要求分批族与 3 个外部对照 + `C_batch1_n1` 并列报告；只跑 A 不构成分批证据。
+- **认为 `419a97b` 需要重新合入**：落败。`git merge-base --is-ancestor 419a97b main` exit=0，已是 main 祖先，再 merge 是无操作。真正要防的是用旧树文件整段覆盖新 main。
 
 ## Consequences
 
-- 四臂开跑前必须先裁决实现身份（选项 1 或 2），裁决前不得产出任何「分批族结论」。
-- 若选选项 1，需新增 `BatchedOrderStrategy` 的退化验证证据，且不得引用 `logs/gate1`。
-- 若选选项 2，需另立 note 记录对 §8.7 的偏离，并解决 `B_continuity` 映射。
-- `logs/gate1/` 主工作区无此目录，但原始证据完整保存在 `cnn_wt_batch` worktree；清理该 worktree 前必须先归档整份目录并记 SHA，`INVALID_run1_*` 一并保留隔离。任何引用 gate1 PASS 的论述必须限定为 `batched_v2.BatchedOrdersStrategy` + `BatchedPolicyV2`，且注明是 expanding F10。
-- 两待合分支（`feat/staged-v2-param` @ `a0c0429`、`feat/holding-period-tax-v2` @ `58d789b`）与 main 的三方合并**无内容冲突**（`git merge-tree` 单行输出无冲突文件），合并会保留 main 的 memory 版本；memory 更正**不是**代码合入的技术前置。
+- 两分支已合入 main：`feat/staged-v2-param` @ `a0c0429` → merge `9745dc8`；`feat/holding-period-tax-v2` @ `58d789b` → merge `3ad7ed5`（与当前 `feat/holding-period-tax` 分支不是同一条，不作清理判决）。
+- 新四臂的 half_year 退化（G-A）当前 0 折；G-C 的三态只在内存状态/计数、无逐事件落盘，须新增观察落盘才可逐事件核验，当前仅有弱代理。
+- pretax 与 20% stress 都是代理，不关闭正式 #1 的真实税后资金预算；真实目标门槛仍适用。
+- 任何引用 gate1 PASS 的论述必须限定为 `batched_v2.BatchedOrdersStrategy` + `BatchedPolicyV2`、expanding F10 单折、`entry_band=10`。

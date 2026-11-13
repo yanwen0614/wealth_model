@@ -1,83 +1,92 @@
 # Agent Note: 分批四臂（A/B/C/D）开发性对照协议
 
-Status: proposed — 四臂定义已冻结（本 note），但 half_year 十折退化验证计划与开跑授权尚未完成；不冒称覆盖预注册 §8 旧策略族
+Status: proposed — 记录本次开发性对照实验的四臂定义与固定值；half_year 退化验证尚未运行，不冒称覆盖预注册 §8 旧策略族
 
 ## Problem
 
-用户要求回答「只分批买 / 只分批卖 / 两者同时」相对不分批基线的增量效果。仓库里有两套分批实现（见 `2026-11-13-batched-implementation-identity.md`），必须先冻结本实验用哪套、固定什么、变什么，否则产出不可解释。
+需要回答「只分批买 / 只分批卖 / 两者同时」相对不分批基线的增量效果。仓库里存在两套分批实现（见 `2026-11-13-batched-implementation-identity.md`），必须先写清本实验用哪套、固定什么、变什么，否则产出不可解释。
 
-本 note 冻结的是一次**新的开发性对照实验**，不是预注册 §8 旧策略族的复现，也不修改其 16+3 网格。
+本 note 提议一次**新的开发性对照实验**的设计，尚未运行；它不是预注册 §8 旧策略族的复现，也不修改其 16+3 网格。
 
-## Decision
+## Proposal
 
 ### 实现：`batched_v2.BatchedOrdersStrategy` + `BatchedPolicyV2`
 
-选它的理由：
-- 已有与 half_year 主档同源的退化证据（expanding F10，`plan.json` 实测 `exit_rank=600`）
-- 成交驱动（推进只由 `on_fill`）、持仓事实只取自 core（`AccountState`/`AccountView`）、占用并集支持
-- `run_cnn_backtest` 已支持 `strategy_factory` 注入（`gate1_run.py:510` 实测），无需改 runner
+- 成交驱动（推进只由 `on_update` 的 FILL/TERMINAL 驱动，`batched_v2.py:1227`）、持仓事实只取自 core、占用并集支持（`batched_v2.py:1077`）。
+- `run_cnn_backtest` 已支持 `strategy_factory(request)` 注入：参数是 `StrategyBuildRequest`，返回策略对象或 `StrategyBuildResult(strategy, portfolio_top_n=100)`（`runner.py:322,348-354,474-492`）。已有注入能力可供后续 driver 使用。
 
-明确不选 `staged_policy_sweep.py` 的 `BatchedOrderStrategy`：本次四臂**不冒称覆盖**预注册 §8，因此 `B_continuity`（该实现独有字段）不阻塞本实验，也不得被悄悄算作已验证。
+与旧 §8 族的分界：预注册 §8.7 指定的是 `staged_policy_sweep.py` → `batched_order_strategy.BatchedOrderStrategy`（默认 `exit_rank=20`/`entry_band=10`/`cash_reserve=0.005`，并用 `BatchedPolicy.continuity`）。D0 旧族**已经跑过** 8 折 16+3（`logs/walkforward/F1..F8/staged_backtest.json` 存在），未跑的是 v2 / half_year 协议。旧类的身份本身是明确的，不存在「旧族不知道用哪个类」的问题。
 
-### 四臂定义（共同冻结，仅一处不同）
+`B_continuity` 只是旧类字段，**不是**本实验的阻塞项；只有当将来要把旧 16+3 网格迁移到 `batched_v2` 时，才需要它的映射方案。
 
-| 臂 | 入场 | 退出 |
-|---|---|---|
-| A（基线） | `tranches=1` | `exit_tranches=1` |
-| B（只分批买） | `tranches=3, interval=3` | `exit_tranches=1` |
-| C（只分批卖） | `tranches=1` | `exit_tranches=2, exit_interval=3` |
-| D（两者） | `tranches=3, interval=3` | `exit_tranches=2, exit_interval=3` |
+### 四臂定义（共同固定，仅分批参数不同）
 
-**四臂共同固定值（冻结，不分臂变化）**：
+| 臂 | 入场 | 退出 | 说明 |
+|---|---|---|---|
+| A（比较基线） | 现有 target 策略，`strategy_factory=None`（`target_size=100, sell_buffer=500`） | 同左 | 不是分批实例 |
+| A_deg / G（退化等价臂） | `BatchedPolicyV2(tranches=1)` | `exit_tranches=1` | 仅用于等价门，不与 A 混称 |
+| B（只分批买） | `tranches=3, interval=3` | `exit_tranches=1` | |
+| C（只分批卖） | `tranches=1` | `exit_tranches=2, exit_interval=3` | |
+| D（两者） | `tranches=3, interval=3` | `exit_tranches=2, exit_interval=3` | |
+
+**共同固定值（本实验提案，不分臂变化）**：
 
 ```
 weight_mode   = equal
-entry_band    = 100        ← 与 half_year 主档 target_size=100 同口径
-exit_rank     = 600        ← 与主档 threshold=600 同口径（这是与 §8 网格 exit_rank=20 的关键差异）
+entry_band    = 100        ← 分批臂的候选带与续建资格（非 §8 的 10）
+exit_rank     = 600        ← 与主档 threshold=600 同口径（非 §8 网格的 20）
 max_holdings  = 10
 cash_reserve  = 0.0
 lot_size      = 100
 ```
 
-**为什么 `exit_rank=600` 而不是 §8 的 20**：本实验要回答的是「在主档退出规则下，加分批是否有增益」。若用 `exit_rank=20`，退出规则本身被替换，差异会混杂退出阈值效应，无法归因于分批。这是本实验与 §8 网格的**有意偏离**。
+上述 policy 值适用于 A_deg/B/C/D；A 使用表中 target 构造路径，不把分批 policy 字段当成 A 的实参。历史名映射为 `A_baseline_v2` → A 的 target 角色、`B_degenerate_tranches1` → A_deg/G；历史实例只属于 expanding F10。
 
-**A 臂身份**：A 必须与 `run_cnn_backtest(mode="target", target_size=100, sell_buffer=500)` 逐日逐笔等价。这是四臂可解释性的前提。
+`entry_band=100` 既是 `BatchedPolicyV2` 的代码默认值，也是本组合引入的新自由度；**默认值相同不等于继承预注册**。当 `tranches>1` 时，`entry_band` 在实现里同时控制「续建资格」与「新候选」两件事（`batched_v2.py:1065-1072` 逐 code 复核 `rank > entry_band` 则取消剩余腿并 `mark_abandoned`；`batched_v2.py:1090-1097` 新候选按名次截断），因此它不等同于主档的 `target_size`。批数与间隔等参数粒度在旧 §8 有出处，不代表整个新组合已被预注册。
 
-### 退化验证计划（开跑前置，未完成）
+### 退化等价门（开跑前置，当前 0 折）
 
-已知：gate1 PASS 只覆盖 **expanding F10 单折**，且是 `BatchedPolicyV2(exit_rank=600)`。它证明的是 `tranches=1/exit_tranches=1` 与 target 基线等价，**不等于 half_year 十折退化验证已通过**。
-
-开跑前必须补：
-
-| 门 | 内容 | 覆盖 |
+| 门 | 内容 | 当前状态 |
 |---|---|---|
-| G-A | A 臂 vs `mode="target"` 在 half_year 十折逐日逐笔等价 | 10/10 折 |
-| G-B | B/C/D 各臂的 `peak_holdings ≤ 10` 且占用并集超限 = 0 | 10/10 折，逐日 |
-| G-C | C/D 臂的分批退出在 T+1 锁定、跌停、停牌下的 `ZeroRequestKind` 三态自证 | 逐事件 |
+| G-A | A_deg（`tranches=1/exit_tranches=1`）与 A（target）在同一冻结快照、等同执行上下文下逐日逐笔等价 | **未运行**（0 折） |
+| G-B | B/C/D 各臂逐日持仓并集 ≤ 10（三 scope） | 未运行 |
+| G-C | C/D 分批退出在 T+1 锁定/跌停/停牌下的 `ZeroRequestKind` 三态自证 | 未运行；三态当前只在内存计数，无逐事件落盘 |
 
-G-A 未通过前，B/C/D 的任何差异都无法归因于分批。
+G-A 未通过前，B/C/D 的任何差异都不能归因于分批。等价门的最小准备方案：预先选定 **F1**，A 与 A_deg 使用同一冻结快照（同一 preds / checkpoint / 数据）与等同执行上下文；建议单 driver 调用，但无需在同一 OS 进程内运行。`band=10` 与 `band=100` 两种退化变体可作候选追加覆盖，本方案只准备单折，不自动扩成十折或追加运行。
 
-### 判决口径（沿用预注册 #1/#2/#3，不新造判据）
+既有 gate1 是 **expanding F10 单折**（`gate1_run.py:814` 用 `get_fold_v2` 取 expanding 折），显式 `entry_band=10`、`exit_rank=600`、`cash_reserve=0.0`、`tranches=1`、`exit_tranches=1`、`lot_size=100`、`max_holdings=10`，其 PASS 不覆盖 half_year。half_year 与 expanding 同名折的 test 窗相同，因此不能仅凭 getter 断言「half_year 预测无法运行」；准确状态是：**现有 gate 驱动缺显式 half_year 身份校验与留存、适配验证及新产物路径，尚无已验证的 half_year 驱动**。此外 `gate1_run.py` 硬编码 expanding 且 `--out-root` 必须落在 `logs/gate1` 下（`gate1_run.py:721,741`）。主仓 `tmp/ga_degenerate/ga_runner.py` 仅有 helper、无执行入口，G-A 为 0 折；需要后续独立的 driver / 参数化任务（fold-set、protocol、独立产物根）。新产物须用独立根避开所有既有冻结证据；此要求不改变旧 sweep 的 `_staged` 白名单，也不把 `_staged` 同族一律禁写。
 
-| # | 判据 | 门槛 |
-|---|---|---|
-| 1 | 单折税后年化 ≥ 0 | 10/10 |
-| 2 | 单折年化超额 > 0 | 10/10 |
-| 3 | 任意交易日持仓并集 ≤ 10 | 10/10 |
-| 4 | 联合通过折数 | ≥ 8/10 |
+### 门禁内容（开跑时须逐项实测，不是已通过）
 
-臂间比较只报完整政策绩效（`annual`/`excess`/`max_drawdown`/`turnover`），**不把差异归因纯分批机制**（C 臂还改了退出分批节奏，D 臂两者都改）。
+- 实例身份 + observer 接线：`orders_for` 使用的同一策略实例，其 `on_update` 必须实际收到每个应订阅事件。gate1 用迟绑定 `_DelegateObserver`（`gate1_run.py:377-390`）把事件转给工厂里构造的实例，这是现有接线方式之一。真实要求是 factory 与 extra observer 的初始化次序正确（runner 先调 `strategy_factory(request)`、后 `_assemble_observer`，`runner.py:489` vs `runner.py:540`）、不漏订阅、不接错实例、不重复投递，`on_update` 异常 fail-closed。
+- 显式 `portfolio_top_n=100`（`gate1_run.py:419` 的写法可照抄）；`corporate_actions` 开启时传入同一 `ExecutionOccupancy`；observer 顺序固定 占用 → extra → ledger（`runner.py:256-281`）。
+- `duplicate_event_count == 0`、`stale_snapshot_count == 0` 与事件覆盖需实际核验（gate1 的 run.json 里两者为 0，但那是单折展开时序下的实测值，不是新实验的既得结论）。
+- 原始成交 `trades_raw` ↔ `trades.parquet` 自检；同版本逐日 NAV 位模式、成交多重集、意图比较，另报 slots>0 且 candidate 非空的实际覆盖数，防止空覆盖通过。
+- `config_hash` 跨臂**预期不同**，不得用相等做门禁；它只能标识输入组合，不标识实现类。
+- 三 scope 持仓并集（`row_post_state` / `all_states_pre_post` / `daily_decision`）联合 ≤ 10；空槽/非空日数、缺日计入不完整。
+- 声明窗与结算 buffer 窗分开统计；NAV 须由 `account_snapshots` 或显式含 unlisted 估值的口径重建，不得用 ledger 最后一行冒充声明末日。
+- 历史 half_year 归档产物只能作诊断比较，不能当同版本逐位基线；`backtest.json` / `summary.json` 没有逐日 NAV 或逐笔成交数组，不能据此恢复逐位基线。
+
+G-C 需要新增逐事件观察与落盘，才能核验 `ZeroRequestKind` 与 T+1/跌停/停牌场景的对应关系；现有内存状态/汇总计数只能作弱代理，不能宣称三态已可逐事件自证。
+
+### 证据引用与判据
+
+引用退化证据时必须绑定：代码与文件哈希、policy/执行上下文、preds/checkpoint/数据、fold 与协议、以及 slots>0 的非空事件覆盖。任一实质变化都需重新评估覆盖，不能写成「对任何后续实验永久有效」。`tranches>1` 不能借退化的 PASS 宣称分批语义已通过。
+
+判决沿用预注册判据，不新造：`#1` 单折年化 ≥ 0、`#2` 单折年化超额 > 0、`#3` 任意交易日持仓并集 ≤ 10、联合通过 ≥ 8/10。臂间只报完整政策绩效（`annual`/`excess`/`max_drawdown`/`turnover`），不把差异归因纯粹分批机制（C 改了退出节奏、D 两者都改）。
+
+税务口径：当前只有 pretax 与独立的 20% 股息税压力代理，正式 #1（税后真实资金预算）未关闭；代理结果不得写成正式过门。
 
 ## Alternatives considered
 
-- **沿用 `staged_policy_sweep.py` + §8 网格（`exit_rank=20`）**：落败。`BatchedOrderStrategy` 无 half_year 退化证据，且 `exit_rank=20` 会替换主档退出规则，混入退出阈值效应；另外它的 gate1 等价证据不存在。
-- **只跑 B 臂（只分批买）三点**：落败。无法分离「分批买」与「分批卖」的各自贡献，也无法验证两者是否互相抵消。
-- **用 `exit_rank=20` 对齐 §8 以复用其判据**：落败。§8 判据是「分批族能否替代 §4 主参数」，与本次「主档加分批是否有增益」是不同问题；混用会同时污染两个结论。
-- **不跑 A 臂，直接用历史 `backtest.json` 作基线**：落败。A 臂必须由同一 `strategy_factory` 路径产出，否则「等价」只是假设而非实测。
+- **沿用 `staged_policy_sweep.py` + `BatchedOrderStrategy` 跑本次四臂**：落败为主要路径。其默认 `exit_rank=20`/`entry_band=10`/`cash_reserve=0.005` 会替换主档退出与预算口径，差异混杂退出阈值效应；且它没有 half_year 退化证据。旧族本身的 16+3 已跑（D0），但那不是本次问题。
+- **把 gate1 的 A_baseline_v2 直接当四臂的 A**：落败。A_baseline_v2 是 expanding F10 单折的 target 基线，而本次 A 必须在 F1 half_year 的等同上下文里现跑；且 A 与 A_deg 是两个不同角色，不能合并命名。
+- **用 `exit_rank=20` 对齐 §8 以复用其判据**：落败。§8 判据问「分批族能否替代 §4 主参数」，本次问「主档加分批是否有增益」，混用会同时污染两个结论。
+- **不跑 A 臂，直接用历史 `backtest.json` 作基线**：落败。A 必须与 A_deg 同批、同快照、同上下文产出，否则「等价」只是假设。
 
 ## Consequences
 
-- 本实验的结论**不能**用于宣告预注册 §8 分批族通过或失败；§8 网格仍是未执行状态。
-- 若 G-A（十折等价）不通过，四臂结果作废，需先修 `batched_v2` 与 target 的口径差异。
-- `exit_rank=600` 是本实验的冻结选择；改成 20 是同一次运行的参数变化，属新实验。
-- A 臂等价性一旦在十折确认，可作为后续任何 `batched_v2` 实验的基线引用。
+- 本实验结论不能用于宣告预注册 §8 分批族通过或失败；§8 网格在 D0 已跑、在 v2/half_year 未跑。
+- G-A 未通过（当前 0 折）前，B/C/D 结果不可归因于分批；G-C 缺逐事件证据，只能记为待观测。
+- `entry_band=100`/`exit_rank=600`/`cash_reserve=0.0` 是本实验提案值；改成 §8 值属另一次实验。
+- 十折与 B/C/D 的开跑需要新的 driver/参数化支持，本 note 不实现、不运行。
