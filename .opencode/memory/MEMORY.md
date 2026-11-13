@@ -112,7 +112,7 @@
 - **映射裁决**（待评审）：A=外部对照 `target 100/500`（在网格内）；B= `A_N3_k3_equal`（在网格内）；C=§8.2 **无对应点**→若跑须标网格外新增点（`C_exit2_n1`）；D=`B_exit2`（在网格内）。
 - **§8.7 唯一实现 `staged_policy_sweep.py`**，分批族走独立 sweep 路径，**不走 `walkforward_eval`**。
 - **四个硬绑定的前置阻塞**（S1-S4/`12d53dc` note 237 行）：S1 折表是 D0 八折（`get_fold`）；S2 无 `--fold-set`/`--train_protocol`；S3 checkpoint 写死 `logs/walkforward/{fold}/run_s42`；S4 默认 out-root = D0 目录，**8 个旧 `staged_backtest.json` 已存在**（2026-11-01，覆盖风险）。
-- **P1-P6 参数化代码在 `feat/staged-v2-param`（未合入 main）**：`8ba7368`（P1-P6）+ `eab05e1`（summary D0 打印）+ P4 保护修复（v2+half_year 产物根白名单至 `logs/walkforward_v2_halfyear_staged`，黑名单 5 个冻结证据根）。d0 默认路径零漂移、build_grid 16 点 SHA `246fa5e8...` 不变。
+- **P1-P6 参数化代码在 `feat/staged-v2-param`（未合入 main）**：`8ba7368`（P1–P6，17 tests）+ `eab05e1`（summary D0 打印零漂移）+ `c323446`（P4 补全：只读证据根 fail-closed + `_staged` 独立产物根）+ `a0c0429`（白名单 deny-by-default：v2+half_year 产物根必须位于 `logs/walkforward_v2_halfyear_staged` 之内）。最终 45 tests OK；d0 默认路径零漂移、build_grid 16 点 SHA `246fa5e8...` 不变。
 - **教训（我犯过）**：曾误 grep `walkforward_prereg_v2_20261109.md` 得出「预注册无 §8.2」的错误结论，并写入 note（已 `git revert 20839c4` 重写为 `929a8fa`）。**分批族查预注册必须查 `walkforward_prereg_20261101.md`**。
 
 ### 分批买入/卖出策略（2026-11-11，代码已合入 main `419a97b`）
@@ -193,7 +193,7 @@
 - **summary 税口径来源一致性**（`483e8fa`）：双向校验、混根拒绝、三道写入保护、CLI 默认改 None、tax_note 覆盖。40 tests OK。
 - **helper 税口径阻断**（`145de05`）：preflight 矛盾折进 blocking、未知口径阻断、CLI 退出码跟随；pipeline 跨根校验。122 tests OK。
 - **adjusted+非默认税口径早拒绝**（`be07736`）+ **非默认需要 corporate_actions=True**（`c053233`）。21 tests OK。
-- **staged_policy_sweep v2 参数化**（`8ba7368` + `eab05e1`）：P1-P6 完整实现，23 tests OK；P4 保护冻结证据根不被 staged 产物污染。
+- **staged_policy_sweep v2 参数化**（分支 `feat/staged-v2-param`，未合入 main）：`8ba7368` 17 tests → `c323446` 39 → `a0c0429` 45；只读证据根保护与 `_staged` 独立产物根由 `c323446`+`a0c0429` 提供，`8ba7368`/`eab05e1` 当时只有「目标已存在拒绝 + 跨折集根拒绝 + D0 旧产物保护」三层。
 - **P4 证据根写保护**（子代理发现，线路核实修复）：v2+half_year 的 default_out_root 与 checkpoint-root 均指向冻结证据根 `logs/walkforward_v2_halfyear`，必须要求独立根或拒绝。
 - **c3 并集校验 fail-closed**（`68728b8`）：空 ledger 不再静默返回 peak=0。
 - **walkforward_eval ledger 透传**（`40c4780`）：`--write-ledger` 开关 + `c3_union_from_ledger` 只读校验（11 tests）。
@@ -238,8 +238,9 @@
 
 ## 待办
 - **v2 正式验收未通过**：half_year 账面 6/10 < 8/10（归零 5/10）；expanding 同 6/10。
-- 分批四臂：第二~四门未跑，C 臂待裁决，`staged_policy_sweep` 参数化已合入（P1-P6/P4）。
-- 正式 #1（税后真实资金预算）：仅 20% stress 固定压力情景，持股期税率脚本已写（只读分析未跑），`dividend_tax_policy_implemented=none`。
+- 分批四臂：第二~四门未跑，C 臂待裁决，实验范围（全 19 次 vs 只 A/B/D）待评审；`staged_policy_sweep` 参数化（P1–P6/P4）在 `feat/staged-v2-param`，**未合入 main**。
+- 两个分支待合入 main：`feat/staged-v2-param`（`a0c0429`，45 tests）与 `feat/holding-period-tax-v2`（`58d789b`，18 tests）；两者均基于 `066f6e7`，与 main 冲突仅在 memory 文件，合入后需在 main 重跑两套测试。
+- 正式 #1（税后真实资金预算）：仅 20% stress 固定压力情景；持股期差异税率**已跑十折事后重算**（三口径 20% flat / 除权日 FIFO / 卖出日 FIFO 通过折均为同一 6 折 F1/F2/F4/F5/F8/F9，无折翻转），**未关闭正式 #1**，`dividend_tax_policy_implemented=none`。
 - 判据 #10 因果性宣告：审计范围覆盖 19+6 项，未正式宣告。
 - 无干净半年留出窗（2026-01~08 已烧），任何新验证只能复用 10 折。
 - `undeclared`（十折都缺税字段）仍不阻断（helper 残留）。
