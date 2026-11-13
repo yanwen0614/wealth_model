@@ -501,6 +501,8 @@ def assert_preds_meta_protocol(meta_path: str | Path,
     payload = _read_json_object(path)
     if payload is None:
         return
+    if payload.get("kind") == "seed_ensemble":
+        raise ValueError("seed_ensemble requires a multiple-parent consumer validation gate")
     if (payload.get(PROTOCOL_FIELD) is not None
             or isinstance(payload.get("fold"), Mapping)
             or isinstance(payload.get("train_identity"), Mapping)):

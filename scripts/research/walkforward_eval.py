@@ -856,8 +856,12 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
                   board_cap: int | None = None,
                   board_prefix: str = "688",
                   arm_identity_path: str | Path | None = None,
-                  dividend_tax_policy: str = DEFAULT_DIVIDEND_TAX_POLICY) -> Path:
+                  dividend_tax_policy: str = DEFAULT_DIVIDEND_TAX_POLICY,
+                  target_only: bool = False) -> Path:
     """在 fold 的 test 子窗口跑预注册 §4 全网格，落盘 backtest.json。
+
+    ``target_only=True`` 仅运行主档 target100/sell500，不包含 rolling 或稳定性网格；
+    部分产物标记 evaluation_scope，不能进入 full summary/preflight。
 
     ``price_basis``：
     - ``raw``（默认，验收口径）：执行价/估值/整手/涨跌停全部用原始价
@@ -903,6 +907,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     只数。``backtest.json`` 结构不变；臂身份另落 ``arm_identity_path``（默认
     ``<fold_dir>/arm_identity.json``，仅 ``board_cap`` 非 ``None`` 时写）。
     """
+    if target_only and (thresholds is not None or primary_threshold not in (None, 600)):
+        raise ValueError("target_only fixes target=100/sell_buffer=500/threshold=600")
     if price_basis not in ("raw", "adjusted"):
         raise ValueError(f"price_basis must be 'raw' or 'adjusted', got {price_basis!r}")
     if fee_mode not in FEE_MODES:
@@ -943,6 +949,11 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     if existing_backtest.is_file():
         assert_fold_artifact_protocol(existing_backtest, train_protocol,
                                       fold_set=fold_set)
+        existing_scope = json.loads(existing_backtest.read_text(encoding="utf-8")).get(
+            "evaluation_scope", "full_grid")
+        requested_scope = "target_primary_only" if target_only else "full_grid"
+        if existing_scope != requested_scope:
+            raise ValueError("evaluation scope differs; use an independent out-root")
     _assert_tax_policy_writable(
         out_root, existing_backtest, dividend_tax_policy,
         default_root=_resolve_out_root(None, fold_set, train_protocol))
@@ -1027,7 +1038,9 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
 
     # target 网格：显式阈值时固定 target_size=100、以 sell_buffer=阈值-100 表示，
     # 保证「一个阈值一次回测」；否则保持既有 (TARGET_SIZE_GRID × SELL_BUFFER_GRID)。
-    if thresholds:
+    if target_only:
+        target_combos = [PRIMARY_TARGET]
+    elif thresholds:
         # 阈值必须 > target_size，否则 sell_buffer 为负、卖出条件退化。
         target_combos: list[tuple[int, int]] = []
         seen: set[int] = set()
@@ -1081,7 +1094,7 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
               + (f" 封板放行={audit.get('illegal_fills', 0)}" if audit else ""))
 
     rolling_rows: list[dict] = []
-    for top_n in TOPN_GRID:
+    for top_n in (() if target_only else TOPN_GRID):
         outcome = _run_fold_backtest(cache, parquet=parquet, mode="rolling", context=context,
                                      raw_market_dir=raw_market_dir, fee_mode=fee_mode,
                                      top_n=top_n)
@@ -1109,7 +1122,8 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
     else:
         primary_target = next(row for row in target_rows
                               if (row["target_size"], row["sell_buffer"]) == PRIMARY_TARGET)
-    primary_rolling = next(row for row in rolling_rows if row["top_n"] == PRIMARY_TOPN)
+    primary_rolling = (None if target_only else
+                       next(row for row in rolling_rows if row["top_n"] == PRIMARY_TOPN))
     payload = {
         "fold": fold.as_dict(),
         "fold_set": fold_set,
@@ -1139,12 +1153,16 @@ def backtest_fold(fold_name: str, *, parquet: str = DEFAULT_PARQUET,
             # 上下文在整个网格内复用，计数为累计值（codes_loaded 即被触达过的标的总数）
             "states": dict(context.states.stats),
         },
-        "primary": {"target": dict(primary_target), "rolling": dict(primary_rolling)},
+        "primary": {"target": dict(primary_target),
+                    "rolling": None if target_only else dict(primary_rolling or {})},
         "grid": {"target": target_rows, "rolling": rolling_rows},
         # 策略层 ST/退市风险新买入资格（--st-filter）。未开启时为 {"enabled": false}。
         # 与 execution.st_policy / states_gate（执行层 ST 名册）是两个不同的东西。
         "st_filter": st_payload,
     }
+    if target_only:
+        payload["evaluation_scope"] = "target_primary_only"
+        payload["missing_coverage"] = ["rolling", "target_grid", "stability_7_8_9"]
     if train_protocol != "expanding":
         # 仅非默认协议追加身份字段：expanding 产物保持既有字节结构不变。
         payload["train_protocol"] = train_protocol
@@ -1450,6 +1468,13 @@ def _execution_gate(payloads: Mapping[str, dict]) -> dict:
     }
 
 
+def assert_full_evaluation_scope(payload: Mapping[str, Any]) -> None:
+    """Partial research artifacts cannot enter full-grid acceptance consumers."""
+    scope = payload.get("evaluation_scope", "full_grid")
+    if scope != "full_grid":
+        raise ValueError(f"evaluation_scope={scope!r}: full grid/stability #7/#8/#9 unmeasured")
+
+
 def _fold_criteria(payload: dict) -> dict:
     """单折 §5.1 三条硬指标（主参数：target 100/500，rolling topn=10）。"""
     primary = payload["primary"]
@@ -1607,6 +1632,7 @@ def summarize(out_root: str | None = None, fold_set: str = "d0", *,
             # 必须与其中的 fold 窗口（可核内容）自洽，否则视为跨协议误读。
             assert_fold_artifact_protocol(path, train_protocol, fold_set=fold_set)
             payload = json.loads(path.read_text(encoding="utf-8"))
+            assert_full_evaluation_scope(payload)
             payloads[fold.name] = payload
             policy, source = _resolve_fold_tax_policy(payload, fold.name)
             tax_per_fold[fold.name] = policy
@@ -1878,6 +1904,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fold", default=None, help="单折，如 F5")
     p.add_argument("--run", default=None, help="checkpoint（best_model.pth）")
     p.add_argument("--backtest", action="store_true", help="跑预注册 §4 参数网格")
+    p.add_argument("--target-only", action="store_true",
+                   help="仅 target 100/500；无 rolling/网格/稳定性覆盖，不供 full summary")
     p.add_argument("--summary", action="store_true", help="汇总全部折并计算 §5 判据")
     p.add_argument("--parquet", default=DEFAULT_PARQUET, help="训练 parquet（真实 OHLC）")
     p.add_argument("--out-root", default=None,
@@ -1950,6 +1978,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    if args.target_only and (not args.backtest or args.summary):
+        raise ValueError("--target-only requires --backtest and cannot be used with --summary")
     if args.summary:
         if args.allow_frozen_write:
             print("[WARNING] 已显式允许写冻结目录，产物可能不再可复现；"
@@ -1998,6 +2028,7 @@ def main(argv: list[str] | None = None) -> int:
                       train_protocol=args.train_protocol,
                       write_ledger=args.write_ledger,
                       board_cap=args.board_cap, board_prefix=args.board_prefix,
+                      target_only=args.target_only,
                       dividend_tax_policy=(args.dividend_tax_policy
                                            or DEFAULT_DIVIDEND_TAX_POLICY))
     return 0

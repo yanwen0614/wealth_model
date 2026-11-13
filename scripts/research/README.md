@@ -2,6 +2,39 @@
 
 本清单记录显式研究工具及其当前状态。没有一个条目是默认生产 backtest 入口。
 
+## half_year 多 seed 准备
+
+`halfyear_seed_study` 仅提供 `plan` 和 `ensemble`，不会启动训练、推理或账户回测。
+输出根限于本 checkout 的 `tmp/halfyear_seed_study` 子树，generation 必须是全新简单名称。
+调用方只消费含 `COMPLETE.json` 的完整 generation。
+
+```powershell
+python -m scripts.research.halfyear_seed_study plan --snapshot <40位H> --input-manifest tmp/input.json --generation study1
+python -m scripts.research.halfyear_seed_study ensemble --parents-manifest tmp/parents.json --generation ensemble-f1
+```
+
+`input.json` 是独立 study 输入声明，至少有 `parquet` 路径。旧 SHA 应标 `reused`；
+工具对声明文件的 SHA 不代表对源 parquet 的新鲜验证。计划固定 30 train、30 infer、
+40 eval 节点；90 个接口 stage-ready，10 个 ensemble eval 因多父 consumer 未实现而 blocked，
+全部 `execution_ready=false`。推理 batch256/workers0/cuda 是研究提案值。
+
+`parents.json` 包含 `snapshot`、`fold`（如 F1）、`parents`（固定三项 seeds 42/123/2024），
+以及 `input_manifest.parquet_identity`（与三份 run_identity.parquet 对象严格相同的声明）。
+源输入仍标 `not_fresh_full_validated`；此命令不读取大 parquet 作新鲜全量验证。
+每项含 `seed` 与实际文件路径 `npz/meta/checkpoint/config/run_identity`，
+以及 `hashes` 对象，五个同名键值为各文件 SHA256。建议使用绝对路径。
+现有 meta 中的 `checkpoint` 必须可沿 meta 祖先目录解析到该父 checkpoint。
+快照来自 run_identity.git_head；fold_set 位于 train_identity/run_identity；
+F80 列序与 centers 来自 config，不要求旧 meta 存在这些顶层键。
+集成产物 `kind=seed_ensemble`，完整保留三父路径、哈希、seed、等权及键集哈希，
+不提供单 checkpoint 字段。旧协议 consumer 会明确拒绝该类型，尚不能执行 ensemble eval。
+
+`walkforward_eval --backtest --target-only` 仅调用 target100/sell500 一次，
+默认关闭；输出 `evaluation_scope=target_primary_only` 和缺失覆盖列表。
+它保留现有协议/税守卫，summary/preflight 拒绝按全网格解释这类产物。
+研究任务未运行；科学协议与待执行门见
+[Agent Note](../../docs/agent/note/proposed/process/2026-11-13-halfyear-seed-study.md)。
+
 ## half_year 固定 F1 退化门
 
 `halfyear_gate1_run.py` 已实现固定 `F1/v2/half_year` 的 A target vs A_deg/band10。
@@ -63,7 +96,8 @@ consumer access 与 canonical 身份分开；输入 manifest/锁保留物理身�
 | `walkforward_folds_v2.py` | **v2 折集**定义与一致性校验：10 折、test 覆盖 `2020-10-01~2025-09-30`、`MIN_PASS_FOLDS_V2=8`、`D0_TO_V2={F1..F8→F3..F10}`。`FOLDS_V2` 常量是 expanding 历史身份（`TRAIN_START_V2=2015-07-01`）；`folds_v2_for_protocol("half_year")` 派生半年训练窗（`train_start=half_year_train_start(train_end)`），val/test 与 expanding 逐位相同 | 终端表（`--protocol` 可打印两套窗） |
 | `walkforward_sample_counts.py` | 训练样本量实测（不训练、不读特征）；`--fold-set` 选折表，`--protocol` 对 d0 与 v2 均生效 | `--out` 指定 JSON（缺省打印终端表） |
 | `walkforward_train.py` | 按折训练单模型；早停指标为 val RankIC（非 `Trainer` 的 val loss）；`--all` 串行跑全折；支持 `--fold-set` | `logs/walkforward{,_v2}/F{k}/run_s{seed}/`（`best_model.pth` / `config.json` / `epoch_metrics.json` / `run_identity.json`） |
-| `walkforward_eval.py` | 导出 test 窗 preds 并跑 §4 参数网格；`--summary` 计算 §5 十条判据；`--fold-set` 分档阈值与 #7/#8 口径（#8 在 v2 用平均秩 Spearman + 留一法，D0 保持跨折均值含本折 + 序位秩） | `F{k}/preds.npz` / `preds_meta.json` / `backtest.json`，`summary.json` |
+| `halfyear_seed_study.py` | `plan` 生成固定三 seed × 十折的 100 节点计划；`ensemble` 严格校验三父并平均 exp_ret；不启动外部进程 | 新独立 `tmp/halfyear_seed_study/<generation>/` |
+| `walkforward_eval.py` | 导出 test 窗 preds 并跑 §4 参数网格；`--target-only` 只跑主档且不供 full summary；`--summary` 计算 §5 十条判据；`--fold-set` 分档阈值与 #7/#8 口径（#8 在 v2 用平均秩 Spearman + 留一法，D0 保持跨折均值含本折 + 序位秩） | `F{k}/preds.npz` / `preds_meta.json` / `backtest.json`，`summary.json` |
 | `walkforward_actions.py` | 原始价执行上下文：ST 名册（`history_status`）、除权参考价（`forward_factor` 观测跳变）、公司行动（`dividend` 表）；因子跳变只作异常检测——表内比例冲突的事件**隔离**（`isolated_events`），不生成权益。现金分红为**税前**（未实现股息红利差别化个税），比例量化误差 0.005/股 ⇒ 100 股最多 0.5 股。`history_status` 是**异常事件子集 + per-code touch 水位**，缺行不可解释为正常；名册覆盖与门禁口径见 `docs/research/state_gate_20261105.md` | 由 `walkforward_eval` 写入 `backtest.json` 的 `execution` 段 |
 | `walkforward_period.py` | 逐折全期拼接：`matched`（策略与基准都只用实际预测窗）与 `continuous`（基准连续持有、策略用逐折账面 NAV 连乘、空档按 0 收益）双口径 + 折间空档 + 首尾边界 + 对账残差。**逐折连乘不是连续账户**：输出显式标注 `strategy_basis`，不称可部署全期收益 | `logs/walkforward/period_summary.json` |
 | `walkforward_continuous.py` | **连续账户**：一次引擎调用跑完 F1–F8，折边界只切换 preds 日期来源，账户状态（现金/持仓/冻结/成本）全程连续，折间不重新注资、不把余仓当现金；逐折切片取同一份快照序列，`strategy_span` / `benchmark_strategy_span` 同日对齐，结算缓冲期单列 `settlement_window_return` | `logs/walkforward/continuous_account.json` |

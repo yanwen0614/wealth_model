@@ -246,6 +246,8 @@ def scan(out_root: str | Path, *, expected_folds: tuple[str, ...] | None = None,
         if not path.is_file():
             continue
         payload = json.loads(path.read_text(encoding="utf-8"))
+        if payload.get("evaluation_scope", "full_grid") != "full_grid":
+            raise ValueError(f"{path}: partial evaluation scope; full grid/stability unmeasured")
         folds.append(_fold_record(name, payload, train_protocol))
         present.append(name)
 

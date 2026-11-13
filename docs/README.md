@@ -13,6 +13,9 @@
 
 ## `docs/research/` — 研究结论
 
+half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026-11-13-halfyear-seed-study.md)：
+固定三 seed 与十折，计划与集成工具可用，研究任务未执行，多父账户消费门尚未完成。
+
 过程性审计与计划文档已于 2026-10-31 精简删除，结论并入本节所列文件。
 
 ### 最新结果与总稿
