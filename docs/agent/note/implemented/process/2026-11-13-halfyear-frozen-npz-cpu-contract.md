@@ -1,6 +1,6 @@
 # Agent Note: half_year 固定预测缓存的 CPU 回放资源契约
 
-Status: implemented — 新 halfyear driver 强制 CPU frozen-NPZ 契约；真实账户及网络数据锁兼容性未验证
+Status: implemented — halfyear driver 强制 CPU frozen-NPZ 契约；源执行 6dbdf52 的 F1/band10 真实 A/A_deg 退化门已 PASS，锁内消费验证限本次空 WAL
 
 ## Problem
 
@@ -54,11 +54,17 @@ dry-run 不加载执行工作集、不建立执行 guard，仍只给 `DRY_RUN_VA
 
 CPU 回放仍可能争用 CPU、内存和 IO；启动前采样不是持续调度锁，专用时段由主会话安排。
 源码/依赖身份、输入内容锁、F1/band10、A/A_deg 逐日逐笔证据门和 pretax 语义继续有效。
-新契约不产生真实账户 PASS，也不完成正式税后资金预算、盈利验收或其他臂/折验证。
+契约本身不等于账户等价证明；源执行 `6dbdf52` 的 F1/band10 真实 A/A_deg 回放已通过独立证据验收，
+完整结果与归档见 [F1 结果报告](../../../../research/halfyear_gate1_f1_20261113.md)。
+该 PASS 不覆盖 band100、其他臂/折，也不完成正式税后资金预算或盈利验收。
 原失败 generation 保持失败记录，不能以新政策倒写其退出码或 verdict。
 
 guard 是受信冻结调用链上的 Python API 约束，不是任意代码的 CUDA/模型沙箱：
 不保证拦截刻意缓存的原函数、直接 native/ctypes CUDA 调用、自定义扩展或绕开这些入口的任意推理代码。
 实际受支持路径由 mini/mock 违规、恢复、设备探测和 tiny NPZ 两臂接线测试覆盖。
 状态 DB consumer 使用不含 URI 元字符的绝对 drive access locator；canonical 路径用于内容身份和锁，消费前后校验映射。
-真实文件句柄锁已取得，drive locator 的独立极小只读查询已验证；完整 context、锁内 SQL/WAL 消费和单折事件覆盖仍未完成。
+F1 两臂完整 context 相同，3952 个现存源文件句柄锁、内容身份及 access/canonical 映射复核完成；
+drive locator 在锁内完成名册 SQL 读取与公司行动装配，单折事件覆盖已验收。
+这只验证本次存在但内容为空的 WAL，不推广至活跃 WAL；稀疏名册正式 PIT 仍为 `hypothesis_only`。
+3952 个市场源文件仅保留已有 content manifest 的哈希引用，未复制，也未为归档重哈希远端全集；
+checkpoint/preds 同样保留 SHA 引用。归档载荷与核验范围以 F1 结果报告为准。
