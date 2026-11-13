@@ -7,6 +7,7 @@ import json
 import math
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -109,6 +110,23 @@ class InputFixture(unittest.TestCase):
 
 
 class MetadataTest(InputFixture):
+    def test_loaded_core_mismatch_stops_before_resources_or_runner(self):
+        actual_root, identity = driver.REPO_ROOT, driver.code_identity
+        shadow = self.root / "inert_core.py"
+        shadow.write_text("# never imported")
+        def actual_identity():
+            with patch.object(driver, "REPO_ROOT", actual_root):
+                return identity()
+        with patch.object(driver, "REPO_ROOT", self.root), \
+             patch.object(driver, "code_identity", side_effect=actual_identity), \
+             patch.dict(sys.modules, {"backtest_core.engine.account_runner": SimpleNamespace(__file__=str(shadow))}), \
+             patch.object(driver, "resource_snapshot") as resource, \
+             patch.object(driver, "load_preds") as load, patch.object(driver.gate, "_run_arm") as runner:
+            self.assertEqual(driver.main(self.argv + ["--execute"]), 1)
+        verdict = driver.read_json(self.root / "tmp/halfyear_gate1/test/verdict.json")
+        self.assertEqual(verdict["error_code"], "core_origin_mismatch")
+        for spy in (resource, load, runner):
+            spy.assert_not_called()
     def test_review_required_declarations_cannot_be_missing(self):
         for key in ("max_codes", "labels_present"):
             original = self.meta.pop(key)
@@ -374,6 +392,79 @@ def jsonl(path, rows):
 
 
 class OutputGateTest(unittest.TestCase):
+    def anonymous_fixture(self, kind):
+        rows = copy.deepcopy(self.ledger)
+        orders = driver.load_jsonl(self.out / "A/orders.jsonl")
+        trade = copy.deepcopy(self.trade)
+        reason = "locked_position" if kind == "locked" else "capacity_exceeded"
+        if kind == "locked":
+            rows = [r for r in rows if r["phase"] != "fill"]
+            orders[0].update(side="sell", filled_shares=0)
+            for row in rows:
+                if row["phase"] == "submitted":
+                    row["active_orders"]["own-order"]["side"] = "sell"
+            trade.update(side="sell", status="locked", shares=0)
+        else:
+            trade.update(status="skipped", shares=0)
+        for row in rows:
+            if row["phase"] == "terminal":
+                row.update(status="rejected" if kind == "locked" else "partial", reason=reason)
+        trade.update(order_id=None, fill_id=None, sequence_no=None, reason=reason)
+        return rows, orders, ([trade] if kind == "locked" else [self.trade, trade])
+
+    def test_review_legal_locked_rejection(self):
+        rows, orders, trades = self.anonymous_fixture("locked")
+        report = driver.intent_coverage(rows, orders, trades, self.calendar)
+        self.assertTrue(report["ok"], report)
+
+    def test_review_legal_partial_capacity_remainder(self):
+        rows, orders, trades = self.anonymous_fixture("partial")
+        report = driver.intent_coverage(rows, orders, trades, self.calendar)
+        self.assertTrue(report["ok"], report)
+
+    def test_review_single_fill_cannot_prove_duplicate_raw(self):
+        orders = driver.load_jsonl(self.out / "A/orders.jsonl")
+        report = driver.intent_coverage(self.ledger, orders, [self.trade, self.trade], self.calendar)
+        self.assertFalse(report["ok"], report)
+
+    def test_anonymous_events_require_exact_single_source(self):
+        for kind in ("locked", "partial"):
+            for mutation in ("submission", "reason", "side", "day", "shares", "duplicate", "terminal"):
+                rows, orders, trades = self.anonymous_fixture(kind)
+                if mutation == "submission":
+                    rows = [r for r in rows if r["phase"] != "submitted"]
+                elif mutation == "duplicate":
+                    trades.append(copy.deepcopy(trades[-1]))
+                elif mutation == "terminal":
+                    for row in rows:
+                        if row["phase"] == "terminal":
+                            row["status"] = "filled"
+                else:
+                    key, value = {"reason": ("reason", "wrong_reason"), "side": ("side", "wrong_side"),
+                                  "day": ("execution_time", self.calendar[-1] + "T09:30:00+08:00"),
+                                  "shares": ("shares", 1)}[mutation]
+                    trades[-1][key] = value
+                with self.subTest(kind=kind, mutation=mutation):
+                    self.assertFalse(driver.intent_coverage(rows, orders, trades, self.calendar)["ok"])
+
+    def test_two_distinct_fills_are_consumed_once_each(self):
+        rows = copy.deepcopy(self.ledger)
+        other = {**self.trade, "fill_id": "own-order:attempt:1:fill:2", "sequence_no": 8}
+        for row in rows:
+            if row["phase"] == "terminal":
+                row["sequence_no"] = 9
+        original_fill = next(r for r in rows if r["phase"] == "fill")
+        rows.append({**original_fill, "fill_id": other["fill_id"], "sequence_no": 8, "trade": other})
+        orders = driver.load_jsonl(self.out / "A/orders.jsonl")
+        orders[0]["filled_shares"] = 200
+        report = driver.intent_coverage(rows, orders, [self.trade, other], self.calendar)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual((report["fills_required"], report["fills_unconsumed"]), (2, 0))
+        missing = driver.intent_coverage(rows, orders, [self.trade], self.calendar)
+        self.assertFalse(missing["ok"])
+        self.assertEqual(missing["fills_unconsumed"], 1)
+        rows[-1]["fill_id"] = self.trade["fill_id"]
+        self.assertFalse(driver.intent_coverage(rows, orders, [self.trade, other], self.calendar)["ok"])
     def test_matching_id_is_insufficient_when_trade_identity_is_wrong(self):
         rows = copy.deepcopy(self.ledger)
         trade = copy.deepcopy(self.trade)
@@ -390,6 +481,7 @@ class OutputGateTest(unittest.TestCase):
         before = {"positions": {"LIQ": 100}, "locked": {}, "unlisted_entitlements": {}}
         after = {"positions": {}, "locked": {}, "unlisted_entitlements": {}}
         trade = {**self.trade, "order_id": oid, "fill_id": oid + ":attempt:1:fill:1",
+                 "sequence_no": 10,
                  "status": "forced_exit", "reason": "forced_exit", "instrument_id": "LIQ", "side": "sell",
                  "execution_time": day + "T09:30:00+08:00"}
         fill = {"phase": "fill", "order_id": oid, "event_id": "run:execution:10", "sequence_no": 10,
@@ -410,17 +502,20 @@ class OutputGateTest(unittest.TestCase):
             if row["phase"] == "terminal":
                 row.update(status="rejected", reason="limit_up")
         orders = [{"order_id": "own-order", "instrument_id": "AAA", "side": "buy", "filled_shares": 0}]
-        skipped = {**self.trade, "order_id": None, "status": "skipped", "reason": "limit_up", "shares": 0}
+        skipped = {**self.trade, "order_id": None, "fill_id": None, "sequence_no": None,
+                   "status": "skipped", "reason": "limit_up", "shares": 0}
         self.assertTrue(driver.intent_coverage(rows, orders, [skipped], self.calendar)["ok"])
         self.assertFalse(driver.intent_coverage(rows, orders, [skipped, skipped], self.calendar)["ok"])
     def test_remove_one_submission_even_if_batch_map_still_lists_it(self):
         rows = copy.deepcopy(self.ledger)
         other = copy.deepcopy(self.trade)
         other["order_id"] = "second-order"
+        other.update(fill_id="second-order:attempt:1:fill:1", sequence_no=10)
         sub = next(r for r in rows if r["phase"] == "submitted")
         sub["active_orders"]["second-order"] = {"instrument_id": "AAA", "side": "buy"}
         rows += [{**sub, "order_id": "second-order", "sequence_no": 9},
-                 {**sub, "order_id": "second-order", "sequence_no": 10, "phase": "fill", "trade": other},
+                 {**sub, "order_id": "second-order", "sequence_no": 10, "phase": "fill", "trade": other,
+                  "fill_id": other["fill_id"]},
                  {**sub, "order_id": "second-order", "sequence_no": 11, "phase": "terminal"}]
         orders = [{"order_id": oid, "instrument_id": "AAA", "side": "buy", "filled_shares": 100}
                   for oid in ("own-order", "second-order")]
@@ -451,12 +546,14 @@ class OutputGateTest(unittest.TestCase):
         self.ledger = [{"trading_date": d, "sequence_no": i, "phase": "snapshot",
                         "pre_state": state, "post_state": state} for i, d in enumerate(self.calendar, 1)]
         self.trade = {"order_id": "own-order", "instrument_id": "AAA", "side": "buy", "shares": 100,
+                      "fill_id": "own-order:attempt:1:fill:1", "sequence_no": 7,
                       "status": "filled", "signal_time": "2020-09-30T15:00:00+08:00",
                       "execution_time": self.day + "T09:30:00+08:00"}
         sub = {"trading_date": self.day, "sequence_no": 6, "phase": "submitted", "order_id": "own-order",
                "active_orders": {"own-order": {"instrument_id": "AAA", "side": "buy"}},
                "pre_state": state, "post_state": state}
-        self.ledger += [sub, {**sub, "sequence_no": 7, "phase": "fill", "trade": self.trade},
+        self.ledger += [sub, {**sub, "sequence_no": 7, "phase": "fill", "trade": self.trade,
+                             "fill_id": self.trade["fill_id"]},
                         {**sub, "sequence_no": 8, "phase": "terminal", "status": "filled"}]
         for arm in driver.ARMS:
             folder = self.out / arm
@@ -640,6 +737,39 @@ class ExecuteWiringTest(InputFixture):
 
 
 class ResourceTest(unittest.TestCase):
+    def test_normal_loaded_core_origin_and_post_check(self):
+        identity = driver.code_identity()
+        origin = identity["core_loaded_origin"]
+        root = Path(origin["distribution_package"])
+        self.assertEqual(origin["package_paths"], [str(root)])
+        allowed = {driver.path_key((root / name).resolve()) for name in identity["core_installed_sources"]}
+        self.assertTrue(set(origin["critical_modules"].values()) <= allowed)
+        with temporary_directory() as tmp:
+            file = Path(tmp) / "input"
+            file.write_bytes(b"same")
+            shadow = Path(tmp) / "inert.py"
+            shadow.write_text("# never imported")
+            inputs = {"hashes": {str(file): driver.sha(file)}, "parquet": {"resolved": str(file), "size": 4}}
+            driver.assert_unchanged(inputs, identity)
+            with patch.dict(sys.modules, {"backtest_core.engine.account_runner": SimpleNamespace(__file__=str(shadow))}):
+                with self.assertRaisesRegex(ValueError, "core_origin_mismatch"):
+                    driver.assert_unchanged(inputs, identity)
+
+    def test_actual_package_search_path_cannot_extend_hashed_root(self):
+        import backtest_core
+
+        with temporary_directory() as tmp, patch.object(backtest_core, "__path__", [*backtest_core.__path__, tmp]):
+            with self.assertRaisesRegex(ValueError, "core_origin_mismatch"):
+                driver.code_identity()
+    def test_review_distribution_does_not_prove_loaded_core_origin(self):
+        import backtest_core
+
+        with temporary_directory() as tmp:
+            shadow = Path(tmp) / "__init__.py"
+            shadow.write_text("# inert origin fixture; never imported")
+            with patch.object(backtest_core, "__file__", str(shadow)):
+                with self.assertRaisesRegex(ValueError, "core_origin_mismatch"):
+                    driver.code_identity()
     def test_wal_mutation_deletion_and_missing_workset_fail(self):
         with temporary_directory() as tmp:
             root = Path(tmp)

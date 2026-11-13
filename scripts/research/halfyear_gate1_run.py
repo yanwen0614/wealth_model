@@ -201,7 +201,7 @@ def code_identity():
                           capture_output=True, text=True, check=True).stdout.strip()
     status = subprocess.run(["git", "-C", str(REPO_ROOT), "status", "--porcelain"],
                             capture_output=True, text=True, check=True).stdout
-    package = Path(str(distribution("backtest-core").locate_file("backtest_core")))
+    package = Path(str(distribution("backtest-core").locate_file("backtest_core"))).resolve(strict=True)
     sources = {str(p.relative_to(package)): sha(p) for p in sorted(package.rglob("*.py"))}
     wheels = {p.name: sha(p) for p in sorted((REPO_ROOT / "wheels").glob("backtest_core-*.whl"))}
     require(bool(sources) and bool(wheels), "backtest-core source/wheel identity unavailable",
@@ -209,8 +209,44 @@ def code_identity():
     return {"execution_git_head": head, "execution_git_dirty": bool(status),
             "files": {name: sha(REPO_ROOT / name) for name in CODE_FILES},
             "core_installed_sources": sources, "core_wheels": wheels,
+            "core_loaded_origin": loaded_core_identity(package, sources),
             "dependency_versions": {name: version(name) for name in
                                     ("backtest-core", "numpy", "pandas", "pyarrow", "pydantic")}}
+
+
+def loaded_core_identity(package, sources):
+    import sys
+
+    required = ("backtest_core", "backtest_core.contracts.config", "backtest_core.contracts.execution_feedback",
+                "backtest_core.engine.account_runner", "backtest_core.engine.account",
+                "backtest_core.policies.cost", "backtest_core.policies.execution",
+                "backtest_core.policies.tradability", "backtest_core.io.store")
+    root = path_key(Path(package).resolve(strict=True))
+    allowed = {path_key((Path(package) / name).resolve(strict=True)) for name in sources}
+    loaded, package_paths = {}, {}
+    for name, module in list(sys.modules.items()):
+        if name != "backtest_core" and not name.startswith("backtest_core."):
+            continue
+        file = getattr(module, "__file__", None)
+        if not isinstance(file, (str, os.PathLike)):
+            raise EvidenceError("core_origin_mismatch", f"loaded core module has no source: {name}")
+        actual = path_key(Path(file).resolve())
+        require(actual in allowed, f"loaded {name} outside hashed core sources: {actual}",
+                code="core_origin_mismatch")
+        loaded[name] = actual
+        if hasattr(module, "__path__"):
+            paths = [path_key(Path(p).resolve()) for p in module.__path__]
+            require(paths == [path_key(Path(actual).parent)], f"unexpected loaded package paths: {name}",
+                    code="core_origin_mismatch")
+            package_paths[name] = paths
+    require(set(required) <= set(loaded), "required core modules not loaded", code="core_origin_mismatch")
+    require(loaded["backtest_core"] == path_key(Path(package) / "__init__.py") and
+            package_paths.get("backtest_core") == [root], "loaded package differs from distribution",
+            code="core_origin_mismatch")
+    # Validate every loaded core module; record fixed critical modules so safe lazy imports do not drift identity.
+    return {"distribution_package": root, "package_file": loaded["backtest_core"],
+            "package_paths": package_paths["backtest_core"],
+            "critical_modules": {name: loaded[name] for name in required}}
 
 
 def ensure_frozen_code(code):
@@ -444,7 +480,7 @@ def intent_coverage(rows, orders, trades, execution_days):
         problems.append({"code": "missing_or_duplicate_saved_order_id"})
     if not submitted:
         problems.append({"code": "no_submitted_intent_evidence"})
-    linked, skipped = set(), Counter()
+    linked, anonymous = set(), []
     for oid, order in saved.items():
         own, terminal = submitted.get(oid, []), terminals.get(oid, [])
         if len(own) != 1 or len(terminal) != 1:
@@ -458,8 +494,15 @@ def intent_coverage(rows, orders, trades, execution_days):
             problems.append({"code": "submitted_identity_or_ordering_mismatch", "order_id": oid})
             continue
         linked.add(oid)
-        if order.get("filled_shares") == 0 and end.get("status") == "rejected":
-            skipped[(*identity, end["trading_date"], end.get("reason"))] += 1
+        signature = (*identity, end["trading_date"], end.get("reason"))
+        if order.get("filled_shares") == 0 and end.get("status") == "rejected" and not fills.get(oid):
+            anonymous.append((oid, signature, ("skipped", "locked")))
+        elif end.get("status") == "partial" and end.get("reason") == "capacity_exceeded":
+            quantity = sum(f.get("trade", {}).get("shares", 0) for f in fills.get(oid, []))
+            if quantity > 0 and quantity == order.get("filled_shares"):
+                anonymous.append((oid, signature, ("skipped",)))
+            else:
+                problems.append({"code": "partial_fill_quantity_mismatch", "order_id": oid})
     for oid in set(submitted) - set(saved):
         problems.append({"code": "submitted_without_saved_order", "order_id": oid})
     system = set()
@@ -468,13 +511,20 @@ def intent_coverage(rows, orders, trades, execution_days):
         terminal = terminals.get(oid, [])
         if len(terminal) == 1 and _is_whitelisted_liquidation(terminal[0], fills, run_id):
             system.add(oid)
+            if terminal[0].get("status") == "partial" and terminal[0].get("reason") == "capacity_exceeded":
+                trade = fills[oid][0]["trade"]
+                anonymous.append((oid, (trade["instrument_id"], trade["side"], terminal[0]["trading_date"],
+                                        "capacity_exceeded"), ("skipped",)))
         else:
             problems.append({"code": "unproven_system_order", "order_id": oid})
-    matched = 0
+    matched, consumed_locked = 0, set()
+    remaining_fills = [(oid, row) for oid, items in fills.items() for row in items]
+    fill_ids = [row.get("fill_id") for _, row in remaining_fills]
+    if any(not isinstance(fid, str) or not fid for fid in fill_ids) or len(set(fill_ids)) != len(fill_ids):
+        problems.append({"code": "missing_or_duplicate_fill_identity"})
     for trade in trades:
         oid = trade.get("order_id")
         if oid in linked | system:
-            own_fills = fills.get(oid, [])
             day = str(trade.get("execution_time"))[:10]
             if oid in linked and (trade.get("instrument_id"), trade.get("side")) != (
                     saved[oid].get("instrument_id"), saved[oid].get("side")):
@@ -484,28 +534,45 @@ def intent_coverage(rows, orders, trades, execution_days):
                       and trade.get("reason") == "locked_position" and trade.get("side") == "sell"
                       and trade.get("instrument_id") == oid.split(":")[-2]
                       and day == terminals[oid][0]["trading_date"])
-            if locked:
+            match = next((i for i, (fill_oid, f) in enumerate(remaining_fills) if fill_oid == oid
+                          and f.get("trade") == trade and f.get("fill_id") == trade.get("fill_id")
+                          and f["trading_date"] == day
+                          and submitted.get(oid, [{"sequence_no": -1}])[0]["sequence_no"] < f["sequence_no"]
+                          < terminals[oid][0]["sequence_no"]), None)
+            if locked and oid not in consumed_locked:
                 matched += 1
-            elif any(f.get("trade") == trade and f["trading_date"] == day
-                     and submitted.get(oid, [{"sequence_no": -1}])[0]["sequence_no"] < f["sequence_no"]
-                     < terminals[oid][0]["sequence_no"] for f in own_fills):
+                consumed_locked.add(oid)
+            elif match is not None:
+                remaining_fills.pop(match)
                 matched += 1
             else:
                 problems.append({"code": "trade_missing_matching_fill", "order_id": oid})
-        elif oid is None and trade.get("status") == "skipped" and trade.get("shares") == 0:
+        elif (oid is None and trade.get("status") in ("skipped", "locked") and trade.get("shares") == 0
+              and trade.get("fill_id") is None and trade.get("sequence_no") is None):
             key = (trade.get("instrument_id"), trade.get("side"), str(trade.get("execution_time"))[:10], trade.get("reason"))
-            if skipped[key] > 0:
-                skipped[key] -= 1
+            source = next((i for i, (_, signature, statuses) in enumerate(anonymous)
+                           if signature == key and trade["status"] in statuses), None)
+            if source is not None:
+                anonymous.pop(source)
                 matched += 1
             else:
                 problems.append({"code": "unidentified_trade_without_submitted_source"})
         else:
             problems.append({"code": "trade_without_submitted_source", "order_id": oid})
+    for oid, fill in remaining_fills:
+        problems.append({"code": "unconsumed_fill", "order_id": oid, "fill_id": fill.get("fill_id")})
+    for oid, _, _ in anonymous:
+        problems.append({"code": "unconsumed_anonymous_source", "order_id": oid})
+    for oid in system - consumed_locked:
+        if terminals[oid][0].get("status") == "locked":
+            problems.append({"code": "unconsumed_system_locked", "order_id": oid})
     event_days = {r["trading_date"] for r in rows if r.get("phase") != "snapshot"}
     snapshot_days = {r["trading_date"] for r in rows if r.get("phase") == "snapshot"}
     return {"ok": not problems, "problems": problems, "submitted_rows": sum(map(len, submitted.values())),
             "orders_required": len(orders), "orders_linked": len(linked), "system_orders_verified": len(system),
             "trades_required": len(trades), "trades_linked": matched,
+            "fills_required": len(fill_ids), "fills_unconsumed": len(remaining_fills),
+            "anonymous_sources_unconsumed": len(anonymous),
             "explicit_no_order_days": sorted(set(execution_days) & snapshot_days - event_days)}
 
 
