@@ -29,6 +29,8 @@
 
 ## 验证入口
 
-定向用例：`tests.unit.backtest.test_tax_ledger`，覆盖手算、净额、独立享权、未知信息、重放/恢复及敌对Decimal环境。使用既有解释器执行；实际执行状态见任务交付，不把源码编译等同测试通过。
+运行代码 `52636b1ef36ea567f9ac009f9417eaa164394b3b` 的31项定向测试为0F/0E/0S，限定本包＋测试文件的basic Pyright为0 errors/0 warnings，独立源码审查及有限质量验收PASS。定向用例 `tests.unit.backtest.test_tax_ledger` 覆盖手算、净额、独立享权、未知信息、重放/恢复、登记日四项回归及敌对Decimal环境。
+
+测试使用namespace shells跳过父包门面，真实加载本树源码和测试文件，torch_loaded=false；不代表父包门面正常导入、生产runner/core cash/debit集成或全仓通过。三项未确认税务规则保持开放，formal_actual=false。运行代码身份与仅更新说明的文档提交身份分列于证据补充收据。
 
 决策依据见[Agent Note](../../../docs/agent/note/implemented/feature/2026-11-14-holding-tax-ledger.md)。

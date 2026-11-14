@@ -1,6 +1,6 @@
 # Agent Note: 日终净额股息税务账本基础
 
-Status: implemented — foundation 源码已实现；实际测试与独立代码审查待完成，生产未接入
+Status: implemented — foundation 有限质量验收通过；父包门面、生产接入及正式税后能力未验
 
 ## Problem
 
@@ -58,8 +58,9 @@ Status: implemented — foundation 源码已实现；实际测试与独立代码
 手算：旧lot100+200，日内卖100买100保持原lot；次日净卖150消耗100+50。两次分红每股0.12345/0.06789，处置150股、普通日期10%时分别为1.85175/1.01835，不取分、不串事件。
 多事件手算：持100→登记A100→卖40→登记B60→卖30，A累计处置70、B30、各余30；后买不继承A/B。
 覆盖历史税务/每日事件覆盖缺失、迟到登记事件拒绝、实际到账与计划日分列、嵌套突变隔离、restore损坏类型/引用/守恒/完整性不发布、2015-09-08政策边界；另测部分卖、多账户、缺初始/来源/日期/金额、未知增减、重放/重启、月末/闰日、Decimal极低prec/窄Emax/Emin/不同traps下计算与序列化一致及超域拒绝。
-测试用例已写入但尚未运行；源码级编译和限定lint不能替代行为验收。不运行账户/训练/真实库读取，测试仍待资源错峰授权。
-资源预算为单进程、1 CPU、无GPU、1GiB内存（非实测），仅tiny内存事实与树内tmp；既有venv解释器，长任务tmux。独立代码审查由指定core QG负责。
+运行代码身份为 `52636b1ef36ea567f9ac009f9417eaa164394b3b`：31项定向测试0F/0E/0S（含四项登记日回归），限定新包和测试文件的basic Pyright为0 errors/0 warnings；源码审查及上述凭据获独立QG有限质量验收PASS。compile/ruff沿用该代码身份的已有结果，不冒充新增实测。
+测试用namespace shells跳过父包门面，真实加载本树源码和测试文件，torch_loaded=false；父包门面正常导入、全仓、生产runner/core cash/debit集成均未验。扣收/冻结时点、分分钱舍入层级、月末/闰年三项法律缺口保持开放，formal_actual=false。
+原始证据及旧失败分别保全于[永久manifest](D:/code/cnn_evidence/holding_tax_ledger_52636b1_20261114_0e69024821854453b937dd9353508a53/MANIFEST.json)，manifest SHA256为`311fdd5d566f341f916f9a6a3af98a2ea19a4462fa73c2f0db3ac77f211376be`。独立QG消息与运行代码、文档身份的绑定见[补充收据](D:/code/cnn_evidence/holding_tax_ledger_52636b1_20261114_0e69024821854453b937dd9353508a53/supplements/qg_final_52636b1/RECEIPT.json)；原seal不回写。
 
 ## Alternatives considered
 
