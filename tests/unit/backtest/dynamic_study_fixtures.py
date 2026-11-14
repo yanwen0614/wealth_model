@@ -25,6 +25,7 @@ def fixture(root):
         'dataset': {'end': '2026-09-30', 'row_count': 12404539, 'source_seal': reference('dataset')},
         'environment': {'core_version': '0.1.3', 'core_sources': {'dummy.py': reference('core')}},
         'execution_files': {'dummy.py': reference('code')}, 'inheritance': inheritance,
+        'consumer_approval': reference('approved-consumer-manifest'),
         'training_inventory': {'manifest': reference('inventory-manifest', study.INPUT_MANIFEST_SHA),
                                'inventory': reference('inventory', study.INPUT_INVENTORY_SHA)},
         'benchmark': benchmark, 'policy_identities': {}, 'folds': {}}
@@ -46,11 +47,13 @@ def fixture(root):
                 'signal_end': main[-1], 'execution_end': days[last + 3], 'history_bars': 20},
             'artifacts': refs, 'inheritance': inheritance, 'benchmark': benchmark, 'raw_codes': ['000001.SZ'],
             'raw_market_path': 'must-not-open'}
+        spec['context_generator'] = reference('approved-generator-manifest')
         for key in ('states', 'actions', 'actions_history', 'context_seal', 'benchmark_curve'):
             spec[key] = reference('must-not-open-' + key)
         path = Path(root) / (fold + '_prepared.json')
         write(path, spec)
         descriptor['folds'][fold] = {'windows': windows, 'seed': 42, 'artifacts': refs,
+                                    'context_generator': spec['context_generator'],
                                     'prepared': reference(path, study.sha(path))}
         specs[fold] = spec
     return study.make_plan(descriptor), specs

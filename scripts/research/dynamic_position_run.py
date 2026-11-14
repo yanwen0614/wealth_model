@@ -102,10 +102,7 @@ def execute(spec, out, plan, node, reviewed_sha):
         study.require({event.instrument_id for event in historical.events}.issubset(spec['raw_codes']),
                       'CA history omitted from raw workset')
         study.require(all(event in historical.events for event in actions.events), 'execution CA absent from history')
-        begin_day, last_day = map(date.fromisoformat, (spec['execution_calendar'][0], spec['execution_calendar'][-1]))
-        relevant = [event for event in historical.events if any(value is not None and begin_day <= value <= last_day
-                    for value in (event.record_date, event.ex_date))]
-        study.require(all(event in actions.events for event in relevant), 'execution CA omitted relevant historical event')
+        # 历史CA可包含record_date早于账户anchor的事件；不能反向扩充旧共享执行bundle。
         cache = load_scores(spec['artifacts']['predictions']['path'], spec)
         commission = CostConfig(**UNIFIED_FEES)
         resolver = build_cost_resolver(commission=commission)

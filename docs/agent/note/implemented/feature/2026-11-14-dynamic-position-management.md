@@ -148,6 +148,10 @@ factory绑定的策略实例必须就是observer反馈接收实例，occupancy�
 | `scripts/research/dynamic_source_certify.py` | 显式一次fresh认证、精确独占副本与原子COMPLETE |
 | `scripts/research/dynamic_position_artifacts.py` | 真实完整快照、订单、主窗/buffer与资产产物 |
 | `scripts/research/dynamic_position_consume.py` | 不导动态策略的独立产物消费与最终本地内容核验 |
+| `scripts/research/dynamic_account_checks.py` | raw四ID/经济payload、真实SUBMITTED/订单来源及snapshot-ledger桥接 |
+| `scripts/research/dynamic_evidence_contracts.py` | 经审Git源码闭包、真实owner和report→receipt封存契约 |
+| `scripts/research/dynamic_context_prepare.py` | 已认证本地父源上的真实context worker及Popen准备owner |
+| `scripts/research/dynamic_old_a.py` | 旧A共享context独立重算，不调用账户或补造旧curve |
 | `tests/unit/backtest/test_dynamic_*.py`及runner定向测试 | 状态、因果、占用、终端与默认关闭回归 |
 
 core0.1.3、固定四臂代码与计划、模型、训练、输入信号、股票池及估值口径不在修改范围。
@@ -158,12 +162,17 @@ core0.1.3、固定四臂代码与计划、模型、训练、输入信号、股�
 研究接口见[动态政策固定十折研究](../../../../research/dynamic_position_study.md)。固定30节点按K3十折、K2十折、K4十折顺序消费，
 不按经济失败删格；技术失败保留新attempt。新研究接线以自己的冻结H执行，不借旧四臂H发布新语义。
 prepared固定half_year三窗、完整主窗、anchor、3buffer和20市场日前史，绑定真实五文件链及状态/CA生成来源。
-主窗账户沿用初始资金加快照的core年化口径；HS300来自已封存原字节同窗首末close，按242/(n−1)年化。
+主窗研究收益基数使用NAV_E/initial−1，研究annual按242/(Nmain−1)，与旧A研究报告同口径。
+core原指标独立使用[initial,*main_NAV]及242/Nmain并另列，不强等研究annual；HS300同窗首末close按242/(n−1)。
 
 旧5144 registry具有SHA/路径而未提供可用的原认证stat，故单凭现在stat不能证明历史连续性。
 恢复路径为显式一次fresh读取严格匹配旧expected SHA，streamcopy到独占staging，核源稳定性/目标完整性，再原子发布COMPLETE。
 逐项记录原路径、实际读取身份及本地relative_path；本地副本不随原source改变。认证器只复制required源，先做磁盘/字节预算门，
 不符保留差异而不升级数据版本；stat变化不自动盲重试。
+父源复制后才能运行真实prepare worker，生成共享context及单列趋势前史，最后再发布完整认证closure。
+原builder按anchor起点保持共享CA语义，历史record早于anchor的额外事件不反向注入共享actions。
+生成器明确入口及完整必要源码由独立经审manifest固定，并与Git H实际blob、真实Popen argv及输出摘要关联。
+原函数/类/常量以原源码AST复用，避免执行walkforward_eval顶层推理imports；不改变其业务逻辑。
 各节点继承已认证本地字节、实际映射与发布stat，并持有拒写句柄；不隐式重建，不回退远端，也不每格扫描远端内容。
 最终consumer实际核本地内容。只读属性/独占目录/句柄不构成OS沙箱；认证时间不证明历史发布可得性。
 闭包中的新states/CA/裁剪文件独立SHA绑定父源与生成代码，checkpoint未fresh读取时只保留继承身份链说明。
@@ -172,6 +181,11 @@ prepared固定half_year三窗、完整主窗、anchor、3buffer和20市场日前
 不由ledger摘要合成NAV。独立consumer复用通用ledger/fee/NAV/multiset/union核验，不导动态政策自证。
 旧A的c5/7da与dynamic/consumer H分列；逐项内容匹配，新增趋势前史单列政策输入。
 主窗states/CA或其他共享上下文改变时报告差异并暂停同口径对照，不能把额外改变默认为政策效果。
+真实SUBMITTED与order_results、snapshot.active_orders联接intent，逐条raw FILL四ID及经济payload桥ledger；
+ResultStore仍只核15经济字段多重集。部分订单使用OrderResult.partial，真实成交raw仍filled，状态域分别处理。
+逐日snapshot与最后ledger post_state核现金、可用现金、实际股数、未上市权益及可核marks；锁定股按实际snapshot持股上界核验，
+core Snapshot不导出独立locked字段，不虚构该字段或从ledger合成NAV。
+消费report不可变，实际caller在consumer真exit0后另封owner和receipt；前驱/汇总共用严格receipt验证，不形成下一节点循环。
 
 ### 验证边界与研究解释
 

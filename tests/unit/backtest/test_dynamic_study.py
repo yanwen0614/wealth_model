@@ -67,7 +67,8 @@ class TestDynamicStudyContract(unittest.TestCase):
         path = Path(self.temporary.name) / 'failed_economics_consumed.json'
         write(path, {'node': 'K3:F1', 'plan_sha256': self.plan['plan_sha256'],
                      'artifact_status': 'PASS', 'producer_exit_code': 0, 'economic_status': 'FAIL'})
-        study.check_predecessor(self.plan, 'K3:F2', {'path': str(path), 'sha256': study.sha(path)})
+        with self.assertRaises(study.InputBlocked):
+            study.check_predecessor(self.plan, 'K3:F2', {'path': str(path), 'sha256': study.sha(path)})
         self.assertEqual(self.plan['economic_failure'], 'KEEP_AND_CONTINUE')
 
     def test_missing_old_stat_is_a_recoverable_input_gate_without_remote_reads(self):

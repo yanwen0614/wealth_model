@@ -60,13 +60,13 @@ def capture_return(out, outcome):
         'note': 'function return is not process exit or audit pass'})
 
 
-def nav_metrics(rows, initial, *, prepend_initial=False):
+def nav_metrics(rows, initial, *, research_main=False):
     require(len(rows) >= 2 and initial > 0, 'NAV segment coverage/initial capital')
     total = rows[-1]['nav'] / initial - 1
-    periods = len(rows) if prepend_initial else len(rows) - 1
+    periods = len(rows) - 1
     return {'total_return': total, 'annual': (1 + total) ** (242 / periods) - 1,
             'n_days': len(rows), 'n_periods': periods, 'annualization_days': 242,
-            'convention': 'INITIAL_CAPITAL_PLUS_MAIN_SNAPSHOTS' if prepend_initial else 'FIRST_NAV_TO_LAST_NAV'}
+            'convention': 'RESEARCH_INITIAL_CAPITAL_RETURN_NMAIN_MINUS_1' if research_main else 'FIRST_NAV_TO_LAST_NAV'}
 
 
 def finalize(out, outcome, strategy, spec, plan, node, curve, resolved):
@@ -107,7 +107,7 @@ def finalize(out, outcome, strategy, spec, plan, node, curve, resolved):
     write(out / 'observed_A_comparison.json', observed_comparison(out, spec, context))
     union = summarize_ledger(out / 'ledger.jsonl')
     write(out / 'union.json', union)
-    main_metrics = nav_metrics(main, snapshots[0]['nav'], prepend_initial=True)
+    main_metrics = nav_metrics(main, snapshots[0]['nav'], research_main=True)
     buffer_metrics = nav_metrics(buffer, by_day[end]['nav'])
     benchmark = benchmark_window(curve, spec['main_dates'])
     main_metrics['excess'] = main_metrics['annual'] - benchmark['annual']
@@ -183,11 +183,9 @@ def observed_comparison(out, spec, context):
         for value in prior['evidence'].values():
             checked(value)
         require(bool(prior['evidence']), 'old A context lacks sealed evidence')
-        audit = read(checked(prior['independent_consumption']))
-        require(audit['artifact_status'] == 'PASS' and audit['scope'] == 'OLD_A_CONTEXT_IDENTITY_RECOMPUTED' and
-                audit['producer_H'] == prior['producer_H'] and
-                audit['shared_execution_identity_sha256'] == digest(prior['shared_execution_identity']) and
-                audit['evidence_sha256'] == digest(prior['evidence']), 'old A context lacks independent content recomputation')
+        from scripts.research.dynamic_evidence_contracts import old_a_audit
+
+        old_a_audit(prior)
         old = prior['shared_execution_identity']
         changes = [key for key in sorted(set(shared) | set(old)) if shared.get(key) != old.get(key)]
         result.update({'old_A_H': prior['producer_H'], 'old_A_reference': spec['observed_A'],

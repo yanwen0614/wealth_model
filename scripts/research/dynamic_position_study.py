@@ -70,6 +70,7 @@ def make_plan(descriptor):
             'wrong inherited dataset snapshot')
     reference(descriptor['dataset']['source_seal'])
     require(descriptor['environment']['core_version'] == '0.1.3', 'core version changed')
+    reference(descriptor['consumer_approval'])
     require(bool(descriptor['environment']['core_sources']) and bool(descriptor['execution_files']), 'missing code/core seal')
     require(descriptor['inheritance']['origin_manifest']['sha256'] == PREP_SHA and
             descriptor['inheritance']['registry']['sha256'] == REGISTRY_SHA, 'untrusted prep5144 origin')
@@ -94,12 +95,14 @@ def make_plan(descriptor):
         for item in supplied['artifacts'].values():
             reference(item)
         reference(supplied['prepared'])
+        reference(supplied['context_generator'])
     for ordinal, node in enumerate(ORDER):
         kpart, fold = node.split(':')
         k = int(kpart[1:])
         nodes[node] = {'node': node, 'ordinal': ordinal, 'fold': fold, 'K': k,
             'role': 'primary' if k == 3 else 'neighbour', 'windows': windows(fold),
             'prepared': descriptor['folds'][fold]['prepared'], 'artifacts': descriptor['folds'][fold]['artifacts'],
+            'context_generator': descriptor['folds'][fold]['context_generator'],
             'policy_identity': descriptor['policy_identities'][str(k)],
             'policy_sha256': digest(descriptor['policy_identities'][str(k)]),
             'generation_prefix': f'{descriptor["study_id"]}_{kpart}_{fold}',
@@ -170,6 +173,7 @@ def validate_prepared(spec, plan, node):
                 'execution_end': buffer[-1].isoformat(), 'history_bars': 20}
     require(spec['provider_window'] == provider, 'actual runner provider cache window differs')
     require(spec['artifacts'] == expected['artifacts'], 'prepared prediction/training references differ')
+    require(spec['context_generator'] == expected['context_generator'], 'prepared generator approval differs from fixed plan')
     require(spec['inheritance'] == plan['descriptor']['inheritance'], 'prepared source inheritance differs')
     require(all(spec['benchmark'][key]['sha256'] == plan['descriptor']['benchmark'][key]['sha256']
                 for key in ('reference', 'snapshot')), 'prepared benchmark content differs')
@@ -295,14 +299,24 @@ def check_source_inheritance(inheritance, raw_root, codes):
 
 
 def verify_context(spec):
+    from scripts.research.dynamic_evidence_contracts import approved_manifest, bind_source_payload, owned_exit
+
     paths = {key: checked(spec[key]) for key in ('states', 'actions', 'actions_history', 'context_seal', 'benchmark_curve')}
     seal = read(paths['context_seal'])
+    approval = approved_manifest(spec['context_generator'], 'context_generator')
+    require(seal['generator_manifest']['sha256'] == spec['context_generator']['sha256'] and
+            seal['generator_H'] == approval['H'] and set(seal['generator_files']) == set(approval['sources']),
+            'context generator is not the approved complete source closure')
     require(seal['schema'] == 'dynamic_prepared_context_v1' and type(seal['producer_exit_code']) is int and
             seal['producer_exit_code'] == 0,
             'context lacks actual successful preparation owner')
     require(bool(seal['generator_files']) and bool(re.fullmatch('[0-9a-f]{40}', seal['generator_H'])), 'generator identity')
     certificate = spec['inheritance'].get('certification')
-    closure = read(checked(certificate))['closure_files'] if certificate else {}
+    certificate_data = read(checked(certificate)) if certificate else {}
+    closure = certificate_data.get('closure_files', {})
+    if certificate_data.get('parent_source_stage'):
+        require(seal['parent_source_stage']['sha256'] == certificate_data['parent_source_stage']['sha256'],
+                'context prepared from another certified parent stage')
 
     def context_reference(key, original):
         if not certificate:
@@ -313,9 +327,17 @@ def verify_context(spec):
         return checked({'path': witness['certified_path'], 'sha256': witness['actual_sha256']})
 
     for name, value in seal['generator_files'].items():
-        context_reference('generator_' + digest(name), value)
+        source_path = context_reference('generator_' + digest(name), value)
+        bind_source_payload(approval, name, source_path)
     require(seal['source_registry_sha256'] == REGISTRY_SHA, 'context source lineage differs')
     owner = read(context_reference('context_owner', seal['owner']))
+    owned_exit(owner)
+    command = owner['argv']
+    prefix = approval['entry']['argv_prefix']
+    require(command == seal['argv'] and command[:len(prefix)] == prefix and
+            Path(command[command.index('--out') + 1]).resolve() == Path(seal['output_dir']).resolve() and
+            command[command.index('--parent-stage-sha') + 1] == seal['parent_source_stage']['sha256'] == owner['parent_stage']['sha256'],
+            'preparation actual entry/argv/output does not match approved generator')
     require(owner['status'] == 'OWNED_CHILD_EXITED' and type(owner['child_exit_code']) is int and
             owner['child_exit_code'] == 0 and owner['generator_H'] == seal['generator_H'] and
             owner['artifacts'] == seal['artifacts'] and owner['pid'] > 0 and owner['native_creation_time'] and
@@ -395,17 +417,26 @@ def check_materialized(inheritance, raw_root, codes):
             'sha256': prior['sha256'], 'stat_at_content_pass': witness['certified_stat']}
         provider_paths[str(path).casefold()] = original
     closure = certificate['closure_files']
+    # 所有路径先通过无远端访问的本地门，之后才可读取context seal推导闭包。
+    closure_paths = validate_closure_paths(base, closure)
+    parent_stage = certificate.get('parent_source_stage')
+    if parent_stage:
+        witness = {'certified_path': parent_stage['path'], 'relative_path': 'parent_source_stage.json',
+            'actual_sha256': parent_stage['sha256'], 'expected_sha256': parent_stage['sha256'],
+            'certified_stat': parent_stage['stat'], 'source_before': parent_stage['stat'], 'source_after': parent_stage['stat']}
+        stage_path = validate_closure_paths(base, {'parent_stage': witness})['parent_stage']
+        require(sha(stage_path) == parent_stage['sha256'], 'parent source stage identity changed')
+        files['metadata/parent_stage'] = {'exists': True, 'access_path': str(stage_path), 'sha256': parent_stage['sha256'],
+                                         'stat_at_content_pass': parent_stage['stat']}
     expected_closure = {fold + '/' + key for fold in FOLDS for key in
         ('prepared', 'predictions', 'metadata', 'config', 'run_identity', 'states', 'actions', 'actions_history',
-         'context_seal', 'context_owner', 'benchmark_curve', 'benchmark_reference', 'benchmark_snapshot')}
+         'context_seal', 'context_owner', 'context_generator', 'benchmark_curve', 'benchmark_reference', 'benchmark_snapshot')}
     for fold in FOLDS:
-        saved_seal = read(closure[fold + '/context_seal']['certified_path'])
+        saved_seal = read(closure_paths[fold + '/context_seal'])
         expected_closure.update(fold + '/generator_' + digest(name) for name in saved_seal['generator_files'])
     require(set(closure) == expected_closure, 'certified input closure incomplete')
     for name, witness in closure.items():
-        path = Path(witness['certified_path']).resolve(strict=True)
-        require(path == (base / witness['relative_path']).resolve(strict=True) and path.is_relative_to(base) and
-                not path.stat().st_mode & stat.S_IWRITE, 'closure path/readonly attribute differs')
+        path = closure_paths[name]
         require(witness['actual_sha256'] == witness['expected_sha256'] and
                 witness['source_before'] == witness['source_after'] and file_stat(path) == witness['certified_stat'],
                 'closure identity/stat changed')
@@ -426,6 +457,34 @@ def check_materialized(inheritance, raw_root, codes):
         'origin_manifest_sha256': PREP_SHA, 'source_registry_sha256': REGISTRY_SHA,
         'preparation_fresh_content_certification': True, 'node_fresh_content_certification': False,
         'raw_content_rehashes': 0, 'remote_source_accesses': 0}
+
+
+def validate_closure_paths(base, closure):
+    """先做纯词法containment，再逐段lstat拒绝reparse；不读取payload。"""
+    import os
+    import stat
+
+    base = Path(base).absolute()
+    result = {}
+    for name, value in closure.items():
+        raw = str(value['certified_path'])
+        relative = Path(value['relative_path'])
+        require(not raw.startswith(('\\\\', '//')) and not relative.is_absolute() and '..' not in relative.parts,
+                'closure path is remote/outside certified generation')
+        lexical = Path(raw).absolute()
+        require(lexical.is_relative_to(base) and lexical == base / relative, 'closure lexical containment/mapping failed')
+        current = base
+        for part in relative.parts:
+            current /= part
+            info = os.lstat(current)
+            require(not stat.S_ISLNK(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400,
+                    'closure path contains a symlink/junction/reparse point')
+        require(current.is_file() and not current.stat().st_mode & stat.S_IWRITE and
+                file_stat(current) == value['certified_stat'], 'closure local readonly/stat changed')
+        require(value['actual_sha256'] == value['expected_sha256'] and value['source_before'] == value['source_after'],
+                'closure local content identity changed')
+        result[name] = current
+    return result
 
 
 def load_benchmark(binding):
@@ -480,12 +539,7 @@ def execution_identity(root, plan, core_root, core_version):
     require(head == declared['execution_H'], 'execution H differs from canonical plan')
     require(not subprocess.check_output(['git', 'status', '--porcelain'], cwd=root).strip(), 'execution tree is dirty')
     require(core_version == declared['environment']['core_version'] == '0.1.3', 'core version changed')
-    required = {str(path.relative_to(root)).replace('\\', '/')
-                for path in (root / 'backtest/cnn_adapter').rglob('*.py')}
-    required.update('scripts/research/' + name + '.py' for name in
-                    ('dynamic_position_run', 'dynamic_position_study', 'dynamic_position_artifacts',
-                     'dynamic_position_consume', 'dynamic_source_certify', 'walkforward_folds_v2',
-                     'halfyear_cpu_contract', 'c3_union_from_ledger'))
+    required = execution_source_names(root)
     supplied = declared['execution_files']
     require(set(supplied) == required, 'execution file closure missing/extra')
     for name, value in supplied.items():
@@ -499,28 +553,43 @@ def execution_identity(root, plan, core_root, core_version):
             'core_version': core_version}
 
 
+def execution_source_names(root):
+    required = {path.relative_to(root).as_posix() for path in (root / 'backtest/cnn_adapter').rglob('*.py')}
+    required.update('scripts/research/' + name + '.py' for name in ('dynamic_position_run', 'dynamic_position_study',
+        'dynamic_position_artifacts', 'dynamic_position_consume', 'dynamic_source_certify', 'dynamic_account_checks',
+        'dynamic_evidence_contracts', 'dynamic_context_prepare', 'dynamic_old_a', 'walkforward_actions',
+        'walkforward_eval', 'walkforward_folds_v2', 'halfyear_cpu_contract', 'c3_union_from_ledger'))
+    return required
+
+
 def check_predecessor(plan, node, receipt):
     expected = plan['nodes'][node]['requires']
     if not expected:
         require(receipt is None, 'first node must not use an unrelated predecessor')
         return
     require(receipt is not None, 'previous canonical node has not been independently consumed')
-    saved = read(checked(receipt))
-    require(saved['node'] == expected[0] and saved['plan_sha256'] == plan['plan_sha256'] and
-            saved['artifact_status'] == 'PASS' and saved['producer_exit_code'] == 0,
-            'previous node has technical failure or wrong identity; pause study')
-    require(saved['economic_status'] in ('PASS', 'FAIL'), 'previous economic result missing')
+    from scripts.research.dynamic_evidence_contracts import validate_receipt
+
+    validate_receipt(plan, receipt, expected[0])
 
 
 def main(argv=None):
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--descriptor', type=Path, required=True)
+    parser.add_argument('--descriptor', type=Path)
+    parser.add_argument('--bootstrap', type=Path, help='study_id/recipe/consumer approval/certified inheritance/old_A refs')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--certified-inheritance', type=Path,
                         help='publish rebased prepared specs and plan into a new output directory')
     args = parser.parse_args(argv)
+    if args.bootstrap:
+        value = read(args.bootstrap)
+        prototype = bootstrap_descriptor(value)
+        plan = publish_certified_plan(prototype, value['certified_inheritance'], args.out)
+        print(json.dumps({'status': 'PREPARED_AND_PLAN_PUBLISHED_NOT_EXECUTED', 'plan_sha256': plan['plan_sha256'], 'accounts_started': 0}))
+        return 0
+    require(args.descriptor is not None, 'descriptor or bootstrap input required')
     if args.certified_inheritance:
         plan = publish_certified_plan(read(args.descriptor), read(args.certified_inheritance), args.out)
         print(json.dumps({'status': 'PREPARED_AND_PLAN_PUBLISHED_NOT_EXECUTED', 'accounts_started': 0,
@@ -532,6 +601,34 @@ def main(argv=None):
     print(json.dumps({'status': 'PLAN_ONLY', 'accounts_started': 0, 'nodes': list(ORDER),
                       'plan_sha256': plan['plan_sha256']}))
     return 0
+
+
+def bootstrap_descriptor(value):
+    import subprocess
+
+    import backtest_core
+    from backtest_core.contracts.config import CostConfig
+
+    from backtest.cnn_adapter.common import UNIFIED_FEES
+    from backtest.cnn_adapter.dynamic_targets import DynamicPolicy
+
+    root = Path(__file__).resolve().parents[2]
+    require(not subprocess.check_output(['git', 'status', '--porcelain'], cwd=root).strip(), 'bootstrap requires frozen clean code')
+    require(backtest_core.__version__ == '0.1.3', 'bootstrap core changed')
+    recipe = read(checked(value['recipe']))
+    core = Path(backtest_core.__file__).resolve().parent
+    ref = lambda path: {'path': str(path.resolve()), 'sha256': sha(path)}
+    fee = {'version': 'historical_T_buy_v1', 'commission': CostConfig(**UNIFIED_FEES).model_dump(mode='json')}
+    return {'schema': 'dynamic_descriptor_v1', 'study_id': value['study_id'],
+        'execution_H': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
+        'dataset': {'end': '2026-09-30', 'row_count': 12404539, 'source_seal': value['certified_inheritance']['certification']},
+        'environment': {'core_version': backtest_core.__version__,
+                        'core_sources': {path.relative_to(core).as_posix(): ref(path) for path in core.rglob('*.py')}},
+        'execution_files': {name: ref(root / name) for name in execution_source_names(root)},
+        'consumer_approval': value['consumer_approval'], 'inheritance': value['certified_inheritance'],
+        'training_inventory': recipe['training_inventory'], 'benchmark': recipe['benchmark'],
+        'policy_identities': {str(k): {**DynamicPolicy(k).identity(), 'reference_fee_model': fee} for k in (2, 3, 4)},
+        'folds': {fold: {'observed_A': value['old_A'][fold]} if fold in value.get('old_A', {}) else {} for fold in FOLDS}}
 
 
 def publish_certified_plan(prototype, inheritance, out):
@@ -560,15 +657,21 @@ def publish_certified_plan(prototype, inheritance, out):
             spec['artifacts'][key] = ref(key)
         for key in ('states', 'actions', 'actions_history', 'context_seal', 'benchmark_curve'):
             spec[key] = ref(key)
+        spec['context_generator'] = ref('context_generator')
         spec['benchmark'] = {'reference': ref('benchmark_reference'), 'snapshot': ref('benchmark_snapshot')}
         spec['raw_market_path'] = certificate['raw_provider_path']
         spec['inheritance'] = inheritance
         spec['derivation'] = {'kind': 'EXACT_PAYLOAD_REBINDING_WITH_NEW_PREPARED_IDENTITY',
             'parent_prepared_sha256': source['actual_sha256'], 'parent_certification': inheritance['certification'],
             'payload_bytes_cropped': False, 'historical_publication_attested': False}
+        observed = prototype['folds'][fold].get('observed_A')
+        if observed:
+            checked(observed)
+            spec['observed_A'] = observed
         path = out / (fold + '_prepared.json')
         write(path, spec)
         descriptor['folds'][fold] = {'windows': windows(fold), 'seed': 42, 'artifacts': spec['artifacts'],
+                                    'context_generator': spec['context_generator'],
                                     'prepared': {'path': str(path.resolve()), 'sha256': sha(path)}}
     descriptor['benchmark'] = spec['benchmark']
     # 各折可使用同一可信指数的不同独占副本，内容相同，路径在prepared独立固定。
@@ -593,13 +696,17 @@ def summarize_receipts(plan, receipt_references, final_source_reference):
     require(certificate is not None, 'complete research requires certified source generation')
     results = {}
     for node in ORDER:
-        item = read(checked(receipt_references[node]))
+        from scripts.research.dynamic_evidence_contracts import validate_receipt
+
+        item = validate_receipt(plan, receipt_references[node], node)
         require(item['node'] == node and item['plan_sha256'] == plan['plan_sha256'] and
                 item['producer_H'] == plan['descriptor']['execution_H'] and item['producer_exit_code'] == 0 and
                 item['artifact_status'] == 'PASS' and item['economic_status'] in ('PASS', 'FAIL') and
                 item['certification_sha256'] == certificate['sha256'], 'incomplete or mismatched node consumption')
         results[node] = item
-    proof = read(checked(final_source_reference))
+    proof_envelope = read(checked(final_source_reference))
+    proof_node = read(checked(proof_envelope['report_reference']))['node']
+    proof = validate_receipt(plan, final_source_reference, proof_node)
     require(proof['plan_sha256'] == plan['plan_sha256'] and proof['artifact_status'] == 'PASS' and
             proof['final_source_content_proof'] is True and proof['certification_sha256'] == certificate['sha256'],
             'missing independently consumed final actual local input content proof')

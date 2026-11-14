@@ -49,23 +49,12 @@ class TestSourceCertification(unittest.TestCase):
         self.assertFalse((self.root / 'final').exists())
         self.assertEqual(study.sha(self.source), self.expected)
 
-    def test_success_publishes_COMPLETE_after_independent_copy(self):
-        entries = {str(self.source): {'path': str(self.source), 'resolved': str(self.source.resolve()),
-                    'required': True, 'exists': True, 'sha256': self.expected}}
+    def test_empty_closure_never_publishes_COMPLETE(self):
         final = self.root / 'generation'
-        with patch.object(certify, 'registry_files', return_value=entries), \
-                patch.object(certify, 'closure_references', return_value={}), \
-                patch.object(certify, 'locked_reader', side_effect=lambda path: Path(path).open('rb')), \
-                patch('subprocess.check_output', side_effect=['e' * 40, '']), \
-                patch.object(certify.shutil, 'disk_usage', return_value=SimpleNamespace(free=1024**4)):
-            certificate = certify.materialize({}, final, str(self.root), 1024 * 1024, {})
-        self.assertTrue((final / 'COMPLETE.json').is_file())
-        self.assertFalse(final.with_name('generation.partial').exists())
-        saved = study.read(certificate)
-        row = saved['files'][str(self.source)]
-        self.assertEqual(study.sha(row['certified_path']), self.expected)
-        self.assertEqual(row['source_before'], row['source_after'])
-        self.assertEqual(study.read(final / 'COMPLETE.json')['certificate_sha256'], study.sha(certificate))
+        with patch.object(certify, 'registry_files', side_effect=AssertionError('must reject before source lookup')):
+            with self.assertRaisesRegex(study.InputBlocked, 'empty/incomplete closure'):
+                certify.materialize({}, final, str(self.root), 1024 * 1024, {})
+        self.assertFalse(final.exists())
 
     def test_stat_drift_since_preflight_is_not_silently_recertified(self):
         staging = self.root / 'drifted'
@@ -90,13 +79,19 @@ class TestSourceCertification(unittest.TestCase):
         entries = {str(self.source): {'path': str(self.source), 'resolved': str(self.source.resolve()),
                     'required': True, 'exists': True, 'sha256': '0' * 64}}
         final = self.root / 'mismatch'
+        from scripts.research.dynamic_position_artifacts import write
+
+        recipe = self.root / 'recipe.json'
+        write(recipe, {'inheritance': {}})
         with patch.object(certify, 'registry_files', return_value=entries), \
-                patch.object(certify, 'closure_references', return_value={}), \
+                patch.object(certify, 'recipe_inputs', return_value=({}, {})), \
+                patch.object(certify, 'certification_plan', return_value={}), \
                 patch.object(certify, 'locked_reader', side_effect=lambda path: Path(path).open('rb')), \
                 patch('subprocess.check_output', side_effect=['e' * 40, '']), \
                 patch.object(certify.shutil, 'disk_usage', return_value=SimpleNamespace(free=1024**4)):
             with self.assertRaisesRegex(study.InputBlocked, 'source SHA differs'):
-                certify.materialize({}, final, str(self.root), 1024 * 1024, {})
+                certify.materialize({}, final, str(self.root), 1024 * 1024,
+                    prepare_recipe={'path': str(recipe), 'sha256': study.sha(recipe)})
         self.assertFalse(final.exists())
         staging = final.with_name('mismatch.partial')
         self.assertFalse((staging / 'COMPLETE.json').exists())

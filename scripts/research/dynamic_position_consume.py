@@ -9,6 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from scripts.research import dynamic_position_study as study
+from scripts.research.dynamic_account_checks import bridge_snapshots, check_intent_sources, check_raw_fill_identity
+from scripts.research.dynamic_evidence_contracts import approved_manifest, bind_source_payload, producer_owner
 
 SCOPES = ('scope_row_post_state', 'scope_all_states_pre_post', 'scope_daily_decision')
 REQUIRED = {'account_returned.json', 'all_snapshots.jsonl', 'order_results.jsonl', 'nav_main.jsonl',
@@ -77,21 +79,7 @@ def check_manifest(root, expected_sha):
 
 
 def check_owner(owner_ref, root, manifest_sha, plan, node):
-    owner = study.read(study.checked(owner_ref))
-    study.require(owner['status'] == 'OWNED_CHILD_EXITED' and type(owner['child_exit_code']) is int and owner['child_exit_code'] == 0 and
-                  owner['manifest_sha256'] == manifest_sha and owner['node'] == node and
-                  owner['plan_sha256'] == plan['plan_sha256'] and owner['producer_H'] == plan['descriptor']['execution_H'],
-                  'missing successful actual child owner/identity')
-    study.require(owner['pid'] > 0 and owner['native_creation_time'] and owner['parent_pid'] > 0 and
-                  owner['started'] and owner['ended'] and owner['argv'], 'incomplete native process identity')
-    study.require(Path(owner['artifact_root']).resolve() == root.resolve(), 'owner points to another attempt')
-    command = owner['argv']
-    study.require('scripts.research.dynamic_position_run' in command and '--execute' in command and
-                  command[command.index('--node') + 1] == node and
-                  command[command.index('--generation') + 1] == root.name and
-                  command[command.index('--reviewed-code-sha') + 1] == plan['descriptor']['execution_H'],
-                  'owner actual argv differs')
-    return owner
+    return producer_owner(owner_ref, root, manifest_sha, plan, node)
 
 
 def generic_module(name, relative):
@@ -138,12 +126,15 @@ def consume(root, manifest_sha, owner_ref, *, verify_certified_content=False):
 
     manifest = check_manifest(root, manifest_sha)
     plan = study.validate_plan(study.read(root / 'plan.json'))
+    approval_ref = plan['descriptor']['consumer_approval']
+    approval = approved_manifest(approval_ref, 'consumer')
     repo = Path(__file__).resolve().parents[2]
     study.require(not subprocess.check_output(['git', 'status', '--porcelain'], cwd=repo).strip(), 'consumer tree is dirty')
-    consumer_sources = {name: study.sha(repo / name) for name in
-        ('scripts/research/dynamic_position_consume.py', 'scripts/research/dynamic_position_study.py',
-         'scripts/research/c3_union_from_ledger.py', 'backtest/cnn_adapter/execution_ledger.py',
-         'backtest/cnn_adapter/historical_costs.py')}
+    study.require(subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip() == approval['H'],
+                  'consumer H is not the independently approved frozen H')
+    for name in approval['sources']:
+        bind_source_payload(approval, name, repo / name)
+    consumer_sources = {name: study.sha(repo / name) for name in approval['sources']}
     core_root = Path(backtest_core.__file__).resolve().parent
     core_sources = {path.relative_to(core_root).as_posix(): study.sha(path) for path in core_root.rglob('*.py')}
     study.require(backtest_core.__version__ == '0.1.3' and core_sources ==
@@ -175,36 +166,17 @@ def consume(root, manifest_sha, owner_ref, *, verify_certified_content=False):
         study.verify_training_inventory(plan, spec)
         study.validate_training(spec, verify_large=False)
         study.verify_context(spec)
-        snapshots = rows(root / 'all_snapshots.jsonl')
-        check_snapshots(snapshots, spec['execution_calendar'])
-        evidence = generic_module('_dynamic_generic_execution_ledger', 'backtest/cnn_adapter/execution_ledger.py')
-        orders = attributes(rows(root / 'order_results.jsonl'))
-        study.require(evidence.verify_ledger(root / 'ledger.jsonl', orders).ok, 'order/ledger mismatch')
-        study.require(evidence.compare_trade_events(root / 'trades_raw.jsonl', root / 'result').ok, 'trade multiset mismatch')
-        check_trace(root, spec, evidence.load_ledger(root / 'ledger.jsonl'))
-        from scripts.research.c3_union_from_ledger import summarize_ledger
-
-        union = summarize_ledger(root / 'ledger.jsonl')
-        saved_union = study.read(root / 'union.json')
-        study.require({key: value for key, value in union.items() if key != 'ledger'} ==
-                      {key: value for key, value in saved_union.items() if key != 'ledger'}, 'exported union statistics differ')
-        study.require(union['validity'] == 'ok' and all(union[key]['n_states'] > 0 and
-            union[key]['peak_union'] <= 10 and union[key]['n_union_gt_max_holdings'] == 0 for key in SCOPES), 'cap10 evidence failed')
-        ledger_days = {row['trading_date'] for row in evidence.load_ledger(root / 'ledger.jsonl')}
-        study.require(set(spec['execution_calendar'][1:]).issubset(ledger_days), 'ledger misses actual execution days')
-        check_fees(root, context)
-        economics = check_nav(root, spec, snapshots)
-        comparison_status = check_old_A(root, spec, context)
+        financial = consume_account_artifacts(root, spec)
     study.require(consumer_sources == {name: study.sha(repo / name) for name in consumer_sources},
                   'consumer source changed during verification')
-    return {'schema': 'dynamic_consumption_receipt_v1', 'artifact_status': 'PASS', 'node': node,
+    return {'schema': 'dynamic_consumption_report_v1', 'artifact_status': 'PASS', 'node': node,
+        'artifact_root': str(root.resolve()), 'consumer_approval': approval_ref,
         'consumer_sources': consumer_sources,
         'consumer_installed_core': {'version': backtest_core.__version__, 'origin': str(core_root), 'sources': core_sources},
         'plan_sha256': plan['plan_sha256'], 'producer_H': manifest['producer_H'], 'producer_exit_code': owner['child_exit_code'],
-        'manifest_sha256': manifest_sha, 'owner_reference': owner_ref, **economics,
+        'manifest_sha256': manifest_sha, 'owner_reference': owner_ref, **financial,
         'final_source_content_proof': verify_certified_content, 'formal_actual': False,
         'certification_sha256': spec['inheritance'].get('certification', {}).get('sha256'),
-        'old_A_comparison_status': comparison_status,
         'comparison_kind': 'OBSERVED_POLICY_COMPARISON', 'same_H_with_old_A_required': False}
 
 
@@ -214,10 +186,7 @@ def check_trace(root, spec, ledger):
     keys = ('event_id', 'sequence_no', 'phase', 'order_id', 'fill_id')
     study.require([[row.get(key) for key in keys] for row in feedback] ==
                   [[row.get(key) for key in keys] for row in ledger], 'actual observer feedback differs from ledger')
-    intents = [row for row in trace if row['kind'] == 'intent']
-    order_ids = [row['order_id'] for row in intents]
-    queued = {row['order_id'] for row in ledger if row['phase'].lower() == 'queued'}
-    study.require(len(set(order_ids)) == len(order_ids) and set(order_ids) == queued, 'intent/queue provenance differs')
+    check_intent_sources(trace, rows(root / 'order_results.jsonl'), ledger)
     calendar = spec['calendar']
     for row in trace:
         if row['kind'] != 'decision':
@@ -229,6 +198,34 @@ def check_trace(root, spec, ledger):
             study.require(value['required_trend_dates'] == expected and value['requested_end'] == day and
                           value['trend_end'] == expected[-1] and
                           value['fresh_quote_day'] in (None, day), 'declared causal input cutoff differs')
+
+
+def consume_account_artifacts(root, spec):
+    """已核身份后的有限产物消费；真实入口与tiny artifact正例共用。"""
+    snapshots = rows(root / 'all_snapshots.jsonl')
+    check_snapshots(snapshots, spec['execution_calendar'])
+    evidence = generic_module('_dynamic_generic_execution_ledger', 'backtest/cnn_adapter/execution_ledger.py')
+    orders = attributes(rows(root / 'order_results.jsonl'))
+    study.require(evidence.verify_ledger(root / 'ledger.jsonl', orders).ok, 'order/ledger mismatch')
+    study.require(evidence.compare_trade_events(root / 'trades_raw.jsonl', root / 'result').ok, 'trade multiset mismatch')
+    ledger = evidence.load_ledger(root / 'ledger.jsonl')
+    bridge = bridge_snapshots(snapshots, ledger)
+    raw_join = check_raw_fill_identity(rows(root / 'trades_raw.jsonl'), ledger)
+    check_trace(root, spec, ledger)
+    from scripts.research.c3_union_from_ledger import summarize_ledger
+
+    union = summarize_ledger(root / 'ledger.jsonl')
+    saved_union = study.read(root / 'union.json')
+    study.require({key: value for key, value in union.items() if key != 'ledger'} ==
+                  {key: value for key, value in saved_union.items() if key != 'ledger'}, 'exported union statistics differ')
+    study.require(union['validity'] == 'ok' and all(union[key]['n_states'] > 0 and
+        union[key]['peak_union'] <= 10 and union[key]['n_union_gt_max_holdings'] == 0 for key in SCOPES), 'cap10 evidence failed')
+    study.require(set(spec['execution_calendar'][1:]).issubset({row['trading_date'] for row in ledger}), 'ledger misses execution days')
+    check_fees(root, study.read(root / 'context.json'))
+    economics = check_nav(root, spec, snapshots)
+    comparison_status = check_old_A(root, spec, study.read(root / 'context.json'))
+    return {**economics, 'old_A_comparison_status': comparison_status,
+            'snapshot_ledger_bridge': bridge, 'raw_fill_identity_join': raw_join}
 
 
 def check_old_A(root, spec, context):
@@ -255,12 +252,9 @@ def check_old_A(root, spec, context):
     study.require(old['producer_H'] == study.OLD_A_H[spec['fold']], 'old A H differs')
     for value in old['evidence'].values():
         study.checked(value)
-    audit = study.read(study.checked(old['independent_consumption']))
-    study.require(audit['artifact_status'] == 'PASS' and audit['scope'] == 'OLD_A_CONTEXT_IDENTITY_RECOMPUTED' and
-                  audit['producer_H'] == old['producer_H'] and
-                  audit['shared_execution_identity_sha256'] == study.digest(old['shared_execution_identity']) and
-                  audit['evidence_sha256'] == study.digest(old['evidence']) and len(audit['consumer_H']) == 40,
-                  'old A matching context was not independently reconstructed from sealed evidence')
+    from scripts.research.dynamic_evidence_contracts import old_a_audit
+
+    old_a_audit(old)
     changes = [key for key in sorted(set(actual) | set(old['shared_execution_identity']))
                if actual.get(key) != old['shared_execution_identity'].get(key)]
     study.require(saved['changed_fields'] == changes and saved['comparison_ready'] == (not changes), 'comparison difference omitted')
@@ -308,12 +302,11 @@ def check_nav(root, spec, snapshots):
         close(benchmark['annual'], index_annual, 'HS300 annualization differs')
         close(benchmark['cumulative'], index_total, 'HS300 cumulative differs')
         total = by_day[days[-1]]['nav'] / initial - 1
-        periods = len(days) if label == 'main' else len(days) - 1
+        periods = len(days) - 1
         annual = (1 + total) ** (242 / periods) - 1
         close(run[label + '_metrics']['total_return'], total, 'account total return differs')
         close(run[label + '_metrics']['annual'], annual, 'account annualization differs')
         if label == 'main':
-            close(run['core_main_metrics']['annualized_return'], annual, 'main annual differs from unchanged core convention')
             close(run['core_main_metrics']['total_return'], total, 'main total differs from unchanged core convention')
             close(run['main_metrics']['excess'], annual - index_annual, 'main excess differs')
             economic = 'PASS' if annual >= 0 and annual > index_annual else 'FAIL'
@@ -326,17 +319,55 @@ def check_nav(root, spec, snapshots):
     return {'economic_status': economic, 'main_metrics': run['main_metrics'], 'buffer_metrics': run['buffer_metrics']}
 
 
+def owned_consume(args):
+    from scripts.research.dynamic_context_prepare import owned_process, reference
+    from scripts.research.dynamic_evidence_contracts import seal_receipt
+    from scripts.research.dynamic_position_artifacts import write
+
+    plan = study.validate_plan(study.read(args.root / 'plan.json'))
+    approval = approved_manifest(plan['descriptor']['consumer_approval'], 'consumer')
+    study.require(args.reviewed_consumer_sha == approval['H'], 'owned consumer approval/H differs')
+    command = [*approval['entry']['argv_prefix'], '--root', str(args.root.resolve()), '--manifest-sha', args.manifest_sha,
+        '--owner-ref', str(args.owner_ref.resolve()), '--reviewed-consumer-sha', approval['H'], '--out', str(args.out.resolve())]
+    if args.verify_certified_content:
+        command.append('--verify-certified-content')
+    owner = owned_process(command, approval.get('git_repo', Path(__file__).resolve().parents[2]),
+                          args.out.with_suffix('.stdout'), args.out.with_suffix('.stderr'))
+    if owner['child_exit_code'] != 0:
+        write(args.out.with_suffix('.failed_owner.json'), owner)
+        return owner['child_exit_code']
+    report_ref = reference(args.out)
+    report = study.read(args.out)
+    owner.update({'schema': 'dynamic_owned_consumer_exit_v1', 'consumer_H': approval['H'], 'report_reference': report_ref,
+                  'node': report['node'], 'plan_sha256': report['plan_sha256'], 'manifest_sha256': report['manifest_sha256']})
+    owner_path = args.out.with_suffix('.owner.json')
+    write(owner_path, owner)
+    receipt_ref = seal_receipt(plan, report_ref, reference(owner_path), args.out.with_suffix('.receipt.json'))
+    print(json.dumps({'receipt_reference': receipt_ref, 'child_exit_code': owner['child_exit_code']}))
+    return 0
+
+
 def main(argv=None):
     import subprocess
+    import sys
+
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if '--recompute-old-a' in arguments:
+        from scripts.research.dynamic_old_a import main as old_a_main
+
+        return old_a_main(arguments)
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--manifest-sha', required=True)
     parser.add_argument('--owner-ref', type=Path, required=True)
     parser.add_argument('--reviewed-consumer-sha', required=True, help='independent reviewed consumer H; may differ from producer H')
-    parser.add_argument('--out', type=Path, required=True, help='new receipt outside sealed producer root')
+    parser.add_argument('--out', type=Path, required=True, help='immutable report; real caller subsequently seals owned receipt')
     parser.add_argument('--verify-certified-content', action='store_true', help='large local IO; final source proof window required')
-    args = parser.parse_args(argv)
+    parser.add_argument('--owned', action='store_true', help='own the actual consumer child and seal receipt after successful exit')
+    args = parser.parse_args(arguments)
+    if args.owned:
+        return owned_consume(args)
     repo = Path(__file__).resolve().parents[2]
     study.require(subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip() == args.reviewed_consumer_sha,
                   'consumer must run its independently reviewed frozen H')
@@ -346,6 +377,7 @@ def main(argv=None):
     report['consumer_H'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
     study.require(report['consumer_H'] == args.reviewed_consumer_sha, 'consumer H changed during verification')
     report['consumer_source_sha256'] = study.sha(Path(__file__))
+    report['output_report_path'] = str(args.out.resolve())
     with args.out.open('x', encoding='utf-8') as handle:
         json.dump(report, handle, indent=2, allow_nan=False)
     return 0

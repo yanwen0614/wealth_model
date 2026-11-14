@@ -1,13 +1,15 @@
 # 动态政策固定十折研究接口
 
 政策机制由[动态仓位 Agent Note](../agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)拥有。
-研究脚本已有实现与夹具源码；单元测试、core接口测试、类型检查、源认证与账户执行均未运行。
+研究脚本与夹具已有实现；行为测试与限定类型检查由独立资源窗口执行并留owner证据。源认证、真实context准备与收益账户尚未执行。
 
 ## 固定研究与身份
 
 `dynamic_position_study.py`生成canonical计划，固定顺序为K3 F1–F10、K2 F1–F10、K4 F1–F10。
 K3为primary，K2/K4仅改变确认期。每组分母10，经济失败保留并继续；技术失败保留attempt并暂停。
-下一节点需要前一节点独立消费receipt。只有30个节点均消费、最终实际输入内容核验成功，才可汇总完整技术结果；
+下一节点需要前一节点独立消费receipt envelope，绑定不可变report、经审consumer manifest和真实consumer/producer owner及manifest。
+消费report先落盘，持有Popen的caller在真实exit0后另出owner和receipt，不反写report，不等待下一producer。
+只有30个节点均消费、最终实际输入内容核验成功，才可汇总完整技术结果；
 旧A内容对照未完成时，`study_complete=false`，不发表政策归因结论。
 
 新执行H与完整消费代码、core0.1.3源码、政策/含费参考配置及每折prepared SHA绑定。
@@ -32,7 +34,8 @@ K3为primary，K2/K4仅改变确认期。每组分母10，经济失败保留并�
    不更新旧expected SHA，不循环重试，不隐式重新认证。
 
 仅复制required源。存在会影响数据库读取的旧WAL/journal时，需要先明确必要依赖，不能静默丢弃。
-十折`dynamic_certification_closure_v1`必须绑定实际prepared/context派生物及生成代码/父源；认证器不捏造状态或CA。
+`--prepare-recipe`先认证父源并产生受控本地staging，再以真实Popen串行运行十折`dynamic_context_prepare`，最后绑定完整closure原子发布。
+也可输入已完整封存的十折`dynamic_certification_closure_v1`；空closure不得发布COMPLETE。
 新的states/CA或裁剪文件有独立SHA和父来源，不能沿用原文件SHA。
 
 实际账户每格继承认证manifest与COMPLETE/真实owner receipt，检查本地provider精确映射、readonly/stat并持有拒写句柄。
@@ -49,7 +52,10 @@ provider实际起点为首个主窗信号日、history_bars=20、末端为E+3；
 认证时间不是历史发布时间，本地副本也不自动成为源PIT数据。
 
 `publish_certified_plan`将精确副本重绑定到新prepared文件，记录父prepared SHA、认证引用和变换类型；
-原meta内容不改写，新prepared使用自己的SHA。实际context生成/封存及代码审查仍是执行前置条件。
+原meta内容不改写，新prepared使用自己的SHA。context生成器通过独立经审manifest固定H、明确`-m`入口、完整必要源码；
+每个源码摘要核对应Git H实际blob与工作负载字节关系，真实prepare owner的argv/输出也必须匹配。
+共享context复用原builder的anchor起点；20日前史另派生。按明确(code,date)取lazy states，不遍历LRU，code-major加本地scratch排序。
+历史CA可包含record_date早于anchor的事件，不反向扩充共享actions；重叠执行日states保留原共享lookup。
 
 ## 账户与消费证据
 
@@ -58,12 +64,17 @@ provider实际起点为首个主窗信号日、history_bars=20、末端为E+3；
 实际状态/CA输入、resolved历史费用/滑点配置、策略身份、E日与真正末buffer完整资产、股息累计额差分及manifest。
 NAV包含净应收与未上市权益，不从ledger摘要补造。函数返回、真实child exit、独立artifact消费及经济PASS/FAIL分列。
 
-账户主窗遵循原core口径：初始资金加主窗快照，年化242/Nmain；HS300采用同主窗首末close，年化242/(Nmain−1)。
+主窗研究收益基数为NAV_E/initial−1，研究年化242/(Nmain−1)，与旧A研究报告同口径；
+core原指标仍按[initial,*main_NAV]独立重算并另列，其年化242/Nmain，不强等研究annual。HS300仍同窗首末close、242/(Nmain−1)。
 buffer另列E日NAV至E+3，年化242/3；原core buffer指标另外保存，不混入主窗判定或替换E终值。
 
 `dynamic_position_consume.py`只消费产物、通用ledger/费用代码和core契约，不导动态策略或调用账户。
 核对manifest全载荷、真实Popen owner、provider mapping/输入身份、逐日资产/NAV、订单/FILL、交易多重集、
 费用、observer/intent来源和三scope union；消费receipt写在producer封存目录之外。
+intent按真实SUBMITTED/order_results及snapshot.active_orders联接；真实raw FILL逐条核episode/order/fill/sequence与经济payload，
+ResultStore仍单独核15经济字段多重集，不假定其持久化ID。OrderResult.partial的成交raw仍为filled；拒单raw不伪造缺失ID。
+各日真实snapshot与最终ledger post_state桥cash/available/持仓/未上市权益/可核marks，anchor核空资产与初始资金。
+core Snapshot无独立locked字段，锁定量按ledger核非负整数且不超过实际snapshot持股；不虚构该字段，不从ledger合成NAV。
 owner模板不是退出码证据，实际caller必须用持有的Popen对象写入真实exit、native创建时间、argv、parent和封存SHA。
 
 ## 旧A与解释边界
@@ -84,6 +95,8 @@ Python使用主仓既有`.venv/Scripts/python.exe`，后台任务由持有Popen�
 ```powershell
 # 只规划，读取已封存metadata，不打开远端source
 python -m scripts.research.dynamic_source_certify --inheritance inheritance.json --closure closure.json --byte-budget BYTES
+# 父源复制后运行已审真实prepare worker，避免closure与认证相互等待
+python -m scripts.research.dynamic_source_certify --inheritance inheritance.json --prepare-recipe recipe.json --byte-budget BYTES --original-raw-root ORIGINAL_RAW_ROOT --generation NEW_LOCAL_GENERATION --execute-materialize
 # 另授大IO窗口后的显式一次认证；generation必须不存在，失败staging保留
 python -m scripts.research.dynamic_source_certify --inheritance inheritance.json --closure closure.json --byte-budget BYTES --original-raw-root ORIGINAL_RAW_ROOT --generation NEW_LOCAL_GENERATION --execute-materialize
 # 实际owner exit0后，使用certification与owner的path/SHA引用发布新prepared/plan
@@ -91,7 +104,7 @@ python -m scripts.research.dynamic_position_study --descriptor prototype.json --
 # 默认PLAN_ONLY，不读取账户行情
 python -m scripts.research.dynamic_position_run --plan PLAN --node K3:F1 --generation STUDY_K3_F1_attempt1
 # 独立消费；其reviewed H可与producer H不同，不能省略真实owner引用
-python -m scripts.research.dynamic_position_consume --root ACCOUNT_ROOT --manifest-sha SHA --owner-ref owner_ref.json --reviewed-consumer-sha CONSUMER_H --out NEW_RECEIPT
+python -m scripts.research.dynamic_position_consume --root ACCOUNT_ROOT --manifest-sha SHA --owner-ref owner_ref.json --reviewed-consumer-sha CONSUMER_H --out NEW_REPORT --owned
 ```
 
 账户执行额外使用`--execute --reviewed-code-sha EXECUTION_H`；除首节点外还须`--predecessor`引用前一独立消费receipt。
@@ -102,3 +115,10 @@ prepared context seal使用`dynamic_prepared_context_v1`，包含generator_H/fil
 states/actions/actions_history/benchmark_curve引用、provider_window、raw_codes、state_dates、ca_history和逐代码raw_prefix。
 owner必须由真正持有child的准备launcher写入；context文件与owner/生成源码均进入认证闭包。
 这些前置派生输入需要实际准备和核验，当前没有已生成的动态研究认证generation或可执行plan。
+
+`dynamic_context_prepare --approval-candidate H --role context_generator|consumer --out FILE`仅生成UNREVIEWED_CANDIDATE源码表，
+经独立CODE审查后固定CODE_REVIEWED manifest的path/SHA；它不等于执行或数据认证通过。
+recipe包含inheritance、training_inventory、benchmark、context_generator、status_db_original，以及逐折old_A的root/manifest引用。
+五文件实际引用由封存inventory自动展开。`dynamic_position_consume --recompute-old-a ... --owned`独立重算旧共享context并产生真实owner receipt；
+它不调用账户、不把旧汇总收益补成curve。`dynamic_position_study --bootstrap CONFIG --out NEW_DIRECTORY`可从实际认证、recipe、
+approved consumer与old_A refs自动装配当前冻结代码/core身份和政策身份，发布prepared/30计划；仍不是execution_ready或CODE PASS声明。
