@@ -43,6 +43,8 @@ DB streamcopy全程持DB/WAL双只读拒写/删除句柄，两端核path/fstat�
 源DB不经SQLite连接、不做checkpoint/recovery，不使用immutable绕过。其他present optional WAL/journal维持拒绝。
 证书DB witness绑定现场`EMPTY_WAL_VALIDATED_NO_FRAMES`、非provider载荷、resolution及DB来源/目标hash/stat；
 继承校验消费该证据，不再访问原WAL。短诊断不能代替复制窗口复验，required集合不变。
+`dynamic_sqlite_sidecar.py`必须同时出现在正式审批源码闭包与plan的execution_files；
+即使重封required_sources，遗漏该助手的审批清单仍被拒绝，执行文件闭包也不得遗漏。
 新H使用新请求/recipe/审批及独占generation/owner/attempt并引用旧请求，不改写旧记录或沿用旧H批准。
 `--prepare-recipe`先认证父源并产生受控本地staging，再以真实Popen串行运行十折`dynamic_context_prepare`，最后绑定完整closure原子发布。
 source-first通过固定SHA的parent-stage逐角色核对旧inventory原路径/expected SHA、确定的seed目标路径及副本actual SHA/readonly stat。

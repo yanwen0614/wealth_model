@@ -560,7 +560,7 @@ def execution_source_names(root):
     required.add('data/schema.py')
     required.update('scripts/research/' + name + '.py' for name in ('dynamic_position_run', 'dynamic_position_study',
         'dynamic_position_artifacts', 'dynamic_position_consume', 'dynamic_source_certify', 'dynamic_account_checks',
-        'dynamic_evidence_contracts', 'dynamic_context_prepare', 'dynamic_old_a', 'walkforward_actions',
+        'dynamic_evidence_contracts', 'dynamic_context_prepare', 'dynamic_sqlite_sidecar', 'dynamic_old_a', 'walkforward_actions',
         'walkforward_eval', 'walkforward_folds_v2', 'halfyear_cpu_contract', 'c3_union_from_ledger'))
     return required
 

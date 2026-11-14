@@ -236,6 +236,7 @@ primary/邻域比较完整政策效果，只提供确认期局部敏感性，不
   才可在实际DB streamcopy全程持双只读拒写/删除句柄、两端复验0B/EOF/empty SHA/stat后接受。
   `EMPTY_WAL_VALIDATED_NO_FRAMES`不是provider载荷；证书与继承校验保留resolution及DB来源/目标身份，required集合不变。
   不连接/修复源SQLite，不删除/截断/回退/immutable；其他sidecar保持默认拒绝。
+  空WAL助手必须进入正式approval与execution_files闭包；独立generator_sources或测试指纹不能替代这两项身份。
 - **非训练入口执行data包训练重导出**：不采用；schema由真实本树源码直接载入，避免引入Torch，源码同时进入审批及执行身份/读取锁清单。
 - **同时加入流动性/盘势/真实冲击自适应**：延后，现有日线及core滑点不证明盘口流动性或真实冲击。
 

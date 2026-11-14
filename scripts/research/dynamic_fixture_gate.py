@@ -23,6 +23,7 @@ GROUPS = {
     'study': ['test_dynamic_study', 'test_dynamic_source_certify', 'test_dynamic_artifact_consumption',
                'test_dynamic_evidence_contracts', 'test_dynamic_prepare_contract'],
     'source': ['test_dynamic_source_certify', 'test_dynamic_empty_wal', 'test_dynamic_prepare_contract'],
+    'closure': ['test_dynamic_evidence_contracts'],
     'regress': ['test_cnn_adapter_runner', 'test_execution_audit'],
 }
 

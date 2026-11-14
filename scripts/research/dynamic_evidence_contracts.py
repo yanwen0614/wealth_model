@@ -34,7 +34,7 @@ def source_names(head):
     names.add('data/schema.py')
     names.update('scripts/research/' + name + '.py' for name in ('dynamic_position_consume', 'dynamic_position_study',
         'dynamic_position_run', 'dynamic_position_artifacts', 'dynamic_source_certify', 'dynamic_context_prepare',
-        'dynamic_evidence_contracts', 'dynamic_account_checks', 'dynamic_old_a', 'walkforward_folds_v2',
+        'dynamic_evidence_contracts', 'dynamic_account_checks', 'dynamic_sqlite_sidecar', 'dynamic_old_a', 'walkforward_folds_v2',
         'walkforward_eval', 'walkforward_actions', 'c3_union_from_ledger', 'halfyear_cpu_contract'))
     return tuple(sorted(names))
 

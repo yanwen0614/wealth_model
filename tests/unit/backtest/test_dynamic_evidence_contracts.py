@@ -5,7 +5,7 @@ from pathlib import Path
 
 from scripts.research import dynamic_position_study as study
 from scripts.research.dynamic_context_prepare import reference
-from scripts.research.dynamic_evidence_contracts import approved_manifest, validate_receipt
+from scripts.research.dynamic_evidence_contracts import ROOT, approved_manifest, source_names, validate_receipt
 from scripts.research.dynamic_position_artifacts import write
 from tests.unit.backtest.dynamic_artifact_fixtures import rewrite
 from tests.unit.backtest.dynamic_contract_fixtures import approval, owner
@@ -120,3 +120,36 @@ class TestFrozenGeneratorApproval(unittest.TestCase):
         rewrite(Path(self.ref['path']), self.value)
         with self.assertRaises(study.InputBlocked):
             approved_manifest(reference(self.ref['path']), 'context_generator')
+
+    def test_empty_WAL_helper_is_in_both_formal_source_closures(self):
+        name = 'scripts/research/dynamic_sqlite_sidecar.py'
+        self.assertIn(name, source_names(self.value['H']))
+        self.assertIn(name, study.execution_source_names(ROOT))
+
+    def test_approved_roles_reject_omitted_WAL_helper_with_resealed_required_list(self):
+        name = 'scripts/research/dynamic_sqlite_sidecar.py'
+        for role in ('context_generator', 'consumer'):
+            with self.subTest(role=role):
+                folder = self.root / role
+                folder.mkdir()
+                ref, value = approval(folder, role)
+                approved_manifest(ref, role)
+                del value['sources'][name]
+                value['required_sources'] = sorted(value['sources'])
+                rewrite(Path(ref['path']), value)
+                with self.assertRaisesRegex(study.InputBlocked, 'omitted necessary source entries'):
+                    approved_manifest(reference(ref['path']), role)
+
+    def test_execution_identity_rejects_missing_WAL_helper_after_positive_full_closure(self):
+        name = 'scripts/research/dynamic_sqlite_sidecar.py'
+        files = {relative: reference(ROOT / relative) for relative in study.execution_source_names(ROOT)}
+        core = self.root / 'core_fixture'
+        core.mkdir()
+        (core / 'fixture.py').write_text('# synthetic core namespace; no real engine execution\n', encoding='utf-8')
+        plan = {'descriptor': {'execution_H': self.value['H'], 'execution_files': files,
+            'environment': {'core_version': '0.1.3', 'core_sources': {'fixture.py': reference(core / 'fixture.py')}}}}
+        result = study.execution_identity(ROOT, plan, core, '0.1.3')
+        self.assertIn(name, result['execution_files'])
+        del files[name]
+        with self.assertRaisesRegex(study.InputBlocked, 'execution file closure missing/extra'):
+            study.execution_identity(ROOT, plan, core, '0.1.3')
