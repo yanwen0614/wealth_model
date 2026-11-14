@@ -1,0 +1,55 @@
+# 本地小切片因果边界探针
+
+状态：**实现已写入，未运行；定向测试、lint、typecheck、独立审查均未验证。**
+本工具不提供历史十折因果性、完整源 PIT 或逐位可重训认证。
+决策理由见 [Agent Note](../agent/note/implemented/testing/2026-11-14-causal-boundary-probe.md)。
+
+## 输入及覆盖
+
+- 基线：CNN `7da388071b8d58eeccf1ae281b4f2d7a1c103ea4`，生产 data/training/config/train.py 不改。
+- 虚构 SYN_A～SYN_F，2019-05-01～2021-03-31 的确定性工作日日历；不是实际交易所日历。
+- 正常交易、长停牌、历史不足、仅窗前存在、仅窗后出现及跨窗断档均在夹具中。
+- 每个输入副本最多5,000行/16 MiB，52批准 raw 列及辅助列，小 row group=73。
+- 日期：train 2019-10-01～2020-03-31；val 2020-04-01～2020-09-30；test 2020-10-01～2021-03-31。
+- seq60/H10/relative/excess；cs16+mkt11+共享 mask，真实 `ParquetDataset` 输出F80。
+- cache关闭、无窗口采样、无黑名单、无 scaler 文件、CPU `__getitem__`，不构建 DataLoader/模型。
+
+独立 oracle 逐行选 start 前最后59条有效历史行，窗口及标签用价均有完整键集。
+训练窗的完整文件、未来污染副本和物理截断副本应产生相同窗口、F80及有效标签。
+窗内 cutoff=2020-01-15 的前缀特征要求逐位相等；标签只比较每个 excess 参与者的
+所有价格依赖均不越 cutoff 的日期，并单独核对参与集合。跨 cutoff 标签不要求相等。
+
+私有故障：context58、end 后多一行、raw roe shift(-1)。只有对应指定规则失败才记检测成功；
+普通异常、路径错误和超时都不算灵敏度通过。
+每次真实 dataset 装配记录 row-group 解码、返回行、精确过滤行及窗口/标签依赖。
+这是应用层轨迹，不是 OS syscall/原生库文件访问的完整拦截。
+
+## 公告函数阶段
+
+显式提供本地 quant repo 和40位提交才冻结 `_shared_utils.py`、`financial_preprocessor.py`。
+前者直接加载；后者只执行源码中的 `_dedupe_consolidated_report`、`_effective_report_date`、
+`_asof_cum_matrix` 及类型集合。输出保留 Git blob、字节SHA、提取方法范围。
+股本双时间/首值/迟到旧状态、财务旧版保留/T+1/未来更正均有小正负对照。
+未提供源码身份时为 `BLOCKED`；未测完整 exporter/TTM/真实原始事件或数据导出绑定。
+
+## 执行边界与凭据
+
+当前处于代码准备状态；仅在主会话明确给出的串行资源窗口执行。
+使用既有主仓 `.venv/Scripts/python.exe`，不安装/更新环境。
+owner 入口为 `python -B -m scripts.research.causal_boundary_probe --owner --execute --out <generation>`。
+`<generation>` 必须是本工作树 `tmp/causal_probe_<唯一名称>` 的新目录。
+可选追加 `--quant-repo <本地目录> --quant-commit <40位SHA>`；无远端 Git 操作。
+
+长任务由 tmux 启动，cwd显式指向本工作树。owner 串行持有 prepare、正例、三类故障、
+公告函数和纯 oracle 单测子进程，保存 argv/PID/真实退出码及日志；每 child 超时90秒。
+负例预期exit10及指定 `DETECTED_FAULT`；正例预期exit0。
+预计CPU单线程、单child约1～2 GiB RAM、整组约1～3分钟；RAM值为估计，未实测/未强制限额。
+只创建小夹具、源码快照、JSON轨迹与日志，预估产物低于64 MiB；未声明性能实测。
+
+输入来源固定为本工具自产夹具；不接受生产 parquet/checkpoint/SQL/缓存路径参数。
+读取限制属于工具接口及 reader 路径校验，不等于操作系统沙箱保证。
+源码和原始四份 fixture 在消费后重新核SHA，输出 `OWNER_REPORT.json`、`MANIFEST.json`。
+公告stage缺失时明确 `all_declared_stages_passed=false`，不能报全范围探针通过。
+
+验证选择限本工具的正负stage、`tests.unit.scripts.test_causal_boundary_probe` 及新增文件静态检查。
+现有因果性审计结论与主策略/数据规则均不因本工具新增而改变。

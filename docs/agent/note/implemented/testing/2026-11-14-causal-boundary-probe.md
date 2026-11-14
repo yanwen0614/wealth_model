@@ -1,0 +1,38 @@
+# Agent Note: 小切片因果边界探针的证据分层
+
+Status: implemented — 探针代码已落地；运行验证及独立审查尚未完成
+
+## Problem
+
+历史 half_year 审计具备缓存、配置与代码证据，仍缺源到窗口的独立选行闭环。
+`test_window.read=false` 是声明，不是实际 IO 事件。预计算因子前缀一致也不能证明源公告 PIT。
+
+## Decision
+
+探针保留真实 seq60/H10/F1 日期和52 raw→F80接口，分层记录 row-group 解码、
+过滤行、特征窗口、标签价格及 excess 参与集合。实际 F80 检查使用未修改的
+`ParquetDataset` 和 CPU `__getitem__`；不构建模型、优化器或训练循环。
+
+oracle 使用独立逐行列表、明确59条历史上限和价格依赖，不调用生产 cutoff/timefilter。
+完整键集比较避免只在幸存交集上发现一致。context58、end 后多一行和私有 raw 特征
+shift(-1) 必须触发指定不变量；其它异常不得计为检测成功。
+
+quant 可选阶段只读明确提交的两个本地 Git 对象。共享函数直接加载冻结源码；财务阶段
+执行冻结源码中三个未修改静态方法和类型集合，不导入数据库前置模块。
+其范围明确限于函数夹具，不能声称已测完整 exporter/TTM 或历史财务源 PIT。
+
+## Alternatives considered
+
+- 只比现有缓存：不能独立验证源输入选行，保留为历史部分证据。
+- 只提取 reader 函数并声称 F80 全链通过：无法覆盖真实 dataset 装配和 tensor 边界。
+- 禁用 Torch 并模拟完整 dataset：扩大仿真实现的同源错误；真实 CPU小阶段更直接。
+- 扫生产 parquet/重训：与当前资源和授权边界不符，不属于小探针。
+
+## Consequences
+
+代码存在不代表探针通过；当前状态是未运行。串行窗口内正例和三类故障灵敏度均满足后，
+只发布 `PASS_SYNTHETIC_DATASET_AND_SENSITIVITY_ONLY`。
+缺少明确 quant repo/commit 时公告阶段 `BLOCKED`，不计作全部声明阶段通过。
+物理轨迹是应用层 row-group 解码调用，未提供 OS syscall 或原生 IO 沙箱证明。
+owner 持有子进程并保存真实退出码；原始四个 fixture、源码快照与 manifest 随 generation 保留。
+历史十折因果性、真实源 PIT、完整数据独立重算与逐位可重训均不由此关闭。
