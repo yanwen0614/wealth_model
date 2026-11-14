@@ -154,9 +154,11 @@ class TestDynamicCoreContract(unittest.TestCase):
         self.assertFalse(any(row['kind'] == 'decision' and row['day'] == DAYS[20].isoformat() for row in strategy.trace))
 
     def test_real_capacity_partial_is_terminal_then_retried_with_new_identity(self):
-        outcome, strategy = self.run_dynamic(volume=1000)
+        # ADV金额上限须在涨价及滑点后仍容纳一手；1000股历史量在此不足一手。
+        outcome, strategy = self.run_dynamic(volume=1200)
         buys = [item for item in outcome.result.order_results if item.order.side.value == 'buy']
         self.assertEqual((buys[0].order.shares, buys[0].filled_shares, buys[0].status.value), (400, 100, 'partial'))
+        self.assertEqual(buys[0].reason.value, 'capacity_exceeded')
         self.assertEqual(buys[1].order.shares, 300)
         self.assertNotEqual(buys[0].order.order_id, buys[1].order.order_id)
         self.assertTrue(all(item.terminal for item in strategy.book.intents.values()))
@@ -330,14 +332,18 @@ class TestDynamicCoreContract(unittest.TestCase):
         record = next(row for row in result.result.account_snapshots if row.date == calendar[89])
         paid_amount = record.positions[CODE].shares * 2.0
         closing = next(row for row in result.result.account_snapshots if row.date == calendar[90])
-        self.assertAlmostEqual(closing.available_cash, before['available_cash'] + paid_amount, places=7)
+        self.assertAlmostEqual(closing.cash, before['available_cash'] + paid_amount, places=7)
+        self.assertEqual(closing.available_cash, before['available_cash'])
         self.assertEqual(closing.receivables_value, 0)
         payment = [row for row in updates if row.trading_date == calendar[90] and row.phase.value == 'snapshot'
                    and row.cash_delta > 0]
         self.assertEqual(len(payment), 1)
         self.assertGreater(payment[0].sequence_no, before['sequence_before'])
         self.assertAlmostEqual(payment[0].cash_delta, paid_amount, places=7)
+        self.assertEqual(payment[0].post_state.available_cash, before['available_cash'])
+        self.assertAlmostEqual(sum(payment[0].post_state.pending_cash.values()), paid_amount, places=7)
         following = next(row for row in factory.calls if row['day'] == calendar[91])
+        self.assertAlmostEqual(following['available_cash'], before['available_cash'] + paid_amount, places=7)
         self.assertGreaterEqual(following['available_cash'], 100_005)
         self.assertEqual([(order.instrument_id, order.shares) for order in following['orders']], [(second, 100)])
 
