@@ -50,7 +50,7 @@ def reseal(root, entries, spec):
     rows.append({'relative_path': 'provenance/source_map.json',
                  'bytes': path.stat().st_size, 'sha256': study.sha(path)})
     with (root / 'SHA256SUMS.csv').open('w', encoding='utf-8', newline='') as handle:
-        writer = csv.DictWriter(handle, fieldnames=('relative_path', 'bytes', 'sha256'))
+        writer: csv.DictWriter[str] = csv.DictWriter(handle, fieldnames=('relative_path', 'bytes', 'sha256'))
         writer.writeheader()
         writer.writerows(rows)
     spec.update(catalog_sha256=study.sha(root / 'SHA256SUMS.csv'), source_map_sha256=study.sha(path))
