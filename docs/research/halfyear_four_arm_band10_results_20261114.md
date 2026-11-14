@@ -168,4 +168,4 @@ F1 旧 c5 与 F2–F10 的 row-post、pre+post、daily 三 scope 观测并集峰
 
 core0.1.3 Parquet 只持久化15个经济字段；episode/order/fill/sequence 四 IDs 在 raw↔ledger 另行核对，Parquet 身份持久化仍 **NOT_PERSISTED**。正式税后资金预算、源数据 PIT、跨折 carry、稳定性和归零敏感性均未由此关闭；F8 冻结账面已独立重算，但退市归零敏感性仍未核验。已消费历史窗口上的开发比较不构成干净样本外验证，不改既有 half_year 主档账面6/10、归零5/10结论。
 
-[动态仓位管理与自适应执行](../agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仅为 **proposed 后续方向**，未实现或运行；当前固定政策与计划保持不变。
+[独立动态仓位政策](../agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)已编码，定向测试与收益研究尚未运行；当前固定政策与计划保持不变。

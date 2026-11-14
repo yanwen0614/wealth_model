@@ -53,9 +53,13 @@ class SuppressedOrder:
 class ExitOnlyStrategy:
     """保留 E 收盘信号；E 日起只发实际持仓卖单，拦截执行日在 E 后的 BUY。"""
 
-    def __init__(self, inner: OrderStrategy, plan: TerminalPlan) -> None:
+    def __init__(self, inner: OrderStrategy, plan: TerminalPlan, *, coordinated: bool = False) -> None:
         self.inner = inner
         self.plan = plan
+        self.coordinated = coordinated
+        self._terminal_validator = getattr(inner, "validate_terminal_intent", None)
+        if coordinated and not callable(self._terminal_validator):
+            raise TypeError("coordinated terminal requires same-book intent validation")
         self._suppressed: list[SuppressedOrder] = []
 
     @property
@@ -70,6 +74,24 @@ class ExitOnlyStrategy:
         if signal_time.date() != trading_date:
             raise ValueError(f"signal_time date does not match trading_date: {signal_time!r}")
         index = self.plan.calendar.index(trading_date)
+        if self.coordinated:
+            orders = tuple(self.inner.orders_for(trading_date=trading_date, signal_time=signal_time,
+                                                  account=account, market=market))
+            if trading_date >= self.plan.exit_signal_date:
+                validator = self._terminal_validator
+                if not callable(validator):
+                    raise TypeError("missing coordinated terminal intent validator")
+                if trading_date >= self.plan.settlement_end and orders:
+                    raise ValueError("coordinated terminal emitted orders beyond settlement boundary")
+                seen = set()
+                for order in orders:
+                    position = account.positions.get(order.instrument_id)
+                    if (order.side is not Side.SELL or order.instrument_id in seen or position is None
+                            or order.shares is None or order.shares > position.shares):
+                        raise ValueError("coordinated terminal violated sell-only actual-holdings boundary")
+                    validator(order)
+                    seen.add(order.instrument_id)
+            return orders
         if trading_date >= self.plan.exit_signal_date:
             if trading_date >= self.plan.settlement_end or index + 1 >= len(self.plan.calendar):
                 return ()
