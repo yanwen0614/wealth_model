@@ -1,6 +1,6 @@
 # Agent Note: 四臂封存产物的独立只读消费者
 
-Status: implemented — 显式封存映射绑定来源，消费者与原执行身份分别报告
+Status: implemented — 29d真实F1/full40金融proof及独立产物审查通过；390有限组合回归通过，经济目标未通过
 
 ## Problem
 
@@ -50,4 +50,10 @@ consumer source 身份只采集模块静态属性中声明的绝对路径、实�
 
 完整声明的封存副本可以迁移根目录，封存 source_map 与原 manifest 保持原字节。
 小夹具只证明路径、绑定、递归进入点和缺证据仍不完整；不能替代真实全根金融 proof。
-真实 F1 归档全根及最终 40 格 summary 尚未完成验收，状态为 UNVERIFIED；身份夹具不替代真实重算。
+运行consumer `29d17daf7e5355b7d0619f5d4b18c152ef4368c2` 的真实F1及full40归档proof均完成。F1 child2272/exit0；full40 owner27456持child22472由`Popen.wait`取得exit0，40/40格、19个producer archives、`all_required_cells_financially_recomputed=true`。原producer F1=c5、F2–F10=7da，consumer=29d，`same_execution_commit_claimed=false`；不倒写执行或训练快照。
+
+永久[完成记录](D:/code/cnn_evidence/halfyear_four_arm_archive_acceptance_29d17da_20261114_0c30faac6879/COMPLETE.json)与[full40结果](D:/code/cnn_evidence/halfyear_four_arm_archive_acceptance_29d17da_20261114_0c30faac6879/full40_financial/result.json)引用summary SHA256 `695feeb205b0af76dd74f01f81da02aee1befc68ad01062ac9e2345451ac75e0`。独立QG `ses_e2a0dccfcffeha7EaC4n16qqwv`、正式消息`msg_1db73b3b2001eEegYwust38bJ7`为FINANCIAL_ARTIFACT_REVIEW PASS，3116项核对、审查child24796/exit0；范围为完成产物/来源与原逐折审计关联，未独立重算40账户。
+
+经济计数A/B各6/10、C/D各5/10，均未达8/10。`formal_actual=false`、稳定性/carry未验证，40格归零敏感性NOT_COMPUTED，PIT及所有市场场景覆盖未证；15经济字段multiset一致不代表未落parquet的四IDs已持久化。旧3f类型失败和a6真实F1 exit1证据不改，外部依赖完整复现未声明。
+
+候选 `390c23487e2f7d20fc230ab49f694a7b9f419e29` 的正常父包70项定向组合回归（因果9/税务31/archive30）获INTEGRATION_70_UNIT PASS，0F/0E/0S、两层held exit0、源码稳定；金融proof仍绑定29d。验证凭据及各层边界见[当前结果](../../../../research/halfyear_four_arm_band10_results_20261114.md)。此组合回归不等于全仓、生产接线或策略经济验收。

@@ -1,15 +1,15 @@
 # 后续策略研究：当前范围与原D0设计
 
-状态核对：**2026-11-15 00:14 +08:00**。v2 expanding与half_year十折、固定四政策逐折结果及50项输入盘点已有实施；尚未验收的候选和证据缺口另列。本文保留原D0八折设计、参数及晋级规则，不能将其当作当前默认折集或待从零执行的清单。候选默认值仍须在首次运行前写入配置并锁定，不根据结果反复调整。
+状态核对：**2026-11-15 03:18 +08:00**。v2 expanding与half_year十折、固定四政策逐折结果及50项输入盘点已有实施；29d归档F1/full40金融proof及390候选70项定向组合回归均已验收通过，策略经济门未通过。尚未验收的候选和证据缺口另列。本文保留原D0八折设计、参数及晋级规则，不能将其当作当前默认折集或待从零执行的清单。候选默认值仍须在首次运行前写入配置并锁定，不根据结果反复调整。
 
 结论背景见 [实验总览](EXPERIMENTS_OVERVIEW.md)。[独立审查](walkforward_review_20261104.md) 和 [证据索引](walkforward_evidence_20261104.md) 是各自冻结窗口的记录；原 [滚动验证协议](walkforward_prereg_20261101.md) 保持冻结。后续实际范围如下，不覆盖旧协议或将旧实验改判为通过：
 
-- **训练与回测已实施**：[v2 expanding 十折](walkforward_v2_results_20261110.md)与[v2 half_year 十折](walkforward_v2_halfyear_results_20261112.md)均已完成，主档账面均6/10；half_year 原主档归零敏感性5/10。固定四政策[逐折40格结果](halfyear_four_arm_band10_results_20261114.md)为A/B各6/10、C/D各5/10，均低于v2的8/10账面计数门。archive reader的限定type与30项tiny已通过，真实F1全根实读已通过；full40实际金融summary/proof仍运行、未验收，不设新的全仓type门。
+- **训练与回测已实施**：[v2 expanding 十折](walkforward_v2_results_20261110.md)与[v2 half_year 十折](walkforward_v2_halfyear_results_20261112.md)均已完成，主档账面均6/10；half_year 原主档归零敏感性5/10。固定四政策[逐折40格结果与归档验收](halfyear_four_arm_band10_results_20261114.md)为A/B各6/10、C/D各5/10，均低于v2的8/10账面计数门。29d限定type/30tiny、真实F1与full40金融proof通过；独立金融产物审查PASS仅核产物/来源和原逐折独审关联，未独立重算40账户。
 - **盘点与候选证据**：已有50项输入盘点，不能继续要求从零生成；输入可用、身份登记与 fresh 全内容 SHA 分别核验，50项不等于全部覆盖通过。[旧A盘点](asset_inventory_20261105.md)是2026-11-05快照。原D0的[E组结果](e_group_results_20261107.md)、[fixed_nav结果](entry_budget_fixed_nav_20261108.md)已有报告；后续v2的[E1信号诊断](e1_defensive_filter_signal_diagnostic_20261111.md)与[E2信号诊断](e_residual_signal_diagnostic_20261111.md)不等于新账户矩阵已跑完。
 - **因果证据仅部分覆盖**：[9e52合成F80边界探针](causal_boundary_probe.md)获独立RUNTIME_PROBE PASS（9 unit、7 child），严格限于 `PASS_SYNTHETIC_DATASET_AND_SENSITIVITY_ONLY`；历史十折运行时IO、完整源PIT、真实source→context/窗口独立闭环、逐位可重训仍未关闭。
-- **税务仅foundation有限验收**：[52636税务账本](../../backtest/cnn_adapter/tax_ledger/README.md)的31项定向测试及限定basic类型检查通过；父包门面、生产runner/core cash/debit接入未验，扣收/冻结时点、分钱舍入层级、特殊月末/闰年三项规则缺口仍开放，`formal_actual=false`。
+- **税务仅foundation有限验收**：[税务账本](../../backtest/cnn_adapter/tax_ledger/README.md)原52636 namespace测试31项及限定basic类型检查通过；390候选70项定向组合回归已通过正常父包导入。生产runner/core cash/debit仍未接入，扣收/冻结时点、分钱舍入层级、特殊月末/闰年三项规则缺口仍开放，`formal_actual=false`。
 
-本版本包含已单独验收的因果probe与税务foundation，二者的组合运行尚未验证；运行证据分别绑定9e52与52636，不能合称整体通过。当前待办是补齐声明范围内的真实源PIT/历史IO/source-context证据、生产税务接入及规则缺口、行业与日内可得性和连续账户验收；已完成训练不列为无条件重跑项，新候选收益矩阵仍须自己的准入证据。
+本版本的因果probe、税务foundation与archive reader在390候选已通过70项正常父包定向组合回归；原9d的40项、9e52合成运行、52636独立测试及29d金融运行身份分别保留。组合回归不是完整研究目标验收，不代表在390重跑金融账户。当前待办是补齐声明范围内的真实源PIT/历史IO/source-context证据、生产税务接入及规则缺口、行业与日内可得性、40格归零/稳定性和连续账户验收；已完成训练不列为无条件重跑项，新候选收益矩阵仍须自己的准入证据。动态政策仍属独立候选，测试/新research接口待修，不在本候选中，不宣称plan ready。
 
 ## 1. 目标、边界与决策顺序
 

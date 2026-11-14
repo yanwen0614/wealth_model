@@ -1,6 +1,6 @@
 # Agent Note: 日终净额股息税务账本基础
 
-Status: implemented — foundation 有限质量验收通过；父包门面、生产接入及正式税后能力未验
+Status: implemented — foundation及390正常父包有限组合回归通过；生产接入及正式税后能力未验
 
 ## Problem
 
@@ -58,9 +58,13 @@ Status: implemented — foundation 有限质量验收通过；父包门面、生
 手算：旧lot100+200，日内卖100买100保持原lot；次日净卖150消耗100+50。两次分红每股0.12345/0.06789，处置150股、普通日期10%时分别为1.85175/1.01835，不取分、不串事件。
 多事件手算：持100→登记A100→卖40→登记B60→卖30，A累计处置70、B30、各余30；后买不继承A/B。
 覆盖历史税务/每日事件覆盖缺失、迟到登记事件拒绝、实际到账与计划日分列、嵌套突变隔离、restore损坏类型/引用/守恒/完整性不发布、2015-09-08政策边界；另测部分卖、多账户、缺初始/来源/日期/金额、未知增减、重放/重启、月末/闰日、Decimal极低prec/窄Emax/Emin/不同traps下计算与序列化一致及超域拒绝。
-运行代码身份为 `52636b1ef36ea567f9ac009f9417eaa164394b3b`：31项定向测试0F/0E/0S（含四项登记日回归），限定新包和测试文件的basic Pyright为0 errors/0 warnings；源码审查及上述凭据获独立QG有限质量验收PASS。compile/ruff沿用该代码身份的已有结果，不冒充新增实测。
-测试用namespace shells跳过父包门面，真实加载本树源码和测试文件，torch_loaded=false；父包门面正常导入、全仓、生产runner/core cash/debit集成均未验。扣收/冻结时点、分分钱舍入层级、月末/闰年三项法律缺口保持开放，formal_actual=false。
+原独立运行代码身份为 `52636b1ef36ea567f9ac009f9417eaa164394b3b`：31项定向测试0F/0E/0S（含四项登记日回归），限定新包和测试文件的basic Pyright为0 errors/0 warnings；源码审查及上述凭据获独立QG有限质量验收PASS。compile/ruff沿用该代码身份的已有结果，不冒充新增实测。
+526原独立测试用namespace shells跳过父包门面，真实加载源码和测试文件，torch_loaded=false；当次证据不代表正常父包导入。扣收/冻结时点、分分钱舍入层级、月末/闰年三项法律缺口保持开放，formal_actual=false。
 原始证据及旧失败分别保全于[永久manifest](D:/code/cnn_evidence/holding_tax_ledger_52636b1_20261114_0e69024821854453b937dd9353508a53/MANIFEST.json)，manifest SHA256为`311fdd5d566f341f916f9a6a3af98a2ea19a4462fa73c2f0db3ac77f211376be`。独立QG消息与运行代码、文档身份的绑定见[补充收据](D:/code/cnn_evidence/holding_tax_ledger_52636b1_20261114_0e69024821854453b937dd9353508a53/supplements/qg_final_52636b1/RECEIPT.json)；原seal不回写。
+
+候选运行H `390c23487e2f7d20fc230ab49f694a7b9f419e29` 的70项定向组合回归为0F/0E/0S：本包31、因果9、archive30。正常父包`backtest`、`backtest.cnn_adapter`和本包均实载本树，torch_loaded=true；内层25992持child24372及外层28116持wrapper22972均真实exit0，20项源码身份匹配且稳定。父包正常导入门已通过；生产runner/core cash/debit集成、全仓及正式税后能力仍未验。
+
+[390补充manifest](D:/code/cnn_evidence/integration_components_9d386c2_20261115/supplements/integration_390c234_70/MANIFEST.json) SHA256为`9f09183be02785474dced29b5dc00a4554e8f3c1afabaf9a3571b73c61d82971`，60 payload/411804 B，绑定原9d的40项证据manifest `9edbb1b1cc9ae4a004e2fce189759bf0d0b6d2b295410c067efbc517293c0de9`。原封存QG_PENDING保持不变；独立QG会话`ses_e25845745ffeLGr4tFaYA1B5N2`消息`msg_1db7854e0001xol0EU0IfZk94Z`正式结论为INTEGRATION_70_UNIT PASS。各运行H分列，不把526测试或29d金融运行改写为390运行；文档提交不生成新的运行证据。
 
 ## Alternatives considered
 

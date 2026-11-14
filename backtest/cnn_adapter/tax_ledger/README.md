@@ -29,8 +29,14 @@
 
 ## 验证入口
 
-运行代码 `52636b1ef36ea567f9ac009f9417eaa164394b3b` 的31项定向测试为0F/0E/0S，限定本包＋测试文件的basic Pyright为0 errors/0 warnings，独立源码审查及有限质量验收PASS。定向用例 `tests.unit.backtest.test_tax_ledger` 覆盖手算、净额、独立享权、未知信息、重放/恢复、登记日四项回归及敌对Decimal环境。
+原独立运行代码 `52636b1ef36ea567f9ac009f9417eaa164394b3b` 的31项定向测试为0F/0E/0S，限定本包＋测试文件的basic Pyright为0 errors/0 warnings，独立源码审查及有限质量验收PASS。定向用例 `tests.unit.backtest.test_tax_ledger` 覆盖手算、净额、独立享权、未知信息、重放/恢复、登记日四项回归及敌对Decimal环境。
 
-测试使用namespace shells跳过父包门面，真实加载本树源码和测试文件，torch_loaded=false；不代表父包门面正常导入、生产runner/core cash/debit集成或全仓通过。三项未确认税务规则保持开放，formal_actual=false。运行代码身份与仅更新说明的文档提交身份分列于证据补充收据。
+526该次使用namespace shells跳过父包门面，真实加载源码和测试文件，torch_loaded=false；该记录保留，不改称正常父包实测。
+
+候选 `390c23487e2f7d20fc230ab49f694a7b9f419e29` 已通过70项定向组合回归（本包31＋因果9＋archive30），0F/0E/0S。`backtest`、`backtest.cnn_adapter`及本包正常父包均实载候选本树，`torch_loaded=true`；内层Popen child24372及外层held wrapper22972均真实exit0，20项加载源码身份匹配、运行前后稳定，独立QG为INTEGRATION_70_UNIT PASS。原9d的40项凭据另存，不由该结果重写原运行H。
+
+[390永久补充manifest](D:/code/cnn_evidence/integration_components_9d386c2_20261115/supplements/integration_390c234_70/MANIFEST.json) SHA256为`9f09183be02785474dced29b5dc00a4554e8f3c1afabaf9a3571b73c61d82971`。其封存QG_PENDING不回写；QG会话`ses_e25845745ffeLGr4tFaYA1B5N2`正式消息`msg_1db7854e0001xol0EU0IfZk94Z`已确认有限组合回归PASS，补充绑定可另存。
+
+正常父包导入门现已通过；生产runner/core cash/debit仍未接入，三项未确认税务规则保持开放，formal_actual=false。70项不代表全仓或正式税后收益验收，也未在390重跑原29d金融账户。运行代码身份与文档版本分别记录。
 
 决策依据见[Agent Note](../../../docs/agent/note/implemented/feature/2026-11-14-holding-tax-ledger.md)。
