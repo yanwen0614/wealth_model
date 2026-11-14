@@ -1,0 +1,396 @@
+"""Immutable tax facts and quantity records; no cash account or tax payment operations."""
+
+import json
+import re
+from dataclasses import dataclass, fields
+from datetime import date
+from decimal import Decimal
+from hashlib import sha256
+
+SCHEMA_VERSION = "tax_ledger_v1"
+FORMAL_ACTUAL = False
+MAX_DIGITS = 128
+MAX_EXPONENT = 128
+
+
+def text(value: object, name: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a nonempty string")
+
+
+def day(value: object, name: str) -> None:
+    if type(value) is not date:
+        raise ValueError(f"{name} must be a calendar date")
+
+
+def quantity(value: object) -> None:
+    if type(value) is not int or value < 0:
+        raise ValueError("shares must be a nonnegative integer")
+
+
+def decimal_parts(value: Decimal | str) -> tuple[int, int]:
+    if not isinstance(value, (Decimal, str)):
+        raise ValueError("amount must be Decimal or decimal string, never float")  # noqa: TRY004
+    if isinstance(value, str):
+        match = re.fullmatch(r"\+?(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?", value)
+        if len(value) > 300 or match is None:
+            raise ValueError("unsupported decimal spelling")
+        whole, fraction, power = match.groups()
+        digits = whole + (fraction or "")
+        exponent = int(power or "0") - len(fraction or "")
+    else:
+        if not value.is_finite() or (value.is_signed() and not value.is_zero()):
+            raise ValueError("amount must be finite and nonnegative")
+        parts = value.as_tuple()
+        digits = "".join(map(str, parts.digits))
+        exponent = int(parts.exponent)
+    if len(digits) > 256 or abs(exponent) > 256:
+        raise ValueError("unsupported decimal representation range")
+    coefficient = int(digits)
+    if coefficient == 0:
+        return 0, 0
+    while coefficient % 10 == 0:
+        coefficient //= 10
+        exponent += 1
+    if len(str(coefficient)) > MAX_DIGITS or abs(exponent) > MAX_EXPONENT:
+        raise ValueError("unsupported decimal coefficient/exponent range")
+    return coefficient, exponent
+
+
+def decimal_value(value: Decimal | str) -> Decimal:
+    coefficient, exponent = decimal_parts(value)
+    return Decimal((0, tuple(map(int, str(coefficient))), exponent))
+
+
+def decimal_wire(value: Decimal) -> str:
+    coefficient, exponent = decimal_parts(value)
+    return f"{coefficient}e{exponent}"
+
+
+def exact_tax(gross: Decimal, shares: int, rate: Decimal) -> Decimal:
+    quantity(shares)
+    a, ae = decimal_parts(gross)
+    b, be = decimal_parts(rate)
+    return decimal_value(f"{a * shares * b}e{ae + be}")
+
+
+def stable_id(namespace: str, *parts: str) -> str:
+    payload = json.dumps(parts, ensure_ascii=True, separators=(",", ":"))
+    return f"{namespace}:{sha256(payload.encode('utf-8')).hexdigest()}"
+
+
+def identity(record: object) -> None:
+    for name in ("account_id", "code"):
+        text(getattr(record, name), name)
+    if hasattr(record, "source_id") and record.source_id is not None:
+        text(record.source_id, "source_id")
+
+
+def optional_day(value: date | None, name: str) -> None:
+    if value is not None:
+        day(value, name)
+
+
+@dataclass(frozen=True, slots=True)
+class TaxLot:
+    account_id: str
+    code: str
+    lot_id: str
+    acquired_settlement_date: date | None
+    admitted_shares: int
+    remaining_shares: int
+    source_id: str | None
+
+    def __post_init__(self) -> None:
+        identity(self)
+        text(self.lot_id, "lot_id")
+        optional_day(self.acquired_settlement_date, "acquired_settlement_date")
+        quantity(self.admitted_shares)
+        quantity(self.remaining_shares)
+        if self.remaining_shares > self.admitted_shares:
+            raise ValueError("remaining shares exceed admitted shares")
+
+
+@dataclass(frozen=True, slots=True)
+class OpeningPosition:
+    account_id: str
+    code: str
+    opening_id: str
+    lots: tuple[TaxLot, ...]
+    quantity_complete: bool
+    tax_history_clean: bool | None
+    source_id: str | None
+
+    def __post_init__(self) -> None:
+        identity(self)
+        text(self.opening_id, "opening_id")
+        checked_tuple(self, "lots", TaxLot)
+        if type(self.quantity_complete) is not bool or type(self.tax_history_clean) not in (bool, type(None)):
+            raise ValueError("coverage declarations require bool or explicit unknown")
+        for lot in self.lots:
+            if key(lot) != key(self) or lot.admitted_shares != lot.remaining_shares:
+                raise ValueError("opening lot must match account/code and have no ledger dispositions")
+        if len({lot.lot_id for lot in self.lots}) != len(self.lots):
+            raise ValueError("duplicate opening lot ID")
+
+
+@dataclass(frozen=True, slots=True)
+class FillFact:
+    account_id: str
+    code: str
+    fact_id: str
+    settlement_date: date
+    side: str
+    shares: int
+    source_id: str | None
+    origin: str = "ordinary_market_trade"
+
+    def __post_init__(self) -> None:
+        identity(self)
+        text(self.fact_id, "fact_id")
+        day(self.settlement_date, "settlement_date")
+        quantity(self.shares)
+        text(self.origin, "origin")
+        if self.side not in ("buy", "sell") or self.shares == 0:
+            raise ValueError("fill requires buy/sell and positive shares")
+
+
+@dataclass(frozen=True, slots=True)
+class DividendEvent:
+    account_id: str
+    code: str
+    event_id: str
+    record_date: date
+    gross_per_share: Decimal | None
+    pay_date: date | None
+    source_id: str | None
+
+    def __post_init__(self) -> None:
+        identity(self)
+        text(self.event_id, "event_id")
+        day(self.record_date, "record_date")
+        optional_day(self.pay_date, "pay_date")
+        if self.pay_date is not None and self.pay_date < self.record_date:
+            raise ValueError("planned pay date precedes record date")
+        if self.gross_per_share is not None:
+            object.__setattr__(self, "gross_per_share", decimal_value(self.gross_per_share))
+
+
+def key(record: object) -> tuple[str, str]:
+    return getattr(record, "account_id"), getattr(record, "code")
+
+
+def checked_tuple(record: object, name: str, kind: type) -> None:
+    raw = getattr(record, name)
+    if not isinstance(raw, (tuple, list)) or any(type(item) is not kind for item in raw):
+        raise ValueError(f"{name} requires a sequence of {kind.__name__}")
+    object.__setattr__(record, name, tuple(raw))
+
+
+@dataclass(frozen=True, slots=True)
+class DividendReceipt:
+    account_id: str
+    code: str
+    fact_id: str
+    event_id: str
+    actual_date: date
+    actual_amount: Decimal
+    source_id: str | None
+
+    def __post_init__(self) -> None:
+        identity(self)
+        text(self.fact_id, "fact_id")
+        text(self.event_id, "event_id")
+        day(self.actual_date, "actual_date")
+        object.__setattr__(self, "actual_amount", decimal_value(self.actual_amount))
+
+
+@dataclass(frozen=True, slots=True)
+class PositionCoverage:
+    account_id: str
+    code: str
+    observed_shares: int | None
+    dividend_events_complete: bool | None
+    source_id: str | None
+    quantity_facts_complete: bool | None = None
+
+    def __post_init__(self) -> None:
+        identity(self)
+        if self.observed_shares is not None:
+            quantity(self.observed_shares)
+        if type(self.dividend_events_complete) not in (bool, type(None)):
+            raise ValueError("dividend coverage must be bool or unknown")
+        if type(self.quantity_facts_complete) not in (bool, type(None)):
+            raise ValueError("quantity fact coverage must be bool or unknown")
+
+
+@dataclass(frozen=True, slots=True)
+class DayClose:
+    close_id: str
+    settlement_date: date
+    coverage: tuple[PositionCoverage, ...]
+
+    def __post_init__(self) -> None:
+        text(self.close_id, "close_id")
+        day(self.settlement_date, "settlement_date")
+        checked_tuple(self, "coverage", PositionCoverage)
+        if len({key(item) for item in self.coverage}) != len(self.coverage):
+            raise ValueError("duplicate account/code coverage")
+        object.__setattr__(self, "coverage", tuple(sorted(self.coverage, key=key)))
+
+
+@dataclass(frozen=True, slots=True)
+class Disposal:
+    account_id: str
+    code: str
+    disposal_id: str
+    lot_id: str
+    settlement_date: date
+    shares: int
+
+    def __post_init__(self) -> None:
+        identity(self)
+        text(self.disposal_id, "disposal_id")
+        text(self.lot_id, "lot_id")
+        day(self.settlement_date, "settlement_date")
+        quantity(self.shares)
+        if self.shares == 0:
+            raise ValueError("disposal must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class DividendAllocation:
+    account_id: str
+    code: str
+    allocation_id: str
+    event_id: str
+    lot_id: str
+    record_date: date
+    registered_shares: int
+    disposed_shares: int
+    remaining_shares: int
+    gross_per_share: Decimal | None
+    pay_date: date | None
+    source_id: str | None
+
+    def __post_init__(self) -> None:
+        identity(self)
+        for name in ("allocation_id", "event_id", "lot_id"):
+            text(getattr(self, name), name)
+        day(self.record_date, "record_date")
+        optional_day(self.pay_date, "pay_date")
+        for value in (self.registered_shares, self.disposed_shares, self.remaining_shares):
+            quantity(value)
+        if self.registered_shares != self.disposed_shares + self.remaining_shares:
+            raise ValueError("allocation quantities do not conserve shares")
+        if self.gross_per_share is not None:
+            object.__setattr__(self, "gross_per_share", decimal_value(self.gross_per_share))
+
+
+@dataclass(frozen=True, slots=True)
+class TaxObligation:
+    account_id: str
+    code: str
+    obligation_id: str
+    disposal_id: str
+    allocation_id: str
+    shares: int
+    acquired_date: date | None
+    disposal_date: date
+    rate: Decimal | None
+    unrounded_tax: Decimal | None
+    status: str
+    issues: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        identity(self)
+        for name in ("obligation_id", "disposal_id", "allocation_id"):
+            text(getattr(self, name), name)
+        quantity(self.shares)
+        optional_day(self.acquired_date, "acquired_date")
+        day(self.disposal_date, "disposal_date")
+        checked_tuple(self, "issues", str)
+        if self.status not in ("DETAIL", "UNRESOLVED"):
+            raise ValueError("unknown obligation status")
+        for name in ("rate", "unrounded_tax"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, decimal_value(value))
+        if self.rate not in (None, Decimal("0"), Decimal("0.1"), Decimal("0.2")):
+            raise ValueError("unsupported rate")
+        if self.status == "DETAIL" and (self.issues or self.rate is None or self.unrounded_tax is None):
+            raise ValueError("DETAIL requires known rate/amount without gaps")
+        if self.status == "UNRESOLVED" and (not self.issues or self.unrounded_tax is not None):
+            raise ValueError("UNRESOLVED requires gaps and no reliable tax amount")
+
+
+@dataclass(frozen=True, slots=True)
+class CoverageResult:
+    account_id: str
+    code: str
+    settlement_date: date
+    quantity_complete: bool
+    tax_detail_complete: bool
+    issues: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        identity(self)
+        day(self.settlement_date, "settlement_date")
+        checked_tuple(self, "issues", str)
+        if type(self.quantity_complete) is not bool or type(self.tax_detail_complete) is not bool:
+            raise ValueError("result coverage must be bool")
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerSnapshot:
+    as_of_date: date
+    openings: tuple[OpeningPosition, ...] = ()
+    fills: tuple[FillFact, ...] = ()
+    dividends: tuple[DividendEvent, ...] = ()
+    receipts: tuple[DividendReceipt, ...] = ()
+    closes: tuple[DayClose, ...] = ()
+    lots: tuple[TaxLot, ...] = ()
+    disposals: tuple[Disposal, ...] = ()
+    allocations: tuple[DividendAllocation, ...] = ()
+    obligations: tuple[TaxObligation, ...] = ()
+    coverage: tuple[CoverageResult, ...] = ()
+    schema: str = SCHEMA_VERSION
+    formal_actual: bool = False
+
+    def __post_init__(self) -> None:
+        day(self.as_of_date, "as_of_date")
+        if self.schema != SCHEMA_VERSION or self.formal_actual is not False:
+            raise ValueError("unsupported schema or formal_actual")
+        kinds = (OpeningPosition, FillFact, DividendEvent, DividendReceipt, DayClose,
+                 TaxLot, Disposal, DividendAllocation, TaxObligation, CoverageResult)
+        names = ("openings", "fills", "dividends", "receipts", "closes", "lots",
+                 "disposals", "allocations", "obligations", "coverage")
+        for name, kind in zip(names, kinds, strict=True):
+            checked_tuple(self, name, kind)
+
+
+RECORD_TYPES = {cls.__name__: cls for cls in (
+    TaxLot, OpeningPosition, FillFact, DividendEvent, DividendReceipt, PositionCoverage,
+    DayClose, Disposal, DividendAllocation, TaxObligation, CoverageResult, LedgerSnapshot,
+)}
+
+
+def wire(value: object) -> object:
+    """A new tree of JSON primitives; decimal encoding never performs arithmetic."""
+    if type(value).__name__ in RECORD_TYPES and type(value) is RECORD_TYPES[type(value).__name__]:
+        return {"type": type(value).__name__, **{
+            field.name: wire(getattr(value, field.name)) for field in fields(value)
+        }}
+    if isinstance(value, Decimal):
+        return {"decimal": decimal_wire(value)}
+    if type(value) is date:
+        return {"date": value.isoformat()}
+    if isinstance(value, tuple):
+        return [wire(item) for item in value]
+    if value is None or type(value) in (str, int, bool):
+        return value
+    raise ValueError(f"unsupported checkpoint value: {type(value).__name__}")
+
+
+def canonical(value: object) -> str:
+    return json.dumps(wire(value), sort_keys=True, separators=(",", ":"), ensure_ascii=True)

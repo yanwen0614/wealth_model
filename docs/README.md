@@ -2,6 +2,8 @@
 
 **本文件是文档导航的唯一入口。** 找东西先看这里，不要凭印象在目录里翻。
 
+股息税务账本[foundation源码](../backtest/cnn_adapter/tax_ledger/README.md)已实现，行为测试与独立代码审查待完成、未接入生产；[决策依据](agent/note/implemented/feature/2026-11-14-holding-tax-ledger.md)，formal_actual=false。
+
 ## 根级文档
 
 | 文件 | 作用 | 维护状态 |
