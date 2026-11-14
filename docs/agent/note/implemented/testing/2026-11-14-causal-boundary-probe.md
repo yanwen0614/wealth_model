@@ -1,6 +1,6 @@
 # Agent Note: 小切片因果边界探针的证据分层
 
-Status: implemented — 探针代码已落地；运行验证及独立审查尚未完成
+Status: implemented — 冻结9e52acb的一次合成dataset边界与故障灵敏度运行获独立RUNTIME_PROBE PASS
 
 ## Problem
 
@@ -32,9 +32,13 @@ quant 可选阶段只读明确提交的两个本地 Git 对象。共享函数直
 
 ## Consequences
 
-代码存在不代表探针通过；当前状态是未运行。串行窗口内正例和三类故障灵敏度均满足后，
-只发布 `PASS_SYNTHETIC_DATASET_AND_SENSITIVITY_ONLY`。
+冻结 `9e52acb5109ecffef3b61fcf23e380b7fb5a5bec` 的本次运行及独立只读验收均已完成，
+结果仍只发布 `PASS_SYNTHETIC_DATASET_AND_SENSITIVITY_ONLY`。正例、三类指定故障、真实CPU F80
+及首中尾x/y/ret绑定、9项定向测试和指定quant函数公告对照得到该次证据支持。
+运行计数、真实退出与独立结论绑定见[当前说明](../../../../research/causal_boundary_probe.md)。
 缺少明确 quant repo/commit 时公告阶段 `BLOCKED`，不计作全部声明阶段通过。
 物理轨迹是应用层 row-group 解码调用，未提供 OS syscall 或原生 IO 沙箱证明。
+资源为5秒采样观测；短暂公告/unit未采到held PID RSS，不能当完整瞬时峰值或强制RAM cap。
 owner 持有子进程并保存真实退出码；原始四个 fixture、源码快照与 manifest 随 generation 保留。
-历史十折因果性、真实源 PIT、完整数据独立重算与逐位可重训均不由此关闭。
+历史十折运行时IO、整体源PIT、真实生产source→context/窗口独立全闭环与逐位可重训均未验证。
+这些缺口不由本次合成小输入关闭；文档提交不改变实际运行的冻结代码身份。
