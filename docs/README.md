@@ -73,6 +73,7 @@ half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026
 | `causality_audit_20261101.md` | 因果性与特征泄漏审计（验收条件第 2 条）：dataset 管线三条不变量 + 17 项探针实测（无泄漏）；§5 记录已发现并修复的**财务 PIT 前视偏差**（quant `a47e233`，影响 42.8% 股票、旧 8 折作废） |
 | `causality_audit_v2_20261109.md` | **v2 协议因果性审计**：对 v2 链路的 19 项检查（A1–A3 / B4–B7 / C8–C11 / D12–D14 / E15–E16 / F17–F19）逐项核验未发现未来函数或特征泄漏；**局限写在 §5**：未覆盖源数据 PIT、运行时 IO 追踪、v2 全十折逐折数值；不得因测试通过解除 ST/行业 PIT/税务门禁 |
 | `causality_audit_half_year_20261112.md` | **half_year 训练协议因果性审计**：v2 折集 × `train_protocol="half_year"`，六项风险点逐项核验（context 不作标签日 / 三窗有序不重叠 / 训练不读 test / 早停只看 val / 无未来折信息 / `folds_v2_for_protocol` 的 val-test 与 expanding 逐位相同），十折全产物 + `E:\cnn_cache` 只读实测（20 个帧 `ctx_labels=0`、F1/F3/F8/F10 窗内特征与标签与 expanding 逐位相同、10 折 val 缓存 8 数组 SHA 相同）；**覆盖边界**：未重跑链路、未做运行时 IO 追踪、未验证源数据 PIT、未验证逐位可重训；**不解除** ST / 行业 PIT / 税务门禁，不改变 `#4 = 6/10` |
+| `causal_boundary_probe.md` | 本地小切片因果边界探针：冻结9e52acb的一次合成输入运行获独立RUNTIME_PROBE PASS，覆盖独立选行oracle、真实CPU F80、未来扰动、故障灵敏度及公告函数夹具；不认证历史十折、完整源PIT或逐位重训 |
 | `neighborhood_validation_20261031.md` | 2025 参数邻域验证实测：`target` 高原全正但单点排名不稳、`rolling` 全负；复现脚本在 `scripts/research/`（数据为旧 F60，仅历史参照） |
 | `data_boundary_20261101.md` | 训练数据可用边界实测（PIT 版）：数据止于 2026-09-30、可算标签日 2026-09-14、F10 test 窗 114/125 交易日、13 个财务列非空率 85–99% |
 
