@@ -378,3 +378,51 @@ class ReplayAndRestoreTest(unittest.TestCase):
             restored = HoldingTaxLedger(START)
             restored.restore(actual)
             self.assertEqual(json.dumps(checkpoint(restored.snapshot()), sort_keys=True), expected)
+
+
+class KnownRecordDayTest(unittest.TestCase):
+    def test_cannot_close_across_known_record_day_from_initial_boundary(self):
+        ledger = make_ledger()
+        event(ledger, "div", date(2023, 6, 2), "1")
+        before = ledger.snapshot()
+        with self.assertRaisesRegex(ValueError, "known dividend record day"):
+            close(ledger, date(2023, 6, 5), 100)
+        self.assertIs(ledger.snapshot(), before)
+        self.assertEqual(ledger.snapshot().closes, ())
+
+    def test_cannot_close_across_known_record_day_from_previous_close(self):
+        ledger = make_ledger()
+        event(ledger, "div", date(2023, 6, 5), "1")
+        close(ledger, date(2023, 6, 2), 100)
+        before = ledger.snapshot()
+        with self.assertRaisesRegex(ValueError, "known dividend record day"):
+            close(ledger, date(2023, 6, 6), 100)
+        self.assertIs(ledger.snapshot(), before)
+
+    def test_closing_record_day_first_retains_exact_ten_tax_candidate(self):
+        ledger = make_ledger()
+        event(ledger, "div", date(2023, 6, 2), "1")
+        self.assertTrue(close(ledger, date(2023, 6, 2), 100)[0].tax_detail_complete)
+        self.assertTrue(close(ledger, date(2023, 6, 5), 100)[0].tax_detail_complete)
+        fill(ledger, date(2023, 6, 6), "sell", "sell", 100)
+        self.assertTrue(close(ledger, date(2023, 6, 6), 0)[0].tax_detail_complete)
+        self.assertEqual(len(ledger.snapshot().allocations), 1)
+        self.assertEqual(ledger.snapshot().allocations[0].disposed_shares, 100)
+        self.assertEqual(len(ledger.snapshot().obligations), 1)
+        self.assertEqual(ledger.snapshot().obligations[0].unrounded_tax, Decimal("10"))
+
+    def test_restore_rejects_old_checkpoint_shape_with_missed_known_record_day(self):
+        # An otherwise-consistent checkpoint can still omit an already-known registration.
+        old_shape = make_ledger()
+        close(old_shape, date(2023, 6, 5), 100)
+        fill(old_shape, date(2023, 6, 6), "sell", "sell", 100)
+        close(old_shape, date(2023, 6, 6), 0)
+        payload = checkpoint(old_shape.snapshot())
+        registered = make_ledger()
+        event(registered, "div", date(2023, 6, 2), "1")
+        payload["dividends"] = checkpoint(registered.snapshot())["dividends"]
+        target = make_ledger()
+        before = target.snapshot()
+        with self.assertRaisesRegex(ValueError, "known dividend record day"):
+            target.restore(payload)
+        self.assertIs(target.snapshot(), before)

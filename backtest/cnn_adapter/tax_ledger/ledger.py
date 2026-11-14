@@ -126,6 +126,11 @@ class HoldingTaxLedger:
                     raise ValueError("closed day ID/date payload conflict")
                 return tuple(item for item in s.coverage if item.settlement_date == closing.settlement_date)
         self._check_date(closing.settlement_date)
+        boundary = s.closes[-1].settlement_date if s.closes else s.as_of_date
+        skipped = sorted({event.record_date for event in s.dividends
+                          if boundary < event.record_date < closing.settlement_date})
+        if skipped:
+            raise ValueError(f"close known dividend record day first: {skipped[0].isoformat()}")
         if not s.openings or {key(item) for item in closing.coverage} != {key(item) for item in s.openings}:
             raise ValueError("close requires explicit coverage for exactly the opening scope")
         candidate = _close(s, closing)
