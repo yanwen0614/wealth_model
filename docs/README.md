@@ -21,7 +21,7 @@ band10四臂的单折泛化、固定十折计划及只读40格汇总见[逐折�
 
 固定政策的[当前结果索引](research/halfyear_four_arm_band10_results_20261114.md)分别列producer、逐折独审、29d金融归档消费及390组合验证。真实F1/full40金融proof已完成，独立FINANCIAL_ARTIFACT_REVIEW PASS；经济通过A/B各6/10、C/D各5/10，均未达8/10。产物审查未独立重算40账户，归档完整性不等于策略收益达标；正式税后、PIT、40格归零/稳定性、carry及场景边界仍保留。
 
-下一阶段[动态仓位管理与自适应执行提案](agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍属独立候选，测试与新research接口待修，不在本版本候选中、不宣称plan ready；固定四臂政策保持不变。
+下一阶段[动态仓位管理与自适应执行提案](agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍属独立候选，有限CODE审查与定向验证已通过，真实来源/context准备进行中；最终输入验收和收益研究未完成，尚未合主线。固定四臂政策保持不变。
 
 half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026-11-13-halfyear-seed-study.md)：
 固定三 seed 与十折，计划与集成工具可用，研究任务未执行，多父账户消费门尚未完成。

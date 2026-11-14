@@ -9,7 +9,7 @@
 - **因果证据仅部分覆盖**：[9e52合成F80边界探针](causal_boundary_probe.md)获独立RUNTIME_PROBE PASS（9 unit、7 child），严格限于 `PASS_SYNTHETIC_DATASET_AND_SENSITIVITY_ONLY`；历史十折运行时IO、完整源PIT、真实source→context/窗口独立闭环、逐位可重训仍未关闭。
 - **税务仅foundation有限验收**：[税务账本](../../backtest/cnn_adapter/tax_ledger/README.md)原52636 namespace测试31项及限定basic类型检查通过；390候选70项定向组合回归已通过正常父包导入。生产runner/core cash/debit仍未接入，扣收/冻结时点、分钱舍入层级、特殊月末/闰年三项规则缺口仍开放，`formal_actual=false`。
 
-本版本的因果probe、税务foundation与archive reader在390候选已通过70项正常父包定向组合回归；原9d的40项、9e52合成运行、52636独立测试及29d金融运行身份分别保留。组合回归不是完整研究目标验收，不代表在390重跑金融账户。当前待办是补齐声明范围内的真实源PIT/历史IO/source-context证据、生产税务接入及规则缺口、行业与日内可得性、40格归零/稳定性和连续账户验收；已完成训练不列为无条件重跑项，新候选收益矩阵仍须自己的准入证据。动态政策仍属独立候选，测试/新research接口待修，不在本候选中，不宣称plan ready。
+本版本的因果probe、税务foundation与archive reader在390候选已通过70项正常父包定向组合回归；原9d的40项、9e52合成运行、52636独立测试及29d金融运行身份分别保留。组合回归不是完整研究目标验收，不代表在390重跑金融账户。当前待办是补齐声明范围内的真实源PIT/历史IO/source-context证据、生产税务接入及规则缺口、行业与日内可得性、40格归零/稳定性和连续账户验收；已完成训练不列为无条件重跑项，新候选收益矩阵仍须自己的准入证据。动态政策仍属独立候选，有限CODE审查与定向验证已通过，真实来源/context准备进行中；最终输入验收和收益研究未完成，尚未合主线。
 
 ## 1. 目标、边界与决策顺序
 
