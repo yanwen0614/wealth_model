@@ -1,15 +1,15 @@
-# 后续策略实验执行计划
+# 后续策略研究：当前范围与原D0设计
 
-状态核对：**2026-11-14 23:43 +08:00**。本文保留原 D0 八折研究设计及候选规则；已有实施结果与尚未执行的候选分别说明，不能将全文读作“待实施”。本文不是当前运行队列，也不据后续收益改写原候选、参数或晋级规则；候选默认值仍须在首次运行前写入配置并锁定，不根据结果反复调整。
+状态核对：**2026-11-15 00:14 +08:00**。v2 expanding与half_year十折、固定四政策逐折结果及50项输入盘点已有实施；尚未验收的候选和证据缺口另列。本文保留原D0八折设计、参数及晋级规则，不能将其当作当前默认折集或待从零执行的清单。候选默认值仍须在首次运行前写入配置并锁定，不根据结果反复调整。
 
 结论背景见 [实验总览](EXPERIMENTS_OVERVIEW.md)。[独立审查](walkforward_review_20261104.md) 和 [证据索引](walkforward_evidence_20261104.md) 是各自冻结窗口的记录；原 [滚动验证协议](walkforward_prereg_20261101.md) 保持冻结。后续实际范围如下，不覆盖旧协议或将旧实验改判为通过：
 
-- **训练与回测已实施**：[v2 expanding 十折](walkforward_v2_results_20261110.md)与[v2 half_year 十折](walkforward_v2_halfyear_results_20261112.md)均已完成，主档账面均6/10；half_year 原主档归零敏感性5/10。固定四政策[逐折40格结果](halfyear_four_arm_band10_results_20261114.md)为A/B各6/10、C/D各5/10，均低于v2的8/10账面计数门；最终 archive reader 验收仍待验证。
+- **训练与回测已实施**：[v2 expanding 十折](walkforward_v2_results_20261110.md)与[v2 half_year 十折](walkforward_v2_halfyear_results_20261112.md)均已完成，主档账面均6/10；half_year 原主档归零敏感性5/10。固定四政策[逐折40格结果](halfyear_four_arm_band10_results_20261114.md)为A/B各6/10、C/D各5/10，均低于v2的8/10账面计数门。archive reader的限定type与30项tiny已通过，真实F1全根实读已通过；full40实际金融summary/proof仍运行、未验收，不设新的全仓type门。
 - **盘点与候选证据**：已有50项输入盘点，不能继续要求从零生成；输入可用、身份登记与 fresh 全内容 SHA 分别核验，50项不等于全部覆盖通过。[旧A盘点](asset_inventory_20261105.md)是2026-11-05快照。原D0的[E组结果](e_group_results_20261107.md)、[fixed_nav结果](entry_budget_fixed_nav_20261108.md)已有报告；后续v2的[E1信号诊断](e1_defensive_filter_signal_diagnostic_20261111.md)与[E2信号诊断](e_residual_signal_diagnostic_20261111.md)不等于新账户矩阵已跑完。
 - **因果证据仅部分覆盖**：[9e52合成F80边界探针](causal_boundary_probe.md)获独立RUNTIME_PROBE PASS（9 unit、7 child），严格限于 `PASS_SYNTHETIC_DATASET_AND_SENSITIVITY_ONLY`；历史十折运行时IO、完整源PIT、真实source→context/窗口独立闭环、逐位可重训仍未关闭。
 - **税务仅foundation有限验收**：[52636税务账本](../../backtest/cnn_adapter/tax_ledger/README.md)的31项定向测试及限定basic类型检查通过；父包门面、生产runner/core cash/debit接入未验，扣收/冻结时点、分钱舍入层级、特殊月末/闰年三项规则缺口仍开放，`formal_actual=false`。
 
-这些组件在 `integrate/validated-components-20261114`、起点 `8acf6ec` 中组成**待审整合候选**，尚无组合运行验证；运行证据仍分别绑定9e52与52636，不能当作冻结main `7da3880` 已发布或整体通过。行业PIT、日内可得性、真实税后与跨折连续账户验收继续按各自证据判定。
+本版本包含已单独验收的因果probe与税务foundation，二者的组合运行尚未验证；运行证据分别绑定9e52与52636，不能合称整体通过。当前待办是补齐声明范围内的真实源PIT/历史IO/source-context证据、生产税务接入及规则缺口、行业与日内可得性和连续账户验收；已完成训练不列为无条件重跑项，新候选收益矩阵仍须自己的准入证据。
 
 ## 1. 目标、边界与决策顺序
 
@@ -30,7 +30,7 @@
 
 不得跳过账户验收直接扩训练或策略网格。已有失败针对其数据和规则成立，不把“波动率目标失败”扩大成所有风控失败，不把“全期18档为正”解释成参数稳定性已通过。
 
-## 2. 工作包、产物与依赖
+## 2. 原D0工作包、产物与依赖
 
 下表为原研究工作包的产物约定，不是当前完成台账，也不表示这些文件全都尚不存在。已有结果按上方对应报告引用；未完成候选仍需自己的输入身份、执行证据及验收，不能借用其他范围的通过记录。
 

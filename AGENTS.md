@@ -60,7 +60,7 @@ uv run ruff check .   # 零告警；规则见 pyproject.toml [tool.ruff.lint] se
 
 ## Data Contract
 
-- 单 parquet（默认 `train_data_v1_F60_20130101-20260831_26c3db036a26.parquet`，见 `config/defaults.py` `DEFAULT_PARQUET`）12.25M行×70列 5199股，10基础+60因子。`is_trading=False` 的行 OHLC/因子=NaN 必须由 `data/reader.py` `filter_is_trading` 过滤。
+- 生产默认单 parquet 为 `train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet`，截止2026-09-30；`config/defaults.py` `DEFAULT_PARQUET` 的Windows根为 `Z:/dev/train_data_t1_v2/`、其他平台根为 `data/test/train_data/`。现有[数据记录](docs/research/d0_gate_table_20261106.md)为12,404,539行×70列（10基础+60因子）。8月历史文件在该配置中另列为 `LEGACY_PARQUET_WITH_LOOKAHEAD`，不等于生产默认。`is_trading=False` 的行 OHLC/因子=NaN 必须由 `data/reader.py` `filter_is_trading` 过滤。
 - 当前默认特征为 **52 个 raw feature（`P18+R16+N12+G6`）+ 1 个共享 `g9_observed_mask` + 16 个 `cs_*` 截面 rank 列 + 11 个 `mkt_*` 市场因子列 = `F=80`**，列序 `[P→R→N→G→mask→cs→mkt]`（`data/schema.py` `FEATURE_GROUPS`/`APPROVED_RAW_FEATURES`/`DEFAULT_CS_RANK_FEATURES`/`DEFAULT_MKT_FACTOR_FEATURES`）。`F=53`（旧默认无 cs/mkt）、`F=69`（51+18 mask）、`F=45`（39+6 mask）均为**历史** schema。`--no-cs_rank --no-mkt-factors` 回到 `F=53`。
 - 标签 `data/labels.py` `_future_ret_open_open` 实现 `future_ret[t]=open[t+1+horizon]/open[t+1]-1`（horizon=10），`np.digitize(BINS)` 52类，`BINS=linspace(-0.38,0.38,51)`（`config/defaults.py` `DEFAULT_BINS`）。窗口 `[s,s+60)` 取末日 `y`。
 - 窗口 warmup（评估/验证）：`start_date` 之前最多 `seq_len-1`（rolling 非训练 251）条历史行以 `_transform_context=True` 保留，**可进入窗口作 warmup 输入，但绝不作为标签日**（`valid_starts` 过滤 `is_context[s+seq_len-1]`）；评估区间标签日覆盖 = 交易日数 − `(horizon+1)`（2026-01-01~08-31 由 95 → ≈154）。`data/feature_cache.py` `CACHE_FORMAT_VERSION=v3_relative_groups`（旧 `v2_context_warmup` 为历史）使旧语义缓存失效；训练集 start≈数据起点，窗口不变。勿与归一化统计预热混淆。

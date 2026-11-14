@@ -2,7 +2,7 @@
 
 **本文件是文档导航的唯一入口。** 找东西先看这里，不要凭印象在目录里翻。
 
-**状态观察：2026-11-14 23:54 +08:00。** 本树 `integrate/validated-components-20261114`、起点`8acf6ec`为待审整合候选，包含已单独验收的因果probe与税务foundation，尚无组合运行验证；冻结main仍为`7da3880`，各运行证据保持原提交身份，不表示main已发布这些组件。
+**本版本包含因果边界probe与股息税务foundation。** 两个组件已分别通过下述限定验收，组合运行尚未验证；单独通过不代表生产接入、完整源PIT或正式税后能力已通过。
 
 股息税务账本[foundation源码](../backtest/cnn_adapter/tax_ledger/README.md)通过有限质量验收：运行代码52636b1的31项定向测试、限定basic类型检查及源码审查通过；父包门面、生产runner/core cash/debit接入未验，扣收/冻结时点、分钱舍入层级、特殊月末/闰年三项规则缺口开放。[决策与证据边界](agent/note/implemented/feature/2026-11-14-holding-tax-ledger.md)，formal_actual=false。
 
@@ -19,9 +19,9 @@
 
 band10四臂的单折泛化、固定十折计划及只读40格汇总见[逐折执行决策](agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
 
-固定政策的[当前结果索引](research/halfyear_four_arm_band10_results_20261114.md)金融结果沿22:04冻结，状态核对至23:54：十折逐折producer采集、独立审计及原范围消费闭项齐全，F1沿原c5 runtime QG范围、F2–F10执行7da，F10新receipt绑定原消费与audit。账面经济通过A/B各6/10、C/D各5/10，均未达8/10；29d17da reader真实F1全根实读child2272/exit0已通过，producer c5身份不变；full40串行消费运行中、无终态，最终40格汇总/Pyright仍未关闭，不宣告整体study验收完成。
+固定政策的[当前结果索引](research/halfyear_four_arm_band10_results_20261114.md)分别列producer、独立审计与consumer证据。逐折冻结账面经济通过A/B各6/10、C/D各5/10，均未达8/10；archive reader限定type与30项tiny已通过，真实F1全根实读已通过，full40实际金融summary/proof仍运行、无终态。限定type不等于全仓通过，也不另设full40 type门；单折消费通过不等于整体study验收完成。
 
-下一阶段[动态仓位管理与自适应执行提案](agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍为proposed；独立树设计审查通过、编码获授权，尚无实测结果，本整合候选未接入动态政策；原提案字节和固定四臂政策保持不变。
+下一阶段[动态仓位管理与自适应执行提案](agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍为proposed；设计审查通过、编码获授权，尚无实测结果，本版本未接入动态政策，固定四臂政策保持不变。
 
 half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026-11-13-halfyear-seed-study.md)：
 固定三 seed 与十折，计划与集成工具可用，研究任务未执行，多父账户消费门尚未完成。
@@ -37,10 +37,10 @@ half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026
 | [walkforward_v2_halfyear_results_20261112.md](research/walkforward_v2_halfyear_results_20261112.md) | **v2 折集 × half_year 十折结果**：训练窗逐折恰半年；账面代理联合 **6/10**（未达 8/10），退市股归零 **5/10**。七点 `{590,595,598,600,602,605,610}` 已测：#7 带内同号 8/10、不满足（F3/F10 不同号）；#8 = −0.066005、不满足；#9 最大极差 9.4503pp、满足。#3 十折 ledger 三 scope 的**观测状态**并集峰值 10、超限 0，完整覆盖未证；数据源 PIT 仍有边界。#1 真实税后资金预算与 #10 正式因果性宣告未关闭；其余判据、证据归档与覆盖限制见报告 §2、§4.5、§5，不把代理结果作正式验收通过 |
 | [halfyear_gate1_f1_20261113.md](research/halfyear_gate1_f1_20261113.md) | **固定 F1/v2/half_year 退化门**：源执行 `6dbdf52`，A target vs A_deg/band10，child 0、PASS/COMPLETE；G-A 完成 1 折，118 日 NAV 位级及逐笔/意图一致，三 scope 峰值 10；归档与独立核验已完成。B/C/D、band100 和其他折不在覆盖内，不改变十折 6/10、归零 5/10或正式税后/PIT 门禁 |
 | [halfyear_four_arm_f1_band10_20261114.md](research/halfyear_four_arm_f1_band10_20261114.md) | **固定F1/band10开发四臂**：执行c5bb8e3、真实child19752/exit0；A/B/C/D完整披露，年化超额+22.309410/+22.546810/+19.979114/−14.752187pp，D经济#2 FAIL。独立runtime QG核验65载荷及136,933项断言；三scope观测峰10、超限0。G-C未观测、band100/其他折/carry/稳定性/归零/正式税后/PIT仍未由本次关闭；整体6/10、归零5/10不变 |
-| [halfyear_four_arm_band10_results_20261114.md](research/halfyear_four_arm_band10_results_20261114.md) | **固定band10四臂逐折40格结果**：A/B各6/10、C/D各5/10，均未达8/10；F10新receipt绑定原消费及audit，不回写seal。F8陈旧末价账面/归零未验、F9 complete与unknown/null边界保留。新29d reader真实F1全根实读2272/exit0通过，full40运行中、无终态，最终汇总/Pyright仍UNVERIFIED；旧3f typeFAIL与a6 F1 exit1保留，不把单折通过扩大为整体完成。分母10、缺失不填0，pretax、formal_actual=false |
+| [halfyear_four_arm_band10_results_20261114.md](research/halfyear_four_arm_band10_results_20261114.md) | **固定band10四臂逐折40格结果**：A/B各6/10、C/D各5/10，均未达8/10。F8陈旧末价账面/归零未验、F9 complete与unknown/null边界保留。29d reader限定type（a6基线0 errors/修复0 errors）及30tiny已通过、真实F1全根实读通过；full40实际金融summary/proof运行中、未验收，不把type或单折通过扩大为整体完成。旧失败证据及producer/consumer身份见正文；分母10、缺失不填0，pretax、formal_actual=false |
 | `beta_labelmode_diag_prereg_20261110.md` | **低 beta 假设诊断预注册（label_mode: excess → absolute）**：事后选折（F3/F8/F10）的开发期诊断，非干净 OOS；H1 充要条件（F8/F10 `Δexcess` 均 >0 且均转正、F3 让出 ≤3.0pp）与 H0 对立假设；判定只用 `primary.target`，rolling 仅辅助；先复现 A 组（excess）与 v2 逐位一致，再跑 B 组；与 `walkforward_prereg_v2_20261109.md` 相互独立且不改其结论 |
 | `beta_labelmode_diag_results_20261111.md` | **低 beta 诊断结果：H1 不成立**：`Δexcess` F3 −3.32pp / F8 −43.12pp / F10 +30.53pp，F8/F10 超额均未转正 → 联合通过 A 0/3、B 0/3（联合门 = 年化≥0 且超额>0；n=3，禁止拼成 x/10）；A 组基线复现全部 0 ULP（年化/超额/逐 epoch/preds SHA256），B 组 preds 全不同证明处理生效；**机制未验证**：无逐日 NAV，处理效应在 F10 为正、F8 为负方向不一致，不得写「学到市场方向」或「beta 是根因」；gitignored 产物已归档至 `D:\code\cnn_evidence\beta_diag_20261111\` |
-| [NEXT_EXPERIMENT_PLAN.md](research/NEXT_EXPERIMENT_PLAN.md) | **原D0设计与当前适用范围**：保留旧候选/参数/晋级规则归属；v2 expanding/half_year十折、四政策逐折结果与50项输入盘点已有实施，不能再统称待实施或要求F7无条件重训。链接因果合成probe及税务foundation的有限证据；新候选、完整源PIT/真实税后/连续账户等未整体验收 |
+| [NEXT_EXPERIMENT_PLAN.md](research/NEXT_EXPERIMENT_PLAN.md) | **当前范围与原D0设计**：已实施v2 expanding/half_year十折、四政策逐折结果与50项输入盘点；原D0八折规则/参数明确保留，旧F7缺口不外推当前。股本双时间字段记录有支持、原probe丢失，完整源PIT仍未关闭；候选、生产税务和连续账户按各自范围待验，未成交卖款不预支仅属拟定策略预算规则 |
 | `head_diagnosis_20261108.md` | **G 阶段前置诊断（先不训练）**：由冻结 checkpoint 补做 8 个 val 窗前向推理；头部(1–10) 10 日相对 11–30 为 −0.16pp（4/8 折）、相对 31–100 为 +0.05pp（5/8 折），均未达预注册门槛（≥6/8 且 ≥0.50pp）；实际持仓入场 rank 全 ≤10、持有中位数 18.5 日、退出后该股 5/10/20 日持续跑输市场 → `decision = no_training_contrast_supported` |
 | `par_value_filter_20261108.md` | **面值退市风险过滤（PV）八折与连续账户**：新策略风控代理（非执行缺陷修复）；冻结 20 个市场交易日中 ≥15 天收盘 <1 元 → 禁止新买入；不可判定分放行/禁止两种政策单列；八折联合通过四组均 5/8（未提升，`promoted=None`）；连续账户 endpoints raw +33.25% / PV_allow +45.64% / PV_deny +67.16% / PV_ownrows +51.05%，同窗沪深300 −4.64%；归零陈旧 mark 后 +6.57%/+24.78%/+67.16%/+41.48%；含三只退市股公告事实核对（仅 000982 为面值退市，002089/600766 买入时已在整理期） |
 | `weight_drift_20261108.md` | **D0 raw 单账户权重漂移与静态调仓机会（只读诊断）**：方差 85.6% 来自入场偏移、片段内权重极差中位 0.80pp；±3pp≈1.61σ（观测 10.55% vs 正态 10.78%）；入场偏移整段延续（首日超阈值 37 片段覆盖 850 持仓日、665 天持续）；**建仓偏移已定位到 `target_strategy.py` `_buy_orders` 默认 `buy_budget_denominator="actual"` 的 `budget = usable / len(candidates)`**（复算 corr 0.8965、残差 0.00064；三档 `actual`/`pre_filter`/`fixed_nav`）；集中度单股均值 13.11%、>15% 120 天且与大幅漂移同一集合；静态调仓 810/865 可执行但逐日累加重复 13.59 倍、去重后仅占成交额 2.71%；**不给 W1 收益判定**；`diagnosis_d0.json` 的 `beyond_tradable_tradable_denom` 与 `n_positions_distribution` 两字段有缺陷，引用时以正文为准 |

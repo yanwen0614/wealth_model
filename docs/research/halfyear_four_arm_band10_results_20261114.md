@@ -1,6 +1,6 @@
 # half_year band10 固定四臂：当前结果索引
 
-状态观察窗口：**2026-11-14 23:54 +08:00**；下表金融结果沿22:04冻结证据，未重跑或改判。十折四臂 producer 采集与逐折独立审计完成；F1 沿原 c5 runtime QG 验收范围闭环，F2–F10 各有完整消费闭项证据，F10补充receipt已绑定原consumer和audit。逐折冻结账面经济通过数为 **A/B 各6/10、C/D 各5/10**，均未达到8/10账面计数门。新29d archive reader真实F1全根实读已通过；full40串行消费运行中、无终态，最终40格汇总与Pyright验收仍未关闭，不宣告整体 study 验收完成或正式收益达标。本页不代表实时执行状态。
+状态观察窗口：**2026-11-15 00:14 +08:00**；下表金融结果沿2026-11-14 22:04冻结证据，未重跑或改判。十折四臂 producer 采集与逐折独立审计完成；F1 沿原 c5 runtime QG 验收范围闭环，F2–F10 各有完整消费闭项证据，F10补充receipt已绑定原consumer和audit。逐折冻结账面经济通过数为 **A/B 各6/10、C/D 各5/10**，均未达到8/10账面计数门。新29d reader限定type与30项tiny已通过，真实F1全根实读已通过；full40实际金融summary/proof仍运行、无终态，不宣告整体 study 验收完成或正式收益达标。本页不代表实时执行状态。
 
 固定研究为十折 × 四臂 **40 格**，每臂分母恒为 **10**；本页逐折经济表已覆盖40格，缺失证据不填 0，不从各折选最佳政策。旧 `9ed3760` namespace 不计新增折。完整性通过、逐折经济计数与最终 reader 验收分别披露。
 
@@ -169,14 +169,16 @@ F1 旧 c5 与 F2–F10 的 row-post、pre+post、daily 三 scope 观测并集峰
 
 [F10 独立报告](D:/code/cnn_evidence/halfyear_four_arm_f10_abcd_7da3880_audit_20261114/F10_ABCD_REPORT.md)中 C/D 的 G-C 观察均为空，四市场场景各 `observed_true=0 / unknown=0 / NOT_VERIFIED`；不继承 F9 的事件或 unknown1。F10 A/B/C/D 的 raw=store rows 分别142/188/160/197，实际 fills 分别136/170/157/185，orders 分别142/188/160/197，行数不等于实际成交数。
 
-最终 archive reader 的40格 study 验收仍待完成。原`3f02`类型检查失败与`a6`真实F1 child12040/exit1证据保留；该次F1失败在`read_bound_reports`后的consumer源码身份校验，将第三方relative `_ops.py`当作root源码hash，未改producer金融结果，也不重开F1原c5验收。当前reader `29d17daf7e5355b7d0619f5d4b18c152ef4368c2` 的真实F1全根实读已通过，不能将这一折的通过扩大成full40验收。
+archive reader的质量验收与金融消费分列。原`3f02`限定类型检查失败及`a6`真实F1 child12040/exit1证据保留，不改变producer金融结果或重开F1原c5验收。当前consumer `29d17daf7e5355b7d0619f5d4b18c152ef4368c2` 的限定type、30项tiny及真实F1全根实读已通过；full40实际金融summary/proof尚未验收，单折通过不扩大为全40格通过。
+
+[限定质量comparison.json](D:/code/cnn_evidence/halfyear_four_arm_consumer_identity_fix_20261114_d9cc1c8689d2/quality/comparison.json)记录a6基线与未提交修复的type均为0 errors、exit0；基线目标为`four_arm_archive.py`、`four_arm_archive_paths.py`、`four_arm_proof.py`、`four_arm_reports.py`及`test_four_arm_archive.py`，修复范围另含`test_four_arm_consumer_identity.py`。[freeze.json](D:/code/cnn_evidence/halfyear_four_arm_consumer_identity_fix_20261114_d9cc1c8689d2/freeze.json)将该修复与29d consumer绑定，记录30 tests、0 failure/error/skip、torch未导入；独立QG为CODE/TINY PASS。该type通过只限所列目标，不是全仓通过，也不为full40新增type门。
 
 永久证据根 `D:/code/cnn_evidence/halfyear_four_arm_archive_acceptance_29d17da_20261114_0c30faac6879/f1_financial/`：[owner.json](D:/code/cnn_evidence/halfyear_four_arm_archive_acceptance_29d17da_20261114_0c30faac6879/f1_financial/owner.json)记录Popen child2272真实exit0、23:33:39～23:41:16.538 +08:00及HEAD不变/clean；[result.json](D:/code/cnn_evidence/halfyear_four_arm_archive_acceptance_29d17da_20261114_0c30faac6879/f1_financial/result.json)为`FRESH_ARCHIVE_F1_FOUR_ARM_PROOF_VERIFIED`，`all_required_cells_financially_recomputed=true`、`proof_cells_verified=4`、`producer_archive_count=1`、`same_execution_commit_claimed=false`。summary SHA256为`c4ba02f95201d24255fad4a86c58e3aee94ba9137dc5029722ff9652b52af0fa`，F1四格A/B/C经济PASS、D FAIL；producer c5与consumer29d仍分明。
 
-full40已于23:41:16.930 +08:00串行启动（Popen22472、actual24036），截至本窗口仍运行、无完成或退出结论；40格archive summary/proof与Pyright整体验收仍 **UNVERIFIED**，不提前标COMPLETE。执行 H/plan 保持不变。
+full40已于2026-11-14 23:41:16.930 +08:00串行启动（Popen22472、actual24036），截至本窗口仍运行、无完成或退出结论；待验的是40格实际金融summary/proof，状态仍 **UNVERIFIED**，不提前标COMPLETE。已通过的限定type不列为待办。执行 H/plan 保持不变。
 
-本页所在 `integrate/validated-components-20261114`（起点`8acf6ec`）是待审整合候选，尚无组合运行验证；冻结main仍为`7da3880`。因果probe运行证据绑定`9e52acb`，[探针说明](causal_boundary_probe.md)仅覆盖合成F80边界/故障灵敏度，历史十折IO、完整源PIT、真实source/context闭环及逐位重训未关闭；税务foundation运行证据绑定`52636b1`，[有限验收范围](../../backtest/cnn_adapter/tax_ledger/README.md)不含父包门面、生产runner/core cash/debit与完整税务规则。组件单独通过不能代替组合验收或正式税后能力。
+本版本包含因果probe与税务foundation，尚无二者组合运行验证。因果运行证据绑定`9e52acb`，[探针说明](causal_boundary_probe.md)仅覆盖合成F80边界/故障灵敏度，历史十折IO、完整源PIT、真实source/context闭环及逐位重训未关闭；税务运行证据绑定`52636b1`，[有限验收范围](../../backtest/cnn_adapter/tax_ledger/README.md)不含父包门面、生产runner/core cash/debit与完整税务规则。组件单独通过不能代替组合验收或正式税后能力。
 
 core0.1.3 Parquet 只持久化15个经济字段；episode/order/fill/sequence 四 IDs 在 raw↔ledger 另行核对，Parquet 身份持久化仍 **NOT_PERSISTED**。正式税后资金预算、源数据 PIT、跨折 carry、稳定性和归零敏感性均未由此关闭；F8 冻结账面已独立重算，但退市归零敏感性仍未核验。已消费历史窗口上的开发比较不构成干净样本外验证，不改既有 half_year 主档账面6/10、归零5/10结论。
 
-[动态仓位管理与自适应执行](../agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍为 **proposed 后续方向**；独立实现树的设计审查已通过、编码获授权，尚无实测结果，本整合候选未接入该政策。原提案字节与当前固定政策、计划保持不变。
+[动态仓位管理与自适应执行](../agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍为 **proposed 后续方向**；设计审查已通过、编码获授权，尚无实测结果，本版本未接入该政策。当前固定政策与计划保持不变。
