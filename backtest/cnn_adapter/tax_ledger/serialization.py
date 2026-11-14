@@ -2,14 +2,22 @@
 
 from dataclasses import fields
 from datetime import date
+from typing import Protocol, cast
 
-from .contracts import RECORD_TYPES, LedgerSnapshot, canonical, decimal_value, wire
+from .contracts import RECORD_TYPES, LedgerRecord, LedgerSnapshot, canonical, decimal_value, wire
+
+
+class _RecordConstructor(Protocol):
+    def __call__(self, **values: object) -> LedgerRecord: ...
 
 
 def checkpoint(snapshot: LedgerSnapshot) -> dict:
     if type(snapshot) is not LedgerSnapshot:
         raise ValueError("expected LedgerSnapshot")
-    return wire(snapshot)
+    encoded = wire(snapshot)
+    if type(encoded) is not dict:
+        raise ValueError("checkpoint encoder must produce a record mapping")
+    return encoded
 
 
 def _decode(value: object) -> object:
@@ -33,7 +41,9 @@ def _decode(value: object) -> object:
     names = {field.name for field in fields(kind)}
     if set(value) != names | {"type"}:
         raise ValueError("checkpoint record has missing or extra fields")
-    return kind(**{name: _decode(value[name]) for name in names})
+    # Field names are checked above; each whitelisted dataclass validates decoded values.
+    constructor = cast(_RecordConstructor, kind)
+    return constructor(**{name: _decode(value[name]) for name in names})
 
 
 def validated_snapshot(payload: object) -> LedgerSnapshot:

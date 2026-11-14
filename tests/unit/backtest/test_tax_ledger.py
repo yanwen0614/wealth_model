@@ -6,6 +6,7 @@ import unittest
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
+from typing import cast
 
 from backtest.cnn_adapter.tax_ledger import (
     DayClose,
@@ -16,6 +17,7 @@ from backtest.cnn_adapter.tax_ledger import (
     OpeningPosition,
     PositionCoverage,
     TaxLot,
+    TaxObligation,
     checkpoint,
     classify_holding,
 )
@@ -25,26 +27,30 @@ START = date(2023, 6, 1)
 ACQUIRED = date(2023, 1, 10)
 
 
-def make_ledger(shares=100, *, acquired=ACQUIRED, clean=True, source="source"):
+def make_ledger(shares: int = 100, *, acquired: date | None = ACQUIRED,
+                clean: bool | None = True, source: str | None = "source") -> HoldingTaxLedger:
     ledger = HoldingTaxLedger(START)
     lots = () if shares == 0 else (TaxLot("acct", "A", "opening-lot", acquired, shares, shares, source),)
     ledger.seed_opening(OpeningPosition("acct", "A", "opening", lots, True, clean, source))
     return ledger
 
 
-def close(ledger, day, shares, *, events=True, source="source", quantities=True):
+def close(ledger: HoldingTaxLedger, day: date, shares: int | None, *, events: bool | None = True,
+          source: str | None = "source", quantities: bool | None = True):
     return ledger.close_day(DayClose(f"close-{day}", day, (
         PositionCoverage("acct", "A", shares, events, source, quantities),
     )))
 
 
-def fill(ledger, day, identifier, side, shares, *, source="source", origin="ordinary_market_trade"):
+def fill(ledger: HoldingTaxLedger, day: date, identifier: str, side: str, shares: int, *,
+         source: str | None = "source", origin: str = "ordinary_market_trade"):
     fact = FillFact("acct", "A", identifier, day, side, shares, source, origin)
     ledger.add_fill(fact)
     return fact
 
 
-def event(ledger, identifier, on, gross="0.12345", pay=None):
+def event(ledger: HoldingTaxLedger, identifier: str, on: date,
+          gross: Decimal | str | None = "0.12345", pay: date | None = None):
     item = DividendEvent("acct", "A", identifier, on, gross, pay, "source")
     ledger.add_dividend(item)
     return item
@@ -108,6 +114,14 @@ class QuantityTest(unittest.TestCase):
 
 
 class EntitlementTest(unittest.TestCase):
+    def _known_amounts(self, items: tuple[TaxObligation, ...]) -> list[Decimal]:
+        amounts = []
+        for item in items:
+            self.assertIsNotNone(item.unrounded_tax)
+            self.assertIsInstance(item.unrounded_tax, Decimal)
+            amounts.append(cast(Decimal, item.unrounded_tax))
+        return amounts
+
     def test_each_event_has_independent_partial_disposal_conservation(self):
         ledger = make_ledger()
         a = date(2023, 6, 2)
@@ -128,7 +142,7 @@ class EntitlementTest(unittest.TestCase):
         self.assertEqual([item.remaining_shares for item in ledger.snapshot().allocations], [30, 30])
         obligations = ledger.snapshot().obligations
         self.assertTrue(all(item.status == "DETAIL" for item in obligations))
-        self.assertEqual(sorted(item.unrounded_tax for item in obligations),
+        self.assertEqual(sorted(self._known_amounts(obligations)),
                          sorted(map(Decimal, ("0.4938", "0.37035", "0.20367"))))
 
     def test_two_dividends_produce_exact_unrounded_hand_calculated_amounts(self):
@@ -140,7 +154,7 @@ class EntitlementTest(unittest.TestCase):
         sold = date(2023, 6, 5)
         fill(ledger, sold, "sale", "sell", 150)
         close(ledger, sold, 150)
-        self.assertEqual(sorted(item.unrounded_tax for item in ledger.snapshot().obligations),
+        self.assertEqual(sorted(self._known_amounts(ledger.snapshot().obligations)),
                          list(map(Decimal, ("1.01835", "1.85175"))))
 
     def test_net_increase_creates_only_net_quantity(self):
@@ -239,7 +253,7 @@ class CalendarAndDecimalTest(unittest.TestCase):
     def test_unsupported_decimal_values_are_rejected_not_rounded(self):
         for value in (1.25, True, "NaN", "-1", "1e129", "1e999999999999999999999", Decimal("Infinity")):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                decimal_value(value)
+                decimal_value(cast(Decimal | str, value))
 
     def test_strict_date_and_integer_contracts(self):
         with self.assertRaises(ValueError):
@@ -300,7 +314,7 @@ class ReplayAndRestoreTest(unittest.TestCase):
         ledger.close_day(closing)
         snapshot = ledger.snapshot()
         with self.assertRaises((FrozenInstanceError, AttributeError)):
-            snapshot.lots[0].remaining_shares = 99
+            setattr(snapshot.lots[0], "remaining_shares", 99)
         payload = checkpoint(snapshot)
         payload["lots"].clear()
         self.assertEqual(ledger.snapshot().lots[0].remaining_shares, 100)

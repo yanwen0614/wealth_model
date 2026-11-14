@@ -67,7 +67,7 @@ def decimal_wire(value: Decimal) -> str:
     return f"{coefficient}e{exponent}"
 
 
-def exact_tax(gross: Decimal, shares: int, rate: Decimal) -> Decimal:
+def exact_tax(gross: Decimal | str, shares: int, rate: Decimal | str) -> Decimal:
     quantity(shares)
     a, ae = decimal_parts(gross)
     b, be = decimal_parts(rate)
@@ -82,8 +82,9 @@ def stable_id(namespace: str, *parts: str) -> str:
 def identity(record: object) -> None:
     for name in ("account_id", "code"):
         text(getattr(record, name), name)
-    if hasattr(record, "source_id") and record.source_id is not None:
-        text(record.source_id, "source_id")
+    source_id = getattr(record, "source_id", None)
+    if source_id is not None:
+        text(source_id, "source_id")
 
 
 def optional_day(value: date | None, name: str) -> None:
@@ -161,7 +162,7 @@ class DividendEvent:
     code: str
     event_id: str
     record_date: date
-    gross_per_share: Decimal | None
+    gross_per_share: Decimal | str | None
     pay_date: date | None
     source_id: str | None
 
@@ -194,7 +195,7 @@ class DividendReceipt:
     fact_id: str
     event_id: str
     actual_date: date
-    actual_amount: Decimal
+    actual_amount: Decimal | str
     source_id: str | None
 
     def __post_init__(self) -> None:
@@ -228,7 +229,7 @@ class PositionCoverage:
 class DayClose:
     close_id: str
     settlement_date: date
-    coverage: tuple[PositionCoverage, ...]
+    coverage: tuple[PositionCoverage, ...] | list[PositionCoverage]
 
     def __post_init__(self) -> None:
         text(self.close_id, "close_id")
@@ -269,7 +270,7 @@ class DividendAllocation:
     registered_shares: int
     disposed_shares: int
     remaining_shares: int
-    gross_per_share: Decimal | None
+    gross_per_share: Decimal | str | None
     pay_date: date | None
     source_id: str | None
 
@@ -297,8 +298,8 @@ class TaxObligation:
     shares: int
     acquired_date: date | None
     disposal_date: date
-    rate: Decimal | None
-    unrounded_tax: Decimal | None
+    rate: Decimal | str | None
+    unrounded_tax: Decimal | str | None
     status: str
     issues: tuple[str, ...]
 
@@ -369,7 +370,13 @@ class LedgerSnapshot:
             checked_tuple(self, name, kind)
 
 
-RECORD_TYPES = {cls.__name__: cls for cls in (
+type LedgerRecord = (
+    TaxLot | OpeningPosition | FillFact | DividendEvent | DividendReceipt | PositionCoverage
+    | DayClose | Disposal | DividendAllocation | TaxObligation | CoverageResult | LedgerSnapshot
+)
+
+
+RECORD_TYPES: dict[str, type[LedgerRecord]] = {cls.__name__: cls for cls in (
     TaxLot, OpeningPosition, FillFact, DividendEvent, DividendReceipt, PositionCoverage,
     DayClose, Disposal, DividendAllocation, TaxObligation, CoverageResult, LedgerSnapshot,
 )}
