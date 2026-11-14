@@ -1,7 +1,8 @@
 # 动态政策固定十折研究接口
 
 政策机制由[动态仓位 Agent Note](../agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)拥有。
-研究脚本与夹具已有实现；行为测试与限定类型检查由独立资源窗口执行并留owner证据。源认证、真实context准备与收益账户尚未执行。
+研究脚本与夹具已有实现；94项本地定向测试及限定basic类型检查通过，分组串行执行并留真实owner证据。
+此范围不构成接线CODE复审或真实输入验收。源认证、真实context准备与收益账户尚未执行。
 
 ## 固定研究与身份
 
@@ -13,6 +14,7 @@ K3为primary，K2/K4仅改变确认期。每组分母10，经济失败保留并�
 旧A内容对照未完成时，`study_complete=false`，不发表政策归因结论。
 
 新执行H与完整消费代码、core0.1.3源码、政策/含费参考配置及每折prepared SHA绑定。
+非训练入口直接载入本树真实`data/schema.py`，不执行data包训练重导出；该源码进入审批、执行身份与读取锁清单。
 训练输入固定seed42、half_year三窗、F80 relative、seq60、H10 excess/open_open、数据截止2026-09-30。
 五文件链为NPZ、meta、checkpoint、config及run_identity；声明/哈希链不证明历史runtime IO、源PIT或逐位重训。
 

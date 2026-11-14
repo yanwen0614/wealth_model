@@ -32,6 +32,7 @@ def write(path, value):
 
 def sources():
     paths = set((ROOT / 'scripts/research').glob('dynamic*.py'))
+    paths.add(ROOT / 'data/schema.py')
     paths.update((ROOT / 'tests/unit/backtest').glob('*dynamic*.py'))
     paths.update(ROOT / ('backtest/cnn_adapter/' + name + '.py') for name in
                  ('dynamic_targets', 'dynamic_inputs', 'dynamic_position', 'runner', 'execution_audit'))

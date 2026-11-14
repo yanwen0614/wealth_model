@@ -555,6 +555,7 @@ def execution_identity(root, plan, core_root, core_version):
 
 def execution_source_names(root):
     required = {path.relative_to(root).as_posix() for path in (root / 'backtest/cnn_adapter').rglob('*.py')}
+    required.add('data/schema.py')
     required.update('scripts/research/' + name + '.py' for name in ('dynamic_position_run', 'dynamic_position_study',
         'dynamic_position_artifacts', 'dynamic_position_consume', 'dynamic_source_certify', 'dynamic_account_checks',
         'dynamic_evidence_contracts', 'dynamic_context_prepare', 'dynamic_old_a', 'walkforward_actions',
