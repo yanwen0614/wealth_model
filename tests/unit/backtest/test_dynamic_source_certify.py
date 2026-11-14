@@ -188,7 +188,8 @@ class TestSourceFirstClosure(unittest.TestCase):
                     return rows
 
                 final = self.root / ('bad_' + fault)
-                expected = ('closure parent-stage role/path/SHA anchor differs' if fault in ('role', 'original') else
+                expected = ('closure input anchor differs' if fault == 'role' else
+                            'closure parent-stage role/path/SHA anchor differs' if fault == 'original' else
                             'closure local (?:readonly/stat|content identity) changed')
                 with self.boundaries(), patch.object(certify, 'copy_closure', side_effect=corrupted):
                     with self.assertRaisesRegex(study.InputBlocked, expected):
@@ -207,6 +208,7 @@ class TestSourceFirstClosure(unittest.TestCase):
             value = study.read(path)
             value['changed_after_seal'] = True
             path.chmod(stat.S_IWRITE)
+            path.unlink()
             write(path, value)
             path.chmod(stat.S_IREAD)
             return closure
@@ -224,8 +226,10 @@ class TestSourceFirstClosure(unittest.TestCase):
             seal_path = Path(spec['context_seal']['path'])
             seal = study.read(seal_path)
             seal['parent_source_stage'] = {**args[1], 'sha256': '0' * 64}
+            seal_path.unlink()
             write(seal_path, seal)
             spec['context_seal'] = reference(seal_path)
+            path.unlink()
             write(path, spec)
             closure['folds']['F1'] = reference(path)
             return closure
