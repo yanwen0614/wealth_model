@@ -129,7 +129,7 @@ def verify_contract(plan, fold, arm, root, code, identity, *, gate1=False):
     return relations
 
 
-def verify_union_source(root, arm, recomputed):
+def verify_union_source(root, arm, recomputed, *, archive=None):
     relative = f'{arm}/ledger.jsonl'
     expected = (root / relative).resolve(strict=True)
     original_entries = study.read_json(root / 'manifest.json')['files']
@@ -141,10 +141,11 @@ def verify_union_source(root, arm, recomputed):
                       entries.get(name) == study.sha(path), 'union source not manifest-bound: ' + name)
     saved = study.read_json(root / f'{arm}_union.json')
     normalized = []
-    for record in (recomputed, saved):
+    for index, record in enumerate((recomputed, saved)):
         study.require(isinstance(record, dict) and isinstance(record.get('ledger'), str) and
                       bool(record['ledger']), 'union ledger source missing/wrong type')
-        source = Path(record['ledger'])
+        source = (archive.saved_ledger(root, arm, record['ledger']) if archive is not None and index == 1
+                  else Path(record['ledger']))
         study.require(source.is_absolute(), 'union ledger source must be absolute')
         try:
             same_source = source.resolve(strict=True) == expected and source.samefile(expected)
@@ -155,7 +156,7 @@ def verify_union_source(root, arm, recomputed):
     study.require(study.digest(normalized[0]) == study.digest(normalized[1]), 'raw union proof differs')
 
 
-def verify_raw(root, arm, identity, context, *, runtime):
+def verify_raw(root, arm, identity, context, *, runtime, archive=None):
     from backtest_core.io import ResultStore
 
     from backtest.cnn_adapter.execution_ledger import compare_trade_events
@@ -184,7 +185,7 @@ def verify_raw(root, arm, identity, context, *, runtime):
     study.require(intents['ok'], 'raw intent provenance failed')
     union = summarize_ledger(folder / 'ledger.jsonl')
     study.require(union_ok(union), 'raw union proof differs')
-    verify_union_source(root, arm, union)
+    verify_union_source(root, arm, union, archive=archive)
     if arm in ('B', 'C', 'D'):
         events = read_rows(root, f'{arm}/policy_execution_trace.jsonl')
         updates = [r['update'] for r in events if r['kind'] == 'execution']
@@ -241,17 +242,12 @@ def verify_main_economics(root, arm, identity, context, *, stored=None):
     return {k: recomputed[k] for k in ('total_return', 'max_drawdown', 'turnover')}
 
 
-def verify_gate1(plan, fold, reference, expected_code):
+def verify_gate1(plan, fold, reference, expected_code, *, archive=None):
     from scripts.research.four_arm_reference import bind_sources, load_reference
     from scripts.research.four_arm_reports import read_rows
-    from scripts.research.gate1_compare import (
-        compare_intents,
-        compare_nav,
-        compare_trades,
-        load_intent_rows,
-        occupied_codes_at_decision,
-    )
-    root, files, saved = load_reference(reference['root'], reference['manifest_sha256'])
+    reference_root = (archive.reference_root(reference, fold, 'A', gate1=True) if archive is not None
+                      else reference['root'])
+    root, files, saved = load_reference(reference_root, reference['manifest_sha256'])
     study.require(required_files('A', gate1=True) <= set(files), 'G-A raw proof files missing')
     study.require(saved['code_identity.json'] == expected_code.get('reused_gate', expected_code), 'G-A execution identity differs')
     identity, code = saved['input_identity.json'], saved['code_identity.json']
@@ -268,12 +264,19 @@ def verify_gate1(plan, fold, reference, expected_code):
         run = study.read_json(root / arm / 'run.json')
         study.require(run['strategy_factory'] is None if arm == 'A' else
                       run['policy'] == plan['policies']['A_deg'], 'G-A arm identity differs')
-        verify_raw(root, arm, identity, contexts[arm], runtime=runtime)
+        verify_raw(root, arm, identity, contexts[arm], runtime=runtime, archive=archive)
         if arm == 'A_deg':
             counters = run['policy_counters']['strategy_counters']
             study.require(counters['duplicate_event_count'] == 0 and counters['stale_snapshot_count'] == 0,
                           'G-A duplicate/stale callback proof')
     verify_report_totals(root, 'A', saved['A_report.json'], identity, contexts['A'], plan=plan)
+    from scripts.research.gate1_compare import (
+        compare_intents,
+        compare_nav,
+        compare_trades,
+        load_intent_rows,
+        occupied_codes_at_decision,
+    )
     study.require(compare_nav(read_rows(root, 'A/nav.jsonl'), read_rows(root, 'A_deg/nav.jsonl'))['ok'] and
                   compare_trades(left_raw=root / 'A/trades_raw.jsonl', right_parquet=root / 'A_deg/result')['ok'] and
                   compare_intents(load_intent_rows(root / 'A/ledger.jsonl'), load_intent_rows(root / 'A_deg/ledger.jsonl'))['ok'],
