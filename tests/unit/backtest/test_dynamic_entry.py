@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts.research import dynamic_position_run as entry
+from scripts.research.dynamic_position_artifacts import write
+from tests.unit.backtest.dynamic_study_fixtures import fixture
 
 
 class TestDynamicResearchEntry(unittest.TestCase):
@@ -14,14 +16,15 @@ class TestDynamicResearchEntry(unittest.TestCase):
         parent = entry.ROOT / 'tmp'
         parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=parent) as temporary:
-            path = Path(temporary) / 'prepared.json'
-            path.write_text(json.dumps({'fold': 'F1', 'seed': 42, 'train_protocol': 'half_year',
-                'label_mode': 'excess', 'target': 'open_open', 'horizon': 10, 'features': 80,
-                'normalize': 'relative', 'predictions': {'path': 'must-not-open', 'sha256': 'none'}}))
+            plan, _ = fixture(temporary)
+            path = Path(temporary) / 'plan.json'
+            write(path, plan)
             output = io.StringIO()
             with patch.object(entry, 'execute', side_effect=AssertionError('account forbidden')), redirect_stdout(output):
-                self.assertEqual(entry.main(['--input', str(path), '--generation', 'metadata_only']), 0)
+                self.assertEqual(entry.main(['--plan', str(path), '--node', 'K3:F1',
+                                             '--generation', 'fixture_K3_F1_metadata']), 0)
             result = json.loads(output.getvalue())
             self.assertEqual(result['accounts_started'], 0)
             self.assertEqual(result['status'], 'PLAN_ONLY')
+            self.assertEqual(result['execution_readiness'], 'NOT_CHECKED')
             self.assertTrue(result['primary'])

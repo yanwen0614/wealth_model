@@ -144,10 +144,34 @@ factory绑定的策略实例必须就是observer反馈接收实例，occupancy�
 | `backtest/cnn_adapter/runner.py` | 可选配置身份、默认关闭主窗maintenance、显式终端接线 |
 | `backtest/cnn_adapter/execution_audit.py` | 新路径只校验终端订单；旧默认分支保持 |
 | `scripts/research/dynamic_position_run.py` | 独立研究入口与完整输入/策略/执行身份绑定 |
+| `scripts/research/dynamic_position_study.py` | canonical30、prepared/训练链/来源契约与完整receipt汇总 |
+| `scripts/research/dynamic_source_certify.py` | 显式一次fresh认证、精确独占副本与原子COMPLETE |
+| `scripts/research/dynamic_position_artifacts.py` | 真实完整快照、订单、主窗/buffer与资产产物 |
+| `scripts/research/dynamic_position_consume.py` | 不导动态策略的独立产物消费与最终本地内容核验 |
 | `tests/unit/backtest/test_dynamic_*.py`及runner定向测试 | 状态、因果、占用、终端与默认关闭回归 |
 
 core0.1.3、固定四臂代码与计划、模型、训练、输入信号、股票池及估值口径不在修改范围。
 测试与研究执行仍需独立资源授权；不安装依赖或改共享环境，长程任务用tmux与既有venv，产物在树内tmp。
+
+### 研究来源与证据
+
+研究接口见[动态政策固定十折研究](../../../../research/dynamic_position_study.md)。固定30节点按K3十折、K2十折、K4十折顺序消费，
+不按经济失败删格；技术失败保留新attempt。新研究接线以自己的冻结H执行，不借旧四臂H发布新语义。
+prepared固定half_year三窗、完整主窗、anchor、3buffer和20市场日前史，绑定真实五文件链及状态/CA生成来源。
+主窗账户沿用初始资金加快照的core年化口径；HS300来自已封存原字节同窗首末close，按242/(n−1)年化。
+
+旧5144 registry具有SHA/路径而未提供可用的原认证stat，故单凭现在stat不能证明历史连续性。
+恢复路径为显式一次fresh读取严格匹配旧expected SHA，streamcopy到独占staging，核源稳定性/目标完整性，再原子发布COMPLETE。
+逐项记录原路径、实际读取身份及本地relative_path；本地副本不随原source改变。认证器只复制required源，先做磁盘/字节预算门，
+不符保留差异而不升级数据版本；stat变化不自动盲重试。
+各节点继承已认证本地字节、实际映射与发布stat，并持有拒写句柄；不隐式重建，不回退远端，也不每格扫描远端内容。
+最终consumer实际核本地内容。只读属性/独占目录/句柄不构成OS沙箱；认证时间不证明历史发布可得性。
+闭包中的新states/CA/裁剪文件独立SHA绑定父源与生成代码，checkpoint未fresh读取时只保留继承身份链说明。
+
+真实账户返回、child exit、独立artifact PASS与经济结论各自留证。完整snapshots/orders先落盘；末buffer资产保留应收/未上市权益，
+不由ledger摘要合成NAV。独立consumer复用通用ledger/fee/NAV/multiset/union核验，不导动态政策自证。
+旧A的c5/7da与dynamic/consumer H分列；逐项内容匹配，新增趋势前史单列政策输入。
+主窗states/CA或其他共享上下文改变时报告差异并暂停同口径对照，不能把额外改变默认为政策效果。
 
 ### 验证边界与研究解释
 
@@ -187,6 +211,8 @@ primary/邻域比较完整政策效果，只提供确认期局部敏感性，不
 - **CA后按价格跳变换算旧目标**：不采用，不能据价格证明股份比例与可得时间；采用非零目标失效与周期禁加。
 - **包装器与策略各自生成terminal卖单**：不采用，会形成两个订单owner；新路径统一目标/意图簿，旧默认分支保持。
 - **缓存摘要代替真实执行或用邻域赢家替primary**：不采用，不能替代成交、费用、权益与来源核验。
+- **把旧SHA加现在stat冒充原认证连续性**：不采用，不能填补原认证stat缺失；采用一次fresh匹配旧锚并建立新本地继承起点。
+- **每格重新扫描远端内容**：不采用；认证来源字节、精确副本、节点锁/stat门及最终内容核验各自保留准确范围。
 - **同时加入流动性/盘势/真实冲击自适应**：延后，现有日线及core滑点不证明盘口流动性或真实冲击。
 
 ## Consequences

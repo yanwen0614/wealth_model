@@ -18,6 +18,7 @@ band10四臂的单折泛化、固定十折计划及只读40格汇总见[逐折�
 固定政策的[当前结果索引](research/halfyear_four_arm_band10_results_20261114.md)冻结于2026-11-14 22:04 +08:00授权小证据窗口：十折逐折producer采集、独立审计及原范围消费闭项齐全，F1沿原c5 runtime QG范围、F2–F10执行7da。账面经济通过A/B各6/10、C/D各5/10，均未达8/10；新archive reader真实F1/40格汇总/Pyright仍待验，不宣告整体study验收完成。
 
 独立[动态仓位政策](agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)已编码，定向测试与收益研究尚未运行；固定四臂继续作为基线。
+其[固定十折研究接口](research/dynamic_position_study.md)包含canonical30、一次source认证/本地副本、prepared与独立消费契约；实际大IO、测试与账户执行仍待资源窗口。
 
 half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026-11-13-halfyear-seed-study.md)：
 固定三 seed 与十折，计划与集成工具可用，研究任务未执行，多父账户消费门尚未完成。
