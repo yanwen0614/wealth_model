@@ -112,7 +112,8 @@ class TestSourceFirstClosure(unittest.TestCase):
         self.fixture = SourceFirstFixture(self.root)
         raw = self.root / '000001.SZ.parquet'
         raw.write_bytes(b'finite raw boundary, not market data')
-        database = self.root / 'status.sqlite'
+        (self.root / 'metadata').mkdir()
+        database = self.root / 'metadata/status.sqlite'
         database.write_bytes(b'finite DB boundary, never connected')
         self.entries = {str(path): {'path': str(path), 'resolved': str(path.resolve()), 'sha256': study.sha(path),
                                   'required': True, 'exists': True} for path in (raw, database)}
@@ -187,8 +188,10 @@ class TestSourceFirstClosure(unittest.TestCase):
                     return rows
 
                 final = self.root / ('bad_' + fault)
+                expected = ('closure parent-stage role/path/SHA anchor differs' if fault in ('role', 'original') else
+                            'closure local (?:readonly/stat|content identity) changed')
                 with self.boundaries(), patch.object(certify, 'copy_closure', side_effect=corrupted):
-                    with self.assertRaises(study.InputBlocked):
+                    with self.assertRaisesRegex(study.InputBlocked, expected):
                         self.materialize(final.name)
                 self.assertFalse(final.exists())
                 partial = final.with_name(final.name + '.partial')
