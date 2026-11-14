@@ -21,7 +21,8 @@ GROUPS = {
     'policy': ['test_dynamic_targets', 'test_dynamic_inputs', 'test_dynamic_position', 'test_dynamic_entry'],
     'core': ['test_dynamic_core_contract'],
     'study': ['test_dynamic_study', 'test_dynamic_source_certify', 'test_dynamic_artifact_consumption',
-              'test_dynamic_evidence_contracts', 'test_dynamic_prepare_contract'],
+               'test_dynamic_evidence_contracts', 'test_dynamic_prepare_contract'],
+    'source': ['test_dynamic_source_certify', 'test_dynamic_empty_wal', 'test_dynamic_prepare_contract'],
     'regress': ['test_cnn_adapter_runner', 'test_execution_audit'],
 }
 
@@ -147,7 +148,7 @@ def main(argv=None):
             include = [str(ROOT / name) for name in before if name.startswith('scripts/research/') or
                        name.startswith('tests/unit/backtest/dynamic_') or name in
                        ('tests/unit/backtest/test_dynamic_artifact_consumption.py', 'tests/unit/backtest/test_dynamic_evidence_contracts.py',
-                        'tests/unit/backtest/test_dynamic_prepare_contract.py')]
+                         'tests/unit/backtest/test_dynamic_prepare_contract.py', 'tests/unit/backtest/test_dynamic_empty_wal.py')]
             config = out / 'pyrightconfig.json'
             write(config, {'include': include, 'typeCheckingMode': 'basic', 'pythonVersion': '3.12', 'pythonPlatform': 'Windows',
                 'venvPath': 'D:/code/cnn_full_20260905/cnn', 'venv': '.venv', 'extraPaths': [str(ROOT)]})

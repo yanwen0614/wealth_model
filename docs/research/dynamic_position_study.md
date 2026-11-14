@@ -2,7 +2,7 @@
 
 政策机制由[动态仓位 Agent Note](../agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)拥有。
 研究脚本与夹具已有实现；94项本地定向测试及限定basic类型检查通过，分组串行执行并留真实owner证据。
-此范围不构成接线CODE复审或真实输入验收。源认证、真实context准备与收益账户尚未执行。
+此范围不构成真实输入验收。尚无可继承的成功来源认证generation；真实context准备与收益账户尚未执行。
 
 ## 固定研究与身份
 
@@ -36,6 +36,14 @@ K3为primary，K2/K4仅改变确认期。每组分母10，经济失败保留并�
    不更新旧expected SHA，不循环重试，不隐式重新认证。
 
 仅复制required源。存在会影响数据库读取的旧WAL/journal时，需要先明确必要依赖，不能静默丢弃。
+空WAL仅通过显式`inheritance.sqlite_sidecar_resolution={path,sha256}`接受，recipe的inheritance须同值。
+schema=`dynamic_sqlite_empty_wal_resolution_v1`，含旧origin/registry SHA、database原路径/expected SHA、
+wal原路径/expected empty SHA/size0、action=`VALIDATE_EMPTY_WAL_DURING_DATABASE_COPY`和diagnostic result/owner引用。
+DB streamcopy全程持DB/WAL双只读拒写/删除句柄，两端核path/fstat身份及WAL0B/EOF/empty SHA；
+源DB不经SQLite连接、不做checkpoint/recovery，不使用immutable绕过。其他present optional WAL/journal维持拒绝。
+证书DB witness绑定现场`EMPTY_WAL_VALIDATED_NO_FRAMES`、非provider载荷、resolution及DB来源/目标hash/stat；
+继承校验消费该证据，不再访问原WAL。短诊断不能代替复制窗口复验，required集合不变。
+新H使用新请求/recipe/审批及独占generation/owner/attempt并引用旧请求，不改写旧记录或沿用旧H批准。
 `--prepare-recipe`先认证父源并产生受控本地staging，再以真实Popen串行运行十折`dynamic_context_prepare`，最后绑定完整closure原子发布。
 source-first通过固定SHA的parent-stage逐角色核对旧inventory原路径/expected SHA、确定的seed目标路径及副本actual SHA/readonly stat。
 prepared与context seal必须绑定同一stage；最终训练载荷同时保留旧`original_path`及实际`stream_source_path`，供发布后的原身份核验。

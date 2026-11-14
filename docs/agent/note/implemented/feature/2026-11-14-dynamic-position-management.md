@@ -232,6 +232,10 @@ primary/邻域比较完整政策效果，只提供确认期局部敏感性，不
 - **只凭相同SHA接受任意预测副本**：不采用；source-first以固定SHA的parent-stage绑定旧inventory原路径、角色及确定seed副本路径/actual SHA/stat，context必须引用同一stage。
   最终证书保留旧original_path及实际stream_source_path；直接closure入口继续要求旧原路径，避免路径身份在准备和最终消费之间丢失。
 - **每格重新扫描远端内容**：不采用；认证来源字节、精确副本、节点锁/stat门及最终内容核验各自保留准确范围。
+- **静默忽略空WAL或复用短诊断PASS**：不采用。只有绑定旧registry/DB/WAL pins及诊断引用的显式resolution，
+  才可在实际DB streamcopy全程持双只读拒写/删除句柄、两端复验0B/EOF/empty SHA/stat后接受。
+  `EMPTY_WAL_VALIDATED_NO_FRAMES`不是provider载荷；证书与继承校验保留resolution及DB来源/目标身份，required集合不变。
+  不连接/修复源SQLite，不删除/截断/回退/immutable；其他sidecar保持默认拒绝。
 - **非训练入口执行data包训练重导出**：不采用；schema由真实本树源码直接载入，避免引入Torch，源码同时进入审批及执行身份/读取锁清单。
 - **同时加入流动性/盘势/真实冲击自适应**：延后，现有日线及core滑点不证明盘口流动性或真实冲击。
 

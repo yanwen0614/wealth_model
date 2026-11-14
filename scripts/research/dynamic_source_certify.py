@@ -12,6 +12,7 @@ from pathlib import Path
 
 from scripts.research import dynamic_position_study as study
 from scripts.research.dynamic_position_artifacts import write
+from scripts.research.dynamic_sqlite_sidecar import guarded_reader, resolution, validate_database_witness
 
 
 def registry_files(inheritance):
@@ -23,11 +24,13 @@ def registry_files(inheritance):
     study.require(sealed['producer/source_registry_identified.json'] == study.REGISTRY_SHA, 'unsealed registry')
     registry = study.read(study.checked(inheritance['registry']))['files']
     study.require(len(registry) == 5144, 'incomplete original source registry')
+    declared = resolution(inheritance, registry)
     for key, row in registry.items():
         study.require(key == row['path'] and type(row['required']) is bool and type(row['exists']) is bool,
                       'unsupported original source record')
         study.require(not row['required'] or row['exists'], 'original required source missing')
-        study.require(row['required'] or not row['exists'] or not key.lower().endswith(('-wal', '-journal')),
+        study.require(row['required'] or not row['exists'] or not key.lower().endswith(('-wal', '-journal')) or
+                      declared is not None and key == declared['wal']['original_path'],
                       'present SQLite sidecar needs explicit dependency resolution before copying database bytes')
     return registry
 
@@ -50,6 +53,7 @@ def certification_plan(inheritance, byte_budget, closure=None):
         training_bytes = sum(saved[fold + '/' + key]['after']['size'] for fold in study.FOLDS
                              for key in ('preds', 'meta', 'config', 'identity'))
     return {'schema': 'dynamic_source_certification_plan_v1', 'source_registry_sha256': study.REGISTRY_SHA,
+        'sqlite_sidecar_resolution': inheritance.get('sqlite_sidecar_resolution'),
         'origin_manifest_sha256': study.PREP_SHA, 'registry_count': len(entries), 'required_count': len(required),
         'required_bytes_from_saved_metadata': sum(sizes) if known else None,
         'prediction_identity_copy_bytes_from_sealed_inventory': training_bytes,
@@ -269,6 +273,7 @@ def materialize(inheritance, root, raw_root, byte_budget, closure=None, *, prepa
         study.require(closure.get('schema') == 'dynamic_certification_closure_v1' and
                       set(closure.get('folds', {})) == set(study.FOLDS), 'empty/incomplete closure cannot publish COMPLETE')
     entries = registry_files(inheritance)
+    declared = resolution(inheritance, entries)
     required = {key: row for key, row in entries.items() if row['required']}
     raw_names = {ntpath.basename(key).casefold() for key in required if
                  ntpath.normcase(ntpath.dirname(key)) == ntpath.normcase(ntpath.normpath(raw_root))}
@@ -283,12 +288,12 @@ def materialize(inheritance, root, raw_root, byte_budget, closure=None, *, prepa
     generator_H = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
     study.require(not subprocess.check_output(['git', 'status', '--porcelain'], cwd=repo).strip(), 'certifier tree is dirty')
     source_files = {name: study.sha(repo / 'scripts/research' / name) for name in
-                    ('dynamic_source_certify.py', 'dynamic_position_study.py', 'dynamic_position_artifacts.py')}
+                    ('dynamic_source_certify.py', 'dynamic_position_study.py', 'dynamic_position_artifacts.py', 'dynamic_sqlite_sidecar.py')}
     recipe_ref = prepare_recipe
     recipe = study.read(study.checked(recipe_ref)) if recipe_ref else None
     study.require(recipe is None or recipe['inheritance'] == inheritance, 'recipe source origin differs')
     write(root / 'plan.json', certification_plan(inheritance, byte_budget, recipe or closure))
-    files, differences = {}, []
+    files, differences, sidecar_observations = {}, [], {}
     current_source = None
     try:
         # 显式执行模式中的metadata预检；不读内容，不宣告SHA身份。
@@ -315,7 +320,8 @@ def materialize(inheritance, root, raw_root, byte_budget, closure=None, *, prepa
             study.require(not target.exists(), 'materialized destination collision')
             hasher = hashlib.sha256()
             count = 0
-            with locked_reader(key) as source, target.open('xb') as output:
+            with guarded_reader(key, declared, inheritance.get('sqlite_sidecar_resolution'),
+                                sidecar_observations, locked_reader) as source, target.open('xb') as output:
                 opened = stat_value(os.fstat(source.fileno()))
                 current_source['opened_identity'] = opened
                 study.require(opened == before[key], 'source changed between metadata pass and read: ' + key)
@@ -345,6 +351,12 @@ def materialize(inheritance, root, raw_root, byte_budget, closure=None, *, prepa
             row['certified_stat'] = study.file_stat(target)
             row['readonly'] = not bool(target.stat().st_mode & stat.S_IWRITE)
             study.require(row['readonly'], 'local readonly attribute unavailable')
+            if declared is not None and key == declared['database']['original_path']:
+                proof = sidecar_observations[key]
+                proof.update(database_source_sha256=actual, database_target_sha256=row['certified_sha256'],
+                             database_target_stat=row['certified_stat'])
+                validate_database_witness(declared, inheritance['sqlite_sidecar_resolution'], row, proof)
+                row['sqlite_empty_wal'] = proof
             files[key] = row
         parent_stage = None
         if recipe:
@@ -370,6 +382,7 @@ def materialize(inheritance, root, raw_root, byte_budget, closure=None, *, prepa
             'fresh_content_certification': True, 'source_reads_per_required_file': 1,
             'generator_H': generator_H, 'generator_sources': source_files,
             'parent_source_stage': parent_stage,
+            'sqlite_sidecar_resolution': inheritance.get('sqlite_sidecar_resolution'),
             'raw_provider_path': str(final_root / 'raw'), 'files': files, 'closure_files': closure_files,
             'closure': closure, 'scope_boundary': {'container': 'EXACT_SEALED_BYTES_INCLUDING_OUTSIDE_ROWS',
                 'consume': 'PER_FOLD_T_T_MINUS_1_MAIN_ANCHOR_3BUFFER_CUTOFF_2026_09_30',
@@ -391,6 +404,7 @@ def materialize(inheritance, root, raw_root, byte_budget, closure=None, *, prepa
         write(root / 'certification_failure.json', {'status': 'FAILED_NO_REUSABLE_CERTIFICATE',
             'error': type(exc).__name__, 'message': str(exc), 'completed_files': files,
             'current_source': current_source,
+            'sqlite_sidecar_observations': sidecar_observations,
             'differences': differences, 'never_auto_replace_original_identity': True})
         raise
 

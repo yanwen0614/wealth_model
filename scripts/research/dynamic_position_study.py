@@ -370,6 +370,7 @@ def check_materialized(inheritance, raw_root, codes):
     import stat
 
     from scripts.research.dynamic_source_certify import registry_files
+    from scripts.research.dynamic_sqlite_sidecar import validate_certificate
 
     registry = registry_files(inheritance)
     certificate_path = checked(inheritance['certification'])
@@ -383,6 +384,7 @@ def check_materialized(inheritance, raw_root, codes):
             'missing successful once-only fresh materialization')
     require(certificate['origin_manifest_sha256'] == PREP_SHA and certificate['registry_sha256'] == REGISTRY_SHA,
             'fresh certificate changed original data identity')
+    validate_certificate(inheritance, registry, certificate)
     owner = read(checked(inheritance['certification_owner']))
     require(owner['status'] == 'OWNED_CHILD_EXITED' and type(owner['child_exit_code']) is int and owner['child_exit_code'] == 0 and
             owner['certificate_sha256'] == inheritance['certification']['sha256'] and owner['pid'] > 0 and
