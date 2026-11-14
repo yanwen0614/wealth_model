@@ -1,6 +1,6 @@
 # half_year band10 固定四臂：当前结果索引
 
-观测冻结：**2026-11-14 22:04 +08:00 授权小证据窗口**。十折四臂 producer 采集与逐折独立审计完成；F1 沿原 c5 runtime QG 验收范围闭环，F2–F10 各有完整消费闭项证据。逐折冻结账面经济通过数为 **A/B 各6/10、C/D 各5/10**，均未达到8/10账面计数门；最终 archive reader 的真实 F1 全根、40格汇总与 Pyright 验收仍待验证，未宣告整体 study 验收完成或正式收益达标。本页不代表实时执行状态。
+状态观察窗口：**2026-11-14 23:43 +08:00**；下表金融结果沿22:04冻结证据，未重跑或改判。十折四臂 producer 采集与逐折独立审计完成；F1 沿原 c5 runtime QG 验收范围闭环，F2–F10 各有完整消费闭项证据，F10补充receipt已绑定原consumer和audit。逐折冻结账面经济通过数为 **A/B 各6/10、C/D 各5/10**，均未达到8/10账面计数门；最终 archive reader 的真实 F1 全根、40格汇总与 Pyright 验收仍未通过，不宣告整体 study 验收完成或正式收益达标。本页不代表实时执行状态。
 
 固定研究为十折 × 四臂 **40 格**，每臂分母恒为 **10**；本页逐折经济表已覆盖40格，缺失证据不填 0，不从各折选最佳政策。旧 `9ed3760` namespace 不计新增折。完整性通过、逐折经济计数与最终 reader 验收分别披露。
 
@@ -9,7 +9,7 @@
 共同科学口径：`v2 / half_year / seed42 / band10 / exit600 / cash0 / cap10 / lot100 / core0.1.3 / raw / historical / CA-on / pretax`，**`formal_actual=false`**。A 为默认 target100/500；B 买3/卖1、C 买1/卖2、D 买3/卖2。B/C/D 的 `interval=exit_interval=3`，单位为**交易日**；已有跨日续建、现金预算、整手和成交反馈，不是日内分3批。比较对象为完整固定政策。
 
 - F1 实际执行 `c5bb8e334d9ac0fbca1ff6bb1f9b1943c494c694`，详细结果及身份边界见 [F1 报告](halfyear_four_arm_f1_band10_20261114.md)。
-- F2–F10 执行 H：`7da388071b8d58eeccf1ae281b4f2d7a1c103ea4`；九折四臂执行、独立审计与完整消费均有闭项证据。新 archive consumer `3f02` 属独立 reader 身份，不倒写 F1 c5、辅助6db 或 F2–F10 7da 执行身份。
+- F2–F10 执行 H：`7da388071b8d58eeccf1ae281b4f2d7a1c103ea4`；九折四臂执行、独立审计与完整消费均有闭项证据。archive reader的`3f02`/`a6`/当前`29d17da`均是独立消费身份，不倒写 F1 c5、辅助6db 或 F2–F10 7da 执行身份。
 - plan semantic SHA256：`e687befe7e8dc517343802dd9c50bec89e5a058d4978506e4e93f1793d00dd8b`；exact-file SHA256：`018f2a42da16b439ef7b5957785b1a9576cc5c04adf4b89278d53a28e929d0ad`。
 - 各折 checkpoint/训练身份独立保留；不宣称40格同执行快照或十折训练同 HEAD。政策与引用规则见 [implemented 逐折决策](../agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
 
@@ -33,6 +33,8 @@
 F2–F9 原审计报告及 `ARCHIVE_RECEIPT.json` 的 consumer **PENDING** 是其封存时状态，保持原文；当前闭项由各自独立的 `full_consumer.../RECEIPT.json` 补足。F2 receipt 明示 owner26972 串行消费 F3 GA 与 F2 四臂；F3 receipt 明示 owner26060 串行消费 F4 GA 与 F3 四臂；F4 receipt 明示 owner28700 串行消费 F5 GA 与 F4 四臂；F5 receipt 明示 owner27436 串行消费 F6 GA 与 F5 四臂；F6 receipt 明示 owner27064 串行消费 F7 GA 与 F6 四臂；F7 receipt 明示 owner24376 串行消费 F8 GA 与 F7 四臂；F8 receipt 明示 owner28960 串行消费 F9 GA 与 F8 四臂；F9 receipt 明示 owner29324 串行消费 F10 GA 与 F9 四臂。进程 argv 中的下一折名称不能替代 receipt 的消费范围。
 
 F10 的 `completion.json`、`consumer_owner.json` 与独立审计 `ARCHIVE_RECEIPT.json` 另行绑定 final consumer 原 owner11988/exit0、runtime7596及四臂完整 proof/generation/coverage。独立 raw auditor 内部 PENDING 占位保持不变，外部完成绑定是独立证据层；不将逐折消费等同于新 archive reader 的最终40格验收。
+
+F10 新增 `halfyear_four_arm_f10_full_consumer_7da3880_20261114/RECEIPT.json` 绑定相同11988/exit0、四臂全部proof/generation/coverage=true与独立26324/exit0及audit manifest；原final consumer与audit seal不回写。此receipt明确 `study_complete_claimed=false`、`formal_actual=false`。
 
 ## 逐臂经济结果
 
@@ -122,6 +124,7 @@ F1 数据来源为既有 F1 报告“四臂全部结果”；F2–F10 来自下�
 | F9 consumer | `halfyear_four_arm_f9_full_consumer_7da3880_20261114` | `RECEIPT.json`，状态 `FULL_CONSUMER_REAL_OWNER_EXIT0` |
 | F10 audit | `halfyear_four_arm_f10_abcd_7da3880_audit_20261114` | `F10_ABCD_REPORT.md`、`ARCHIVE_RECEIPT.json`、`MANIFEST.json`；外部 final consumer 完成已绑定 |
 | F10 final consumer | `halfyear_four_arm_f10_final_consumer_7da3880_20261114` | `completion.json`、`consumer_owner.json`、`F10_original_owner.json`、`F10_four_consumed.json`、`MANIFEST.json` |
+| F10 consumer补充绑定 | `halfyear_four_arm_f10_full_consumer_7da3880_20261114` | `RECEIPT.json`、`MANIFEST.json`；不修改上述两根原seal |
 | F4 BCD stagecopy | `halfyear_four_arm_f4_bcd_7da3880_20261114` | `PRESERVATION.json`，记录 `COPIED_HASH_VERIFIED`；仅为保全索引，不替代独立 audit 或 full consumer |
 
 F10 final consumer 永久根的 `completion.json` 记录原 producer2260/exit0、manifest 及 `F10_FINAL_DRAIN_REAL_OWNER_EXIT0`；`consumer_owner.json` 记录11988/exit0，`F10_four_consumed.json` 记录 F10/H/plan 与 `complete_consumer_proof_verified=true`。其 consumer 清单与独立 audit 清单分别保留，不能混称同一 manifest。F4 stagecopy 仅为保全索引，不替代独立核验。
@@ -156,6 +159,8 @@ F9 consumer receipt 对应绑定 audit `MANIFEST.json` SHA256 `27b4a4999484d549a
 
 F10 audit `MANIFEST.json` SHA256 为 `132b341a9c22ac3ae96254bc62331851d4a05710fd377620ebf1f33ea9967fe8`；其 `ARCHIVE_RECEIPT.json` 以 `COMPLETED_EXTERNAL_CONSUMER_EVIDENCE_BOUND` 绑定 final consumer 侧录与真实退出，区别于 auditor 内部保留的 PENDING 占位。
 
+F10补充 `RECEIPT.json` SHA256：`bf8c622dee9369d0f1c87a94027ff947505fc3f4634e1a28e662828019f70d2b`；其 `MANIFEST.json` SHA256：`b79743fb9f98386aa776c61a6b29eb33d0b854cae1791c98cf84ff6db0c5305b`。三种清单身份（原consumer、audit、新补充）分别保留。
+
 ## 证据局限与后续方向
 
 F1 旧 c5 与 F2–F10 的 row-post、pre+post、daily 三 scope 观测并集峰值均10、超限均0，只证明已保存观测状态。G-C 市场场景覆盖仍 **NOT_VERIFIED**，既不算场景通过，也不算经济失败。
@@ -164,8 +169,10 @@ F1 旧 c5 与 F2–F10 的 row-post、pre+post、daily 三 scope 观测并集峰
 
 [F10 独立报告](D:/code/cnn_evidence/halfyear_four_arm_f10_abcd_7da3880_audit_20261114/F10_ABCD_REPORT.md)中 C/D 的 G-C 观察均为空，四市场场景各 `observed_true=0 / unknown=0 / NOT_VERIFIED`；不继承 F9 的事件或 unknown1。F10 A/B/C/D 的 raw=store rows 分别142/188/160/197，实际 fills 分别136/170/157/185，orders 分别142/188/160/197，行数不等于实际成交数。
 
-最终 archive reader 的40格 study 验收仍待完成。F1 原 c5 验收不重开；新 consumer `3f02` 的旧绝对路径归档兼容已有代码及 tiny 检查通过信息，但真实 F1 全根消费、40格 archive summary/proof 与 Pyright 仍在验证、截至本窗口 **UNVERIFIED**。逐折采集/审计/消费已闭项不等于该层通过，不能据此宣告整体 study 验收完成；执行 H/plan 保持不变。
+最终 archive reader 的40格 study 验收仍待完成。原`3f02`类型检查失败与`a6`真实F1 child12040/exit1证据保留；该次F1失败在`read_bound_reports`后的consumer源码身份校验，将第三方relative `_ops.py`当作root源码hash，未改producer金融结果，也不重开F1原c5验收。当前reader `29d17da`身份修复获CODE/TINY PASS，真实F1运行中；截至本窗口真实F1全根、40格archive summary/proof与Pyright整体验收仍 **UNVERIFIED**，不能把tiny通过当真实全根通过。执行 H/plan 保持不变。
+
+本页所在 `integrate/validated-components-20261114`（起点`8acf6ec`）是待审整合候选，尚无组合运行验证；冻结main仍为`7da3880`。因果probe运行证据绑定`9e52acb`，[探针说明](causal_boundary_probe.md)仅覆盖合成F80边界/故障灵敏度，历史十折IO、完整源PIT、真实source/context闭环及逐位重训未关闭；税务foundation运行证据绑定`52636b1`，[有限验收范围](../../backtest/cnn_adapter/tax_ledger/README.md)不含父包门面、生产runner/core cash/debit与完整税务规则。组件单独通过不能代替组合验收或正式税后能力。
 
 core0.1.3 Parquet 只持久化15个经济字段；episode/order/fill/sequence 四 IDs 在 raw↔ledger 另行核对，Parquet 身份持久化仍 **NOT_PERSISTED**。正式税后资金预算、源数据 PIT、跨折 carry、稳定性和归零敏感性均未由此关闭；F8 冻结账面已独立重算，但退市归零敏感性仍未核验。已消费历史窗口上的开发比较不构成干净样本外验证，不改既有 half_year 主档账面6/10、归零5/10结论。
 
-[动态仓位管理与自适应执行](../agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仅为 **proposed 后续方向**，未实现或运行；当前固定政策与计划保持不变。
+[动态仓位管理与自适应执行](../agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍为 **proposed 后续方向**；独立实现树的设计审查已通过、编码获授权，尚无实测结果，本整合候选未接入该政策。原提案字节与当前固定政策、计划保持不变。
