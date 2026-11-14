@@ -10,6 +10,7 @@ Windows producer 的 generation 根目录经 path_key 规范为小写盘符，un
 
 ## Decision
 
+- 本规则约束 live 路径。已删原工作树的封存读取使用独立的[显式 archive consumer](../feature/2026-11-14-four-arm-archive-consumer.md)，不授权跨 H live G-A 复用。
 - [逐折完整证明](../feature/2026-11-14-four-arm-folds.md)中的 union 核验先检查 manifest 对实际 ledger 和 union 文件的 SHA 绑定。
 - 两份 union 的 ledger 字段必须是非空绝对路径，resolve 后指向该 ledger，且 samefile 确认相同文件身份。
   不接受同名、同内容的其他路径；POSIX 使用原生路径语义，不折叠大小写。

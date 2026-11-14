@@ -26,14 +26,15 @@ def capture_outcome(outcome, payload, folder):
     write_json(folder / 'capture_identity.json', {'snapshots': len(snapshots), 'source': 'outcome.account_snapshots'})
 
 
-def read_bound_reports(plan, references, *, visited=frozenset()):
+def read_bound_reports(plan, references, *, visited=frozenset(), archive=None):
     """Read only pinned full generations. Absent nodes remain absent in the summary."""
     study.validate_plan(plan)
     study.require(set(references) <= {f'{f}:{a}' for f in study.FOLDS for a in study.ARMS}, 'unknown report ref')
     reports, bindings = {}, {}
     for node, reference in references.items():
         fold, arm = node.split(':')
-        root = Path(reference['root']).resolve(strict=True)
+        root = (archive.reference_root(reference, fold, arm) if archive is not None
+                else Path(reference['root']).resolve(strict=True))
         marker = (node, str(root))
         study.require(marker not in visited, 'cyclic report reference')
         allowed = {plan['nodes'][node]['generation']}
@@ -53,6 +54,8 @@ def read_bound_reports(plan, references, *, visited=frozenset()):
                     f'{arm}_report.json', f'{arm}_union.json', f'{arm}/ledger.jsonl',
                     f'{arm}/nav.jsonl', f'{arm}/trades_raw.jsonl', f'{arm}/orders.jsonl', f'{arm}/run.json'}
         is_gate1 = fold != 'F1' and root.name == plan['nodes'][fold + ':G-A']['generation']
+        if archive is not None:
+            archive.require_role(root, 'gate1' if is_gate1 else 'four_arm')
         required |= required_files(arm, gate1=is_gate1)
         if fold == 'F1':
             required.discard('study_plan.json')
@@ -63,7 +66,8 @@ def read_bound_reports(plan, references, *, visited=frozenset()):
         # A reused from G-A is linked by a separately pinned immutable reference, never copied.
         if arm == 'A' and 'A_reference.json' in entries:
             linked = study.read_json(root / 'A_reference.json')
-            child_reports, child_bindings = read_bound_reports(plan, {node: linked}, visited=visited | {marker})
+            child_reports, child_bindings = read_bound_reports(
+                plan, {node: linked}, visited=visited | {marker}, archive=archive)
             reports.update(child_reports)
             bindings.update(child_bindings)
             continue
@@ -92,14 +96,14 @@ def read_bound_reports(plan, references, *, visited=frozenset()):
         if fold == 'F1':
             relations = verify_f1_coverage(plan, root, reference['manifest_sha256'], code)
         elif is_gate1:
-            _, _, source_saved = verify_gate1(plan, fold, reference, code)
+            _, _, source_saved = verify_gate1(plan, fold, reference, code, archive=archive)
             relations = source_saved['verified_source_relations']
         else:
             relations = verify_contract(plan, fold, arm, root, code, identity)
             dependency = study.read_json(root / 'gate1_reference.json')
             study.require(dependency['fold'] == fold and dependency['plan_sha256'] == plan['plan_sha256'],
                           'wrong per-fold G-A dependency')
-            _, _, saved_gate = verify_gate1(plan, fold, dependency, code)
+            _, _, saved_gate = verify_gate1(plan, fold, dependency, code, archive=archive)
             study.require(contexts[arm] == saved_gate['execution_context.json']['A'], 'G-A consumed context differs')
         expected = plan['descriptor']['inputs'][fold]['artifacts']
         actual = {str(Path(k).resolve()).casefold(): v for k, v in identity['hashes'].items()}
@@ -122,7 +126,7 @@ def read_bound_reports(plan, references, *, visited=frozenset()):
                             'statuses': dict(Counter(o['status'] for o in orders))}
         report['union'] = study.read_json(root / f'{arm}_union.json')
         runtime = study.read_json(root / 'runtime_identity.json').get(arm, {})
-        report.update(verify_raw(root, arm, identity, contexts[arm], runtime=runtime))
+        report.update(verify_raw(root, arm, identity, contexts[arm], runtime=runtime, archive=archive))
         verified_metrics = verify_report_totals(root, arm, report, identity, contexts[arm], plan=plan)
         report['declared_metrics'] = {k: report[k] for k in verified_metrics}
         report.update(verified_metrics)
