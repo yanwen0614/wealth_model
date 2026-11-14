@@ -31,11 +31,36 @@ def source_names(head):
         raise InputBlocked('approved frozen Git H unavailable') from exc
     names = {name for name in files if name.endswith('.py') and
              (name.startswith('backtest/cnn_adapter/') or name.count('/') == 1 or name.endswith('/__init__.py'))}
+    names.add('data/schema.py')
     names.update('scripts/research/' + name + '.py' for name in ('dynamic_position_consume', 'dynamic_position_study',
         'dynamic_position_run', 'dynamic_position_artifacts', 'dynamic_source_certify', 'dynamic_context_prepare',
         'dynamic_evidence_contracts', 'dynamic_account_checks', 'dynamic_old_a', 'walkforward_folds_v2',
         'walkforward_eval', 'walkforward_actions', 'c3_union_from_ledger', 'halfyear_cpu_contract'))
     return tuple(sorted(names))
+
+
+def preload_schema():
+    """载入真实data.schema源码，避免非训练入口执行data包的训练重导出。"""
+    import importlib.util
+    import sys
+
+    from scripts.research.dynamic_position_study import InputBlocked, require
+
+    path = ROOT / 'data/schema.py'
+    existing = sys.modules.get('data.schema')
+    if existing is not None:
+        require(Path(existing.__file__).resolve() == path.resolve(), 'schema was loaded from another tree')
+        return
+    spec = importlib.util.spec_from_file_location('data.schema', path)
+    if spec is None or spec.loader is None:
+        raise InputBlocked('real schema module unavailable')
+    module = importlib.util.module_from_spec(spec)
+    sys.modules['data.schema'] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop('data.schema', None)
+        raise
 
 
 def approved_manifest(reference, role):

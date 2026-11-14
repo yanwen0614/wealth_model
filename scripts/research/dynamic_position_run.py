@@ -67,6 +67,9 @@ def load_states(path, spec, seal):
 
 
 def execute(spec, out, plan, node, reviewed_sha):
+    from scripts.research.dynamic_evidence_contracts import preload_schema
+
+    preload_schema()
     import backtest_core
     from backtest_core.contracts.config import CostConfig, ExecutionConfig
     from backtest_core.contracts.enums import Side

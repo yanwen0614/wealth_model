@@ -606,6 +606,10 @@ def main(argv=None):
 def bootstrap_descriptor(value):
     import subprocess
 
+    from scripts.research.dynamic_evidence_contracts import preload_schema
+
+    preload_schema()
+
     import backtest_core
     from backtest_core.contracts.config import CostConfig
 

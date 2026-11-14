@@ -52,6 +52,10 @@ def install(root):
     import pandas as pd
     import pyarrow.parquet as pq
 
+    from scripts.research.dynamic_evidence_contracts import preload_schema
+
+    preload_schema()
+
     np.load = wrap(np.load)
     pd.read_parquet = wrap(pd.read_parquet)
     pq.read_table = wrap(pq.read_table)

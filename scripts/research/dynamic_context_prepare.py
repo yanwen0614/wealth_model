@@ -157,6 +157,9 @@ def prepared_spec(fold, artifacts, curve, benchmark, raw_root, inheritance, gene
 
 
 def prepare_fold(recipe, stage, fold, out, approval_ref, parent_stage_ref):
+    from scripts.research.dynamic_evidence_contracts import preload_schema
+
+    preload_schema()
     import numpy as np
 
     from backtest.cnn_adapter.ca.raw_execution_states import RawExecutionStateLookup

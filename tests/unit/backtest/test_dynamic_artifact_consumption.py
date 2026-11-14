@@ -125,6 +125,7 @@ class TestFiniteArtifactConsumption(unittest.TestCase):
     def test_anchor_nonempty_assets_rejected(self):
         snapshots = consumer.rows(self.root / 'all_snapshots.jsonl')
         snapshots[0]['cash'] -= 1
+        snapshots[0]['available_cash'] -= 1
         snapshots[0]['nav'] -= 1
         (self.root / 'all_snapshots.jsonl').unlink()
         write_rows(self.root / 'all_snapshots.jsonl', snapshots)

@@ -30,6 +30,9 @@ def old_payloads(anchor):
 
 
 def reconstruct(recipe, inheritance, fold, out, approval_ref):
+    from scripts.research.dynamic_evidence_contracts import preload_schema
+
+    preload_schema()
     import numpy as np
     from backtest_core.contracts.config import CostConfig
 
