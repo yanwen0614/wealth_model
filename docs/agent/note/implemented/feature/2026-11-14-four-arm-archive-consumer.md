@@ -32,15 +32,22 @@ resolver 显式沿 report、A_reference、G-A、raw proof 传递。recomputed un
 源码 Git blob、F1 专用 pin、原 study plan、ResultStore、NAV/trade/intent、费用、股息和基准的既有校验继续执行。
 输出分别列 consumer H、已加载源码 SHA、resolver 版本、输入 pins 和各 producer H/manifest，不声称同执行快照。
 
+consumer source 身份只采集模块静态属性中声明的绝对路径、实际位于本树的 Python 源文件 SHA。
+静态属性读取不执行动态 `__getattr__`；外部相对路径在 resolve 之前排除，排除范围显式输出。
+`scripts`/`backtest` 的注册名或模块名任一命中项目命名空间，都必须有本树绝对 Python 源文件；
+相对路径、缺 source、错树均拒绝。其他模块的绝对本树 Python 文件仍完整纳入，实际本树文件缺失同样拒绝。
+此清单不包含外部依赖锁定，`dependency_reproducibility_claimed=false`；proof 前后仍逐项核对已加载本树 SHA。
+
 ## Alternatives considered
 
 - 重建旧目录或 junction 使 samefile 通过：不能证明原来源，拒绝。
 - 删除 source 校验、用 basename/SHA 搜索任意 ledger：会丢失 generation/arm 来源角色，拒绝。
 - 重签旧 manifest 或改旧 union：破坏原 producer 身份，拒绝。
 - 放宽 live G-A 源码/plan 匹配：与只读封存角色无关，拒绝。
+- 忽略全部 FileNotFound：会掩盖实际本树 source 缺失；仅排除静态来源不属于本树绝对 Python 文件的外部模块。
 
 ## Consequences
 
 完整声明的封存副本可以迁移根目录，封存 source_map 与原 manifest 保持原字节。
 小夹具只证明路径、绑定、递归进入点和缺证据仍不完整；不能替代真实全根金融 proof。
-真实 F1 归档全根及最终 40 格 summary 尚未执行，状态为 UNVERIFIED，需主会话资源窗口验收。
+真实 F1 归档全根及最终 40 格 summary 尚未完成验收，状态为 UNVERIFIED；身份夹具不替代真实重算。

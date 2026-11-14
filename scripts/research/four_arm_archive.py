@@ -1,5 +1,6 @@
 """Read sealed producer generations and write a separately identified consumer summary."""
 import argparse
+import inspect
 import json
 import re
 import subprocess
@@ -12,21 +13,37 @@ from scripts.research.four_arm_reports import read_bound_reports
 
 
 def consumer_identity():
+    """Fingerprint static absolute local Python sources, not an external dependency lock."""
     root = Path(__file__).resolve().parents[2]
     def git(*args):
         return subprocess.run(['git', *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
-    sources = {}
-    for module in tuple(sys.modules.values()):
-        filename = getattr(module, '__file__', None)
-        if filename and str(filename).endswith('.py'):
-            path = Path(filename).resolve()
-            name = getattr(module, '__name__', '')
-            if name in ('scripts', 'backtest') or name.startswith(('scripts.', 'backtest.')):
-                study.require(path.is_relative_to(root), 'archive consumer project module loaded from another tree: ' + name)
-            if path.is_relative_to(root):
-                sources[path.relative_to(root).as_posix()] = study.sha(path)
+    sources, exclusions = {}, {}
+    for key, module in tuple(sys.modules.items()):
+        names = (key, inspect.getattr_static(module, '__name__', ''))
+        project = any(isinstance(name, str) and (name in ('scripts', 'backtest') or
+                      name.startswith(('scripts.', 'backtest.'))) for name in names)
+        filename = inspect.getattr_static(module, '__file__', None)
+        is_path = isinstance(filename, (str, Path))
+        study.require(not project or is_path, 'archive consumer project module lacks static source: ' + key)
+        if not is_path:
+            exclusions[key] = {'reason': 'no_static_python_source'}
+            continue
+        candidate = Path(filename)
+        study.require(not project or candidate.is_absolute(), 'archive consumer project source must be absolute: ' + key)
+        if not candidate.is_absolute():
+            exclusions[key] = {'reason': 'relative_file', 'declared_file': str(filename)}
+            continue
+        path = candidate.resolve()
+        if project:
+            study.require(path.is_relative_to(root), 'archive consumer project module loaded from another tree: ' + key)
+        study.require(not project or path.suffix.lower() == '.py', 'archive consumer project module lacks Python source: ' + key)
+        if path.suffix.lower() == '.py' and path.is_relative_to(root):
+            study.require(path.is_file(), 'archive consumer local source missing: ' + key)
+            sources[path.relative_to(root).as_posix()] = study.sha(path)
     return {'consumer_head': git('rev-parse', 'HEAD'), 'consumer_dirty': bool(git('status', '--porcelain')),
-            'loaded_source_sha256': sources, 'resolver_version': VERSION}
+            'loaded_source_sha256': sources, 'resolver_version': VERSION,
+            'external_source_exclusions': exclusions, 'dependency_reproducibility_claimed': False,
+            'loaded_source_scope': 'static_absolute_python_sources_under_consumer_root'}
 
 
 def summarize_archive(source):
