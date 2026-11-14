@@ -37,6 +37,9 @@ K3为primary，K2/K4仅改变确认期。每组分母10，经济失败保留并�
 
 仅复制required源。存在会影响数据库读取的旧WAL/journal时，需要先明确必要依赖，不能静默丢弃。
 `--prepare-recipe`先认证父源并产生受控本地staging，再以真实Popen串行运行十折`dynamic_context_prepare`，最后绑定完整closure原子发布。
+source-first通过固定SHA的parent-stage逐角色核对旧inventory原路径/expected SHA、确定的seed目标路径及副本actual SHA/readonly stat。
+prepared与context seal必须绑定同一stage；最终训练载荷同时保留旧`original_path`及实际`stream_source_path`，供发布后的原身份核验。
+直接`--closure`仍要求训练载荷位于旧inventory原路径，不接受只有内容SHA相同的任意副本。
 也可输入已完整封存的十折`dynamic_certification_closure_v1`；空closure不得发布COMPLETE。
 新的states/CA或裁剪文件有独立SHA和父来源，不能沿用原文件SHA。
 

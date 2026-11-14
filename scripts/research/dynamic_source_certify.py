@@ -96,7 +96,7 @@ def destination(root, original, raw_root):
     return root / 'sources' / hashlib.sha256(original.encode()).hexdigest() / ntpath.basename(original)
 
 
-def closure_references(closure):
+def closure_references(closure, *, parent_stage=None):
     study.require(closure['schema'] == 'dynamic_certification_closure_v1' and
                   set(closure['folds']) == set(study.FOLDS), 'certification needs all ten actual input closures')
     study.require(closure['training_inventory']['manifest']['sha256'] == study.INPUT_MANIFEST_SHA and
@@ -106,22 +106,48 @@ def closure_references(closure):
     manifest = study.read(study.checked(closure['training_inventory']['manifest']))
     study.require(any(row['path'] == 'inventory.json' and row['sha256'] == study.INPUT_INVENTORY_SHA
                       for row in manifest['files']), 'fifty-input inventory unsealed')
+    stage = None
+    stage_paths = {}
+    if parent_stage is not None:
+        stage = study.read(study.checked(parent_stage))
+        base = Path(stage['generation_root']).absolute()
+        study.require(stage['status'] == 'PARENT_BYTES_CERTIFIED_NOT_COMPLETE' and
+                      stage['registry_sha256'] == study.REGISTRY_SHA and
+                      Path(parent_stage['path']).absolute() == base / 'parent_source_stage.json' and
+                      set(stage['artifacts']) == set(study.FOLDS), 'closure parent stage identity differs')
+        stage_paths = study.validate_closure_paths(base, stage['payloads'])
     result = {}
     aliases = {'predictions': 'preds', 'metadata': 'meta', 'config': 'config', 'run_identity': 'identity'}
     for fold, value in closure['folds'].items():
         prepared = study.read(study.checked(value))
         study.require(prepared['fold'] == fold and prepared['windows'] == study.windows(fold), 'closure fold windows drift')
-        study.validate_training(prepared, verify_large=False)
-        study.verify_context(prepared)
         study.require(prepared['benchmark']['reference']['sha256'] == study.HS300_REF_SHA and
                       prepared['benchmark']['snapshot']['sha256'] == study.HS300_SHA, 'closure benchmark changed')
         result[fold + '/prepared'] = value
         for key, suffix in aliases.items():
             ref = prepared['artifacts'][key]
             expected = inventory[fold + '/' + suffix]
-            study.require(ref['sha256'] == expected['sha256'] and
-                          Path(ref['path']).resolve() == Path(expected['canonical_path']).resolve(), 'closure input anchor differs')
-            result[fold + '/' + key] = ref
+            anchored = {'path': ref['path'], 'sha256': ref['sha256']}
+            study.require(ref['sha256'] == expected['sha256'], 'closure input anchor differs')
+            if stage is None:
+                study.require(Path(ref['path']).resolve() == Path(expected['canonical_path']).resolve(),
+                              'closure input anchor differs')
+            else:
+                name = 'seed/' + fold + '/' + key
+                witness = stage['payloads'][name]
+                target = Path(stage['generation_root']) / 'seed/context' / (fold + '/' + key + Path(expected['canonical_path']).suffix)
+                study.require(set(stage['artifacts'][fold]) == set(study.ARTIFACTS) and
+                              stage['artifacts'][fold][key] == ref and
+                              Path(ref['path']).resolve() == stage_paths[name] == target.resolve() and
+                              Path(witness['original_path']) == Path(expected['canonical_path']) and
+                              witness['expected_sha256'] == witness['actual_sha256'] == ref['sha256'],
+                              'closure parent-stage role/path/SHA anchor differs')
+                anchored['inventory_original_path'] = expected['canonical_path']
+            result[fold + '/' + key] = anchored
+        study.validate_training(prepared, verify_large=False)
+        _, seal = study.verify_context(prepared)
+        if stage is not None:
+            study.require(seal['parent_source_stage'] == parent_stage, 'closure context used another parent stage')
         for key in ('states', 'actions', 'actions_history', 'context_seal', 'benchmark_curve'):
             result[fold + '/' + key] = prepared[key]
         result[fold + '/context_generator'] = prepared['context_generator']
@@ -162,7 +188,8 @@ def copy_closure(references, root, final_root, *, expected_stats=None, byte_budg
         study.require(actual == ref['sha256'], f'closure content mismatch {name}: expected {ref["sha256"]}, actual {actual}')
         study.require(study.sha(target) == actual, 'closure local bytes differ')
         target.chmod(stat.S_IREAD)
-        copied[name] = {'original_path': str(source_path.resolve()), 'expected_sha256': ref['sha256'],
+        copied[name] = {'original_path': ref.get('inventory_original_path', str(source_path.resolve())),
+            'stream_source_path': str(source_path.resolve()), 'expected_sha256': ref['sha256'],
             'actual_sha256': actual, 'relative_path': target.relative_to(root).as_posix(),
             'certified_path': str(final_root / target.relative_to(root)), 'certified_stat': study.file_stat(target),
             'source_before': before, 'source_after': before, 'bytes': before['size'],
@@ -229,7 +256,7 @@ def prepare_after_parent_copy(recipe, recipe_ref, root, final_root, files, seeds
     stage_ref = reference(stage_path)
     closure = prepare_all(recipe_ref, stage_ref, root / 'prepared_native')
     return closure, {'path': str(final_root / stage_path.name), 'sha256': stage_ref['sha256'],
-                     'stat': study.file_stat(stage_path)}
+                      'stat': study.file_stat(stage_path)}, stage_ref
 
 
 def materialize(inheritance, root, raw_root, byte_budget, closure=None, *, prepare_recipe=None):
@@ -322,9 +349,9 @@ def materialize(inheritance, root, raw_root, byte_budget, closure=None, *, prepa
         parent_stage = None
         if recipe:
             seed_bytes = sum(value['size'] for value in extra_before.values())
-            closure, parent_stage = prepare_after_parent_copy(recipe, recipe_ref, root, final_root, files,
+            closure, parent_stage, stage_ref = prepare_after_parent_copy(recipe, recipe_ref, root, final_root, files,
                 extra, input_artifacts, extra_before, byte_budget - source_bytes)
-            extra = closure_references(closure)
+            extra = closure_references(closure, parent_stage=stage_ref)
             extra_before = {key: study.file_stat(ref['path']) for key, ref in extra.items()}
             copied_bytes = source_bytes + seed_bytes
             remaining = byte_budget - copied_bytes
