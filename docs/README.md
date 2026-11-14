@@ -15,6 +15,8 @@
 
 band10四臂的单折泛化、固定十折计划及只读40格汇总见[逐折执行决策](agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
 
+下一阶段[动态仓位管理与自适应执行提案](agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)为proposed，尚未实现或运行；固定四臂继续作为基线。
+
 half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026-11-13-halfyear-seed-study.md)：
 固定三 seed 与十折，计划与集成工具可用，研究任务未执行，多父账户消费门尚未完成。
 
