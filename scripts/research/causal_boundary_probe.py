@@ -16,6 +16,7 @@ from scripts.research.causal_probe.contracts import (
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, help="New local tmp/causal_probe_<generation>")
+    parser.add_argument("--expected-head", required=True, help="Explicit frozen CNN commit, full 40-character SHA")
     parser.add_argument("--execute", action="store_true", help="Requires the allocated serial resource window")
     parser.add_argument("--owner", action="store_true", help="Hold real child processes and publish receipts")
     parser.add_argument("--case", choices=(*CASES, "prepare", "announcements"))
@@ -40,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         from scripts.research.causal_probe.provenance import verify_sources
 
-        verify_sources(out)
+        verify_sources(out, args.expected_head)
         if args.case == "prepare":
             from scripts.research.causal_probe.fixtures import prepare_inputs
             from scripts.research.causal_probe.quant_source import freeze_quant
@@ -55,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
             from scripts.research.causal_probe.cases import run_case
 
             run_case(out, args.case, report)
-        verify_sources(out)
+        verify_sources(out, args.expected_head)
         report["status"], code = "PASS", 0
         if args.case == "announcements" and report["announcements"]["status"] == "BLOCKED":
             report["status"] = "BLOCKED"

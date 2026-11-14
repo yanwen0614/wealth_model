@@ -11,7 +11,9 @@ Status: implemented — 探针代码已落地；运行验证及独立审查尚�
 
 探针保留真实 seq60/H10/F1 日期和52 raw→F80接口，分层记录 row-group 解码、
 过滤行、特征窗口、标签价格及 excess 参与集合。实际 F80 检查使用未修改的
-`ParquetDataset` 和 CPU `__getitem__`；不构建模型、优化器或训练循环。
+`ParquetDataset` 和 CPU `__getitem__`；首/中/尾样本核特征窗口转置、末日类别及clip后超额标签的绑定，
+不构建模型、优化器或训练循环。owner/启动器接收显式expected HEAD，拒绝源码范围未提交差异，
+并持续核对HEAD、实际源码SHA和快照；expected值由运行配置提供，源码不硬编码自身提交。
 
 oracle 使用独立逐行列表、明确59条历史上限和价格依赖，不调用生产 cutoff/timefilter。
 完整键集比较避免只在幸存交集上发现一致。context58、end 后多一行和私有 raw 特征

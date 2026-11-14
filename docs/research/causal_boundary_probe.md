@@ -1,6 +1,6 @@
 # 本地小切片因果边界探针
 
-状态：**实现已写入，未运行；定向测试、lint、typecheck、独立审查均未验证。**
+状态：**探针及定向测试未运行；14个Python文件的静态语法编译和scoped ruff通过；typecheck与当前提交的独立审查未验证。**
 本工具不提供历史十折因果性、完整源 PIT 或逐位可重训认证。
 决策理由见 [Agent Note](../agent/note/implemented/testing/2026-11-14-causal-boundary-probe.md)。
 
@@ -13,6 +13,7 @@
 - 日期：train 2019-10-01～2020-03-31；val 2020-04-01～2020-09-30；test 2020-10-01～2021-03-31。
 - seq60/H10/relative/excess；cs16+mkt11+共享 mask，真实 `ParquetDataset` 输出F80。
 - cache关闭、无窗口采样、无黑名单、无 scaler 文件、CPU `__getitem__`，不构建 DataLoader/模型。
+- 首/中/尾三个实际样本核x等组窗口转置、y等末日discrete、ret等float32的clip±0.5后excess。
 
 独立 oracle 逐行选 start 前最后59条有效历史行，窗口及标签用价均有完整键集。
 训练窗的完整文件、未来污染副本和物理截断副本应产生相同窗口、F80及有效标签。
@@ -36,7 +37,7 @@
 
 当前处于代码准备状态；仅在主会话明确给出的串行资源窗口执行。
 使用既有主仓 `.venv/Scripts/python.exe`，不安装/更新环境。
-owner 入口为 `python -B -m scripts.research.causal_boundary_probe --owner --execute --out <generation>`。
+owner 入口为 `python -B -m scripts.research.causal_boundary_probe --owner --execute --expected-head <冻结完整SHA> --out <generation>`。
 `<generation>` 必须是本工作树 `tmp/causal_probe_<唯一名称>` 的新目录。
 可选追加 `--quant-repo <本地目录> --quant-commit <40位SHA>`；无远端 Git 操作。
 
@@ -48,7 +49,10 @@ owner 入口为 `python -B -m scripts.research.causal_boundary_probe --owner --e
 
 输入来源固定为本工具自产夹具；不接受生产 parquet/checkpoint/SQL/缓存路径参数。
 读取限制属于工具接口及 reader 路径校验，不等于操作系统沙箱保证。
-源码和原始四份 fixture 在消费后重新核SHA，输出 `OWNER_REPORT.json`、`MANIFEST.json`。
+owner/私有启动器要求显式expected HEAD；owner及每个worker持续核HEAD，并拒绝source scope
+内staged/unstaged/untracked差异。实际源码SHA及快照继续消费前后核验，输出 `OWNER_REPORT.json`、`MANIFEST.json`。
+source scope包括data/training/config/train.py、脚本包入口、本probe代码及定向测试，不要求无关文档无改动。
+原始四份fixture在消费后重新核SHA。
 公告stage缺失时明确 `all_declared_stages_passed=false`，不能报全范围探针通过。
 
 验证选择限本工具的正负stage、`tests.unit.scripts.test_causal_boundary_probe` 及新增文件静态检查。

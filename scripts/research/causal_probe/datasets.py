@@ -59,6 +59,8 @@ def inspect_dataset(ds, frame, span: tuple[str, str]) -> dict:
 
 
 def build(path: Path, frame, span, role, allowed, trace, *, fault="none", scaler=None):
+    import numpy as np
+
     import data.dataset
     import data.reader
     from data.dataset import ParquetDataset
@@ -73,8 +75,18 @@ def build(path: Path, frame, span, role, allowed, trace, *, fault="none", scaler
     trace["feature_and_label_dependencies"] = inspect_dataset(dataset, frame, span)
     # Exercise the actual Dataset tensor boundary without constructing a model/loader.
     for index in sorted({0, len(dataset) // 2, len(dataset) - 1}):
-        x, _y, _ret = dataset[index]
+        x, y, ret = dataset[index]
         require(tuple(x.shape) == (80, 60) and x.device.type == "cpu" and str(x.dtype) == "torch.float32",
                 "tensor_boundary", str(index))
+        code, start = dataset.index[index]
+        group = dataset.groups[code]
+        pos = start + SEQ - 1
+        expected_x = group["features"][start:start + SEQ].T.astype(np.float32)
+        require(np.array_equal(x.numpy(), expected_x), "tensor_feature_binding", str(index))
+        require(int(y.item()) == int(group["discrete"][pos]), "tensor_class_binding", str(index))
+        expected_ret = float(np.float32(np.clip(float(group["future_ret"][pos]), -0.5, 0.5)))
+        require(float(ret.item()) == expected_ret, "tensor_return_binding", str(index))
     trace["tensor_samples_checked"] = sorted({0, len(dataset) // 2, len(dataset) - 1})
+    trace["tensor_values_checked"] = ["x=group_window_transpose_float32", "y=last_day_discrete",
+                                      "ret=float32(clip(last_day_excess,-0.5,0.5))"]
     return dataset

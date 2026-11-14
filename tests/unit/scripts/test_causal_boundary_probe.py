@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from scripts.research.causal_probe.contracts import FAULT_RULES, ProbeViolation, require
 from scripts.research.causal_probe.oracle import day, expected_windows, select_rows
+from scripts.research.causal_probe.provenance import frozen_head
 
 
 def rows(count=150, code="A"):
@@ -73,6 +75,25 @@ class TestFaultOutcomeContract(unittest.TestCase):
         with self.assertRaises(ProbeViolation) as caught:
             require(False, "unrelated_error", "not a sensitivity pass")
         self.assertNotEqual(caught.exception.rule, FAULT_RULES["context58"])
+
+
+class TestFrozenSourceIdentity(unittest.TestCase):
+    def test_explicit_head_and_clean_scope_accepted(self):
+        head = "a" * 40
+        with patch("scripts.research.causal_probe.provenance.git", side_effect=[head.encode(), b""]):
+            self.assertEqual(frozen_head(head), head)
+
+    def test_other_head_rejected(self):
+        with patch("scripts.research.causal_probe.provenance.git", return_value=b"b" * 40):
+            with self.assertRaises(ProbeViolation) as caught:
+                frozen_head("a" * 40)
+        self.assertEqual(caught.exception.rule, "expected_head")
+
+    def test_uncommitted_source_scope_rejected(self):
+        with patch("scripts.research.causal_probe.provenance.git", side_effect=[b"a" * 40, b" M data/reader.py\n"]):
+            with self.assertRaises(ProbeViolation) as caught:
+                frozen_head("a" * 40)
+        self.assertEqual(caught.exception.rule, "source_scope_dirty")
 
 
 if __name__ == "__main__":

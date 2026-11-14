@@ -9,10 +9,11 @@ import time
 from datetime import UTC, datetime
 
 from .contracts import CASES, ROOT, digest, output_path, require, write_json
-from .provenance import manifest, snapshot, verify_sources
+from .provenance import frozen_head, manifest, snapshot, verify_sources
 
 
 def run_owner(args) -> int:
+    frozen_head(args.expected_head)
     out = output_path(args.out)
     require(not out.exists(), "generation_exists", str(out))
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -24,14 +25,14 @@ def run_owner(args) -> int:
               "trace_boundary": "application-level row-group decode and logical dependencies; no OS syscall claim"}
     exit_code = 1
     try:
-        report["source"] = snapshot(out)
+        report["source"] = snapshot(out, args.expected_head)
         env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1",
                "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
                "OPENBLAS_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1"}
         stages = ["prepare", *CASES, "announcements", "unit"]
         for stage in stages:
             command = [sys.executable, "-B", "-m", "scripts.research.causal_boundary_probe",
-                       "--execute", "--case", stage, "--out", str(out)]
+                       "--execute", "--case", stage, "--out", str(out), "--expected-head", args.expected_head]
             if stage == "prepare":
                 if args.quant_repo:
                     command += ["--quant-repo", args.quant_repo]
@@ -67,7 +68,7 @@ def run_owner(args) -> int:
                 if stage == "announcements":
                     accepted.add("BLOCKED")
                 require(result["status"] in accepted, "child_report", stage)
-            verify_sources(out)
+            verify_sources(out, args.expected_head)
         inputs = json.loads((out / "inputs.json").read_text(encoding="utf-8"))
         for item in inputs.values():
             require(digest(out / item["file"]) == item["sha256"], "input_changed", item["file"])
