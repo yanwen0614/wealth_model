@@ -6,7 +6,7 @@ import sys
 import types
 import unittest
 from collections.abc import Mapping
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,10 +15,14 @@ from backtest_core.contracts.config import ExecutionConfig
 
 from backtest.cnn_adapter import runner
 from backtest.cnn_adapter.ca.corporate_actions import CorporateActionEvent, CorporateActionProvider
+from backtest.cnn_adapter.dynamic_inputs import DynamicInputs
 from backtest.cnn_adapter.dynamic_position import DynamicStrategyFactory
 from tests.unit.backtest.dynamic_fixtures import CODE, DAYS, TinyMarket, inputs
 
 ROOT = Path(__file__).resolve().parents[3]
+FROZEN = '8e7f92a9edc620b226be2a578f14e5fcc2f45d30'
+FROZEN_BLOBS = {'runner': 'e7bc776379e7aeea55a41b127b7afb3e3d74ce71',
+                'execution_audit': '02ad0ebf57b182a0965284cc40b0f6b5f3efe884'}
 
 
 def plain(value):
@@ -37,6 +41,58 @@ def cache(labels=0.0):
     days = DAYS[21:27]
     return {'dates': np.asarray(days, dtype='datetime64[D]'), 'codes': np.asarray([CODE] * len(days)),
             'exp_ret': np.ones(len(days)), 'true_ret': np.full(len(days), labels)}
+
+
+def stable_bytes(outcome):
+    return json.dumps(plain({'trades': outcome.result.trades, 'snapshots': outcome.result.account_snapshots,
+        'orders': outcome.result.order_results, 'metrics': outcome.account_evaluation,
+        'buffer_metrics': outcome.buffer_evaluation, 'config_hash': outcome.config_hash}),
+        sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+
+
+def frozen_modules(testcase):
+    modules = {}
+    for name in ('execution_audit', 'runner'):
+        path = f'backtest/cnn_adapter/{name}.py'
+        blob = subprocess.check_output(['git', 'rev-parse', f'{FROZEN}:{path}'], cwd=ROOT, text=True).strip()
+        testcase.assertEqual(blob, FROZEN_BLOBS[name])
+        source = subprocess.check_output(['git', 'cat-file', 'blob', blob], cwd=ROOT, text=True)
+        module = types.ModuleType('tests_dynamic_frozen_8e_' + name)
+        sys.modules[module.__name__] = module
+        testcase.addCleanup(sys.modules.pop, module.__name__)
+        aliases = ({'backtest.cnn_adapter.execution_audit': modules['execution_audit']} if name == 'runner' else {})
+        with patch.dict(sys.modules, aliases):
+            exec(compile(source, f'<frozen_8e_{name}>', 'exec'), module.__dict__)
+        modules[name] = module
+    testcase.assertIs(modules['runner'].ExitOnlyStrategy, modules['execution_audit'].ExitOnlyStrategy)
+    from backtest.cnn_adapter.execution_audit import ExitOnlyStrategy
+
+    testcase.assertIsNot(modules['runner'].ExitOnlyStrategy, ExitOnlyStrategy)
+    return modules['runner'], modules['execution_audit']
+
+
+class ObservedFactory(DynamicStrategyFactory):
+    """测试只读捕获真实回调视图，不改账户、目标或策略执行。"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.calls = []
+
+    def __call__(self, request):
+        built = super().__call__(request)
+        original = built.strategy.orders_for
+
+        def observed(**kwargs):
+            view = kwargs['account']
+            captured = {'day': kwargs['trading_date'], 'available_cash': view.available_cash, 'nav': view.nav,
+                        'positions': {code: item.shares for code, item in view.positions.items()},
+                        'sequence_before': built.strategy.book._sequence}
+            orders = original(**kwargs)
+            self.calls.append({**captured, 'orders': orders})
+            return orders
+
+        built.strategy.orders_for = observed
+        return built
 
 
 class TestDynamicCoreContract(unittest.TestCase):
@@ -116,12 +172,7 @@ class TestDynamicCoreContract(unittest.TestCase):
         self.assertEqual(first_count['cycles'][CODE]['confirmation_count'], 0)
 
     def test_default_runner_has_byte_parity_with_frozen_preimplementation_runner(self):
-        source = subprocess.check_output(['git', 'show',
-            '8e7f92a9edc620b226be2a578f14e5fcc2f45d30:backtest/cnn_adapter/runner.py'], cwd=ROOT, text=True)
-        baseline = types.ModuleType('tests_dynamic_frozen_8e_runner')
-        sys.modules[baseline.__name__] = baseline
-        self.addCleanup(sys.modules.pop, baseline.__name__)
-        exec(compile(source, '<frozen_8e_runner>', 'exec'), baseline.__dict__)
+        baseline, _ = frozen_modules(self)
         market = TinyMarket()
         kwargs = {'pred_cache': cache(), 'parquet_path': 'unused', 'mode': 'target',
                   'initial_capital': 100_000, 'target_size': 10}
@@ -131,14 +182,43 @@ class TestDynamicCoreContract(unittest.TestCase):
             new = runner.run_cnn_backtest(**kwargs, maintain_main_missing_signals=False,
                                          coordinated_terminal=False)
 
-        def stable(outcome):
-            return json.dumps(plain({'trades': outcome.result.trades,
-                'snapshots': outcome.result.account_snapshots, 'orders': outcome.result.order_results,
-                'metrics': outcome.account_evaluation, 'config_hash': outcome.config_hash}),
-                sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
-
         self.assertTrue(old.result.trades)
-        self.assertEqual(stable(old), stable(new))
+        self.assertEqual(stable_bytes(old), stable_bytes(new))
+
+    def test_raw_ca_terminal_disabled_path_parity_uses_both_frozen_blobs(self):
+        baseline, old_audit = frozen_modules(self)
+        event = CorporateActionEvent(event_id='parity-bonus', instrument_id=CODE, kind='bonus',
+            source_table='fixture', source_row_id='1', source_snapshot_hash='fixture-sha', source_version='v1',
+            record_date=DAYS[23], ex_date=DAYS[24], listing_date=DAYS[27], share_ratio=0.1,
+            ratio_denominator=10, rounding_rule='exact', reference_price=10.0,
+            reference_source='fixture', reference_version='v1')
+        market = TinyMarket()
+        original = market.get_bar
+
+        def ca_bar(code, day):
+            value = original(code, day)
+            return dataclasses.replace(value, corporate_action_reference_required=True) if day == DAYS[24] else value
+
+        market.get_bar = ca_bar
+        kwargs = {'pred_cache': cache(), 'dates': DAYS[21:26], 'parquet_path': 'unused', 'mode': 'target',
+                  'initial_capital': 100_000, 'target_size': 10, 'execution_calendar': DAYS[20:29],
+                  'evaluation_end': DAYS[25], 'raw_market_path': 'unused',
+                  'corporate_action_provider': CorporateActionProvider((event,)), 'period_id': 'raw-ca-parity',
+                  'execution_config': ExecutionConfig(execution_mode='t1_open', final_liquidation='mark')}
+        with patch.object(baseline, 'CnnRawMarketDataProvider', lambda *args, **kw: market), \
+                patch.object(baseline, 'ExitOnlyStrategy', wraps=old_audit.ExitOnlyStrategy) as old_wrapper:
+            old = baseline.run_cnn_backtest(**kwargs)
+        with patch.object(runner, 'CnnRawMarketDataProvider', lambda *args, **kw: market), \
+                patch.object(runner, 'ExitOnlyStrategy', wraps=runner.ExitOnlyStrategy) as new_wrapper:
+            new = runner.run_cnn_backtest(**kwargs, maintain_main_missing_signals=False, coordinated_terminal=False)
+        self.assertEqual((old_wrapper.call_count, new_wrapper.call_count), (1, 1))
+        self.assertIs(old_wrapper._mock_wraps, old_audit.ExitOnlyStrategy)
+        self.assertIsNot(old_wrapper._mock_wraps, new_wrapper._mock_wraps)
+        self.assertTrue(old.result.trades)
+        self.assertTrue(any(snapshot.unlisted_entitlements for snapshot in old.result.account_snapshots))
+        self.assertTrue(any(trade.side.value == 'sell' and trade.execution_time.date() > DAYS[25]
+                            for trade in old.result.trades))
+        self.assertEqual(stable_bytes(old), stable_bytes(new))
 
     def test_strategy_identity_is_detached_canonical_and_optional(self):
         strategy = types.SimpleNamespace(orders_for=lambda **kwargs: ())
@@ -166,13 +246,15 @@ class TestDynamicCoreContract(unittest.TestCase):
             return dataclasses.replace(value, corporate_action_reference_required=True) if day == DAYS[24] else value
 
         market.get_bar = ca_bar
-        factory = DynamicStrategyFactory(inputs(((CODE, DAYS[24]),)), DAYS[25])
+        factory = ObservedFactory(inputs(((CODE, DAYS[24]),)), DAYS[25])
+        updates = []
+        recorder = types.SimpleNamespace(on_update=updates.append)
         with patch.object(runner, 'CnnRawMarketDataProvider', lambda *args, **kwargs: market):
             result = runner.run_cnn_backtest(pred_cache=cache(), dates=DAYS[21:26], parquet_path='unused',
                 mode='target', initial_capital=100_000, execution_calendar=DAYS[20:29], evaluation_end=DAYS[25],
                 raw_market_path='unused', corporate_action_provider=CorporateActionProvider((event,)),
                 period_id='tiny-ca', execution_config=ExecutionConfig(execution_mode='t1_open', final_liquidation='mark'),
-                strategy_factory=factory, extra_observers=(factory,), maintain_main_missing_signals=True,
+                strategy_factory=factory, extra_observers=(factory, recorder), maintain_main_missing_signals=True,
                 coordinated_terminal=True, commission_rate_buy=0, commission_rate_sell=0,
                 min_commission=5, stamp_tax_rate=0, transfer_fee_rate=0)
         cycle = factory.strategy.book.cycles[CODE]
@@ -183,6 +265,81 @@ class TestDynamicCoreContract(unittest.TestCase):
         invalidations = [row for row in factory.strategy.trace if row['kind'] == 'ca_target_invalidated']
         self.assertEqual(len(invalidations), 1)
         self.assertEqual(len([item for item in result.result.order_results if item.order.side.value == 'buy']), 1)
+        listing_call = next(row for row in factory.calls if row['day'] == DAYS[27])
+        self.assertEqual(listing_call['positions'].get(CODE, 0), 0)
+        self.assertEqual(listing_call['orders'], ())
+        listed = [row for row in updates if row.trading_date == DAYS[27] and row.phase.value == 'snapshot'
+                  and row.post_state.positions.get(CODE, 0) == 40]
+        self.assertEqual(len(listed), 1)
+        self.assertGreater(listed[0].sequence_no, listing_call['sequence_before'])
+        self.assertEqual(sum(item.shares for item in listed[0].pre_state.unlisted_entitlements.values()), 40)
+        self.assertFalse(listed[0].post_state.unlisted_entitlements)
+        next_call = next(row for row in factory.calls if row['day'] == DAYS[28])
+        self.assertEqual(next_call['positions'][CODE], 40)
+        self.assertEqual(next_call['orders'], ())  # 最后buffer无下一执行日，不能强造清零。
+
+    def test_real_cash_payment_is_unavailable_until_after_callback_and_used_only_next_callback(self):
+        calendar = tuple(date(2020, 1, 1) + timedelta(days=i) for i in range(150)
+                         if (date(2020, 1, 1) + timedelta(days=i)).weekday() < 5)[:100]
+        second = '000002.SZ'
+        prices = {(CODE, day): 1.09 ** max(0, index - 21) for index, day in enumerate(calendar)}
+        prices.update({(second, day): 1000.0 for day in calendar})
+
+        class CashMarket(TinyMarket):
+            def get_bar(self, instrument_id, trading_date):
+                value = super().get_bar(instrument_id, trading_date)
+                return dataclasses.replace(value, high=value.close * 1.001, low=value.close * 0.999,
+                    corporate_action_reference_required=instrument_id == CODE and trading_date == calendar[90])
+
+            def get_history(self, instrument_id, end_date, lookback_days):
+                days = tuple(day for day in calendar if day <= end_date)[-lookback_days:]
+                return tuple(self.get_bar(instrument_id, day) for day in days)
+
+        context = DynamicInputs(calendar, ca_lookup=lambda day: ((CODE, calendar[90]),) if day >= calendar[90] else (),
+            fee_estimator=lambda day, code, shares, price: 5.0,
+            fee_identity={'fixture': 'five_per_buy'}, source_identity={'fixture': 'cash_payment_boundary'})
+        event = CorporateActionEvent(event_id='cash', instrument_id=CODE, kind='cash_dividend',
+            source_table='fixture', source_row_id='cash-1', source_snapshot_hash='fixture-sha', source_version='v1',
+            record_date=calendar[89], ex_date=calendar[90], pay_date=calendar[90], gross_cash_per_share=2.0,
+            reference_price=prices[(CODE, calendar[89])] - 2, reference_source='fixture', reference_version='v1')
+        rows = [(day, CODE, 1.0) for day in calendar[21:93]]
+        rows += [(day, second, 2.0) for day in calendar[90:93]]
+        scores = {'dates': np.asarray([row[0] for row in rows], dtype='datetime64[D]'),
+                  'codes': np.asarray([row[1] for row in rows]), 'exp_ret': np.asarray([row[2] for row in rows]),
+                  'true_ret': np.zeros(len(rows))}
+        factory = ObservedFactory(context, calendar[92])
+        updates = []
+        market = CashMarket(prices)
+        with patch.object(runner, 'CnnRawMarketDataProvider', lambda *args, **kwargs: market):
+            result = runner.run_cnn_backtest(pred_cache=scores, parquet_path='unused', mode='target',
+                initial_capital=100_000, execution_calendar=calendar[20:96], evaluation_end=calendar[92],
+                raw_market_path='unused', corporate_action_provider=CorporateActionProvider((event,)), period_id='cash',
+                execution_config=ExecutionConfig(execution_mode='t1_open', final_liquidation='mark'),
+                strategy_factory=factory, extra_observers=(factory, types.SimpleNamespace(on_update=updates.append)),
+                maintain_main_missing_signals=True, coordinated_terminal=True, commission_rate_buy=0,
+                commission_rate_sell=0, min_commission=5, stamp_tax_rate=0, transfer_fee_rate=0)
+        before = next(row for row in factory.calls if row['day'] == calendar[90])
+        decision = next(row for row in factory.strategy.trace if row['kind'] == 'decision'
+                        and row['day'] == calendar[90].isoformat())
+        self.assertEqual((decision['ranks'][second], decision['cycles'][second]['target']), (1, 100))
+        self.assertTrue(decision['source_cutoffs'][second]['trend_valid'])
+        self.assertEqual(decision['source_cutoffs'][second]['fresh_raw_close'], 1000.0)
+        self.assertGreaterEqual(before['nav'] * 0.05, 100_005)
+        self.assertLess(before['available_cash'], 100_005)
+        self.assertFalse(any(order.instrument_id == second for order in before['orders']))
+        record = next(row for row in result.result.account_snapshots if row.date == calendar[89])
+        paid_amount = record.positions[CODE].shares * 2.0
+        closing = next(row for row in result.result.account_snapshots if row.date == calendar[90])
+        self.assertAlmostEqual(closing.available_cash, before['available_cash'] + paid_amount, places=7)
+        self.assertEqual(closing.receivables_value, 0)
+        payment = [row for row in updates if row.trading_date == calendar[90] and row.phase.value == 'snapshot'
+                   and row.cash_delta > 0]
+        self.assertEqual(len(payment), 1)
+        self.assertGreater(payment[0].sequence_no, before['sequence_before'])
+        self.assertAlmostEqual(payment[0].cash_delta, paid_amount, places=7)
+        following = next(row for row in factory.calls if row['day'] == calendar[91])
+        self.assertGreaterEqual(following['available_cash'], 100_005)
+        self.assertEqual([(order.instrument_id, order.shares) for order in following['orders']], [(second, 100)])
 
     def test_feedback_dedup_precedes_occupancy_and_does_not_rewind_old_snapshots(self):
         received = []
