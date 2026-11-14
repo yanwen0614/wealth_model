@@ -1,6 +1,6 @@
 # half_year band10 固定四臂：当前结果索引
 
-观测冻结：**2026-11-14 10:38 +08:00 授权证据窗口**。F1–F3 四臂执行、独立审计及整包消费已闭环；F4 仅 GA/A 已闭环，BCD 正在运行、未验；F5–F10 尚未运行。本页只汇总指定小报告与 receipt，不代表实时执行状态。
+观测冻结：**2026-11-14 11:01 +08:00 授权小证据窗口**。F1 四臂沿原 c5 runtime QG 验收范围闭环；F2/F3 四臂执行、独立审计及整包消费已闭环；F4 producer 四臂采集完成，GA/A 独立审计及消费已闭环，BCD 独立审计与四臂整包消费仍 PENDING；F5 GA 运行中，F5 BCD 与 F6–F10 缺失。本页只汇总指定小报告、receipt 与启动/保全记录，不代表实时执行状态。
 
 固定研究为十折 × 四臂 **40 格**，每臂分母恒为 **10**；缺失格不填 0，不以已完成折为分母给总体晋级结论，也不从各折选最佳政策。旧 `9ed3760` namespace 不计新增折。完整性通过与经济通过分别披露。
 
@@ -9,7 +9,7 @@
 共同科学口径：`v2 / half_year / seed42 / band10 / exit600 / cash0 / cap10 / lot100 / core0.1.3 / raw / historical / CA-on / pretax`，**`formal_actual=false`**。A 为默认 target100/500；B 买3/卖1、C 买1/卖2、D 买3/卖2。B/C/D 的 `interval=exit_interval=3`，单位为**交易日**；已有跨日续建、现金预算、整手和成交反馈，不是日内分3批。比较对象为完整固定政策。
 
 - F1 实际执行 `c5bb8e334d9ac0fbca1ff6bb1f9b1943c494c694`，详细结果及身份边界见 [F1 报告](halfyear_four_arm_f1_band10_20261114.md)。
-- F2–F10 计划执行 H：`7da388071b8d58eeccf1ae281b4f2d7a1c103ea4`；本页已有执行证据限 F2/F3 四臂与 F4 GA。
+- F2–F10 计划执行 H：`7da388071b8d58eeccf1ae281b4f2d7a1c103ea4`；本页已有完成执行证据为 F2–F4 四臂，F5 仅有 GA 启动记录；独立审计覆盖仍限 F2/F3 四臂与 F4 GA。
 - plan semantic SHA256：`e687befe7e8dc517343802dd9c50bec89e5a058d4978506e4e93f1793d00dd8b`；exact-file SHA256：`018f2a42da16b439ef7b5957785b1a9576cc5c04adf4b89278d53a28e929d0ad`。
 - 各折 checkpoint/训练身份独立保留；不宣称40格同执行快照或十折训练同 HEAD。政策与引用规则见 [implemented 逐折决策](../agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
 
@@ -19,18 +19,19 @@
 
 | 覆盖 | producer 执行完成 | 独立 audit | 整包 consumer | 经济结果 A/B/C/D |
 |---|---|---|---|---|
-| F1 ABCD | child19752 / exit0 | child22628 / exit0，完整一致 | F1 报告记录完整消费并闭环 | PASS / PASS / PASS / FAIL |
+| F1 ABCD | child19752 / exit0 | child22628 / exit0，完整一致 | 原 c5 独立 runtime QG 完成，沿原验收范围闭环；不主张新7da整包 consumer 身份 | PASS / PASS / PASS / FAIL |
 | F2 ABCD | GA29024、BCD26268，均 exit0 | child23436 / exit0，观测产物 PASS | owner26972 / exit0，新 receipt 闭项 | PASS / PASS / PASS / PASS |
 | F3 ABCD | GA3336、BCD22268，均 exit0 | child25492 / exit0，观测产物 PASS | owner26060 / exit0，新 receipt 闭项 | FAIL / FAIL / FAIL / FAIL |
 | F4 GA_ONLY | GA12412 / exit0 | child28376 / exit0，仅 GA PASS | owner26060 / exit0，仅 F4 GA 消费闭环 | A PASS；BCD 未验 |
-| F4 BCD | 运行中，未验 | 未验 | 未验 | 缺失 |
-| F5–F10 ABCD | 未运行 | 未验 | 未验 | 缺失 |
+| F4 BCD | owner5432 / true exit0，producer PASS/COMPLETE | 已派审、结果 PENDING | 四臂整包 PENDING | producer 值另表，未独立核验 |
+| F5 GA | 10:57:25 +08:00 启动，PID26140；运行中 | 未验 | 未验 | 缺失 |
+| F5 BCD、F6–F10 ABCD | 未运行 | 未验 | 未验 | 缺失 |
 
 F2/F3 原审计报告及 `ARCHIVE_RECEIPT.json` 的 consumer **PENDING** 是其封存时状态，保持原文；当前闭项由各自独立的 `full_consumer.../RECEIPT.json` 补足。F2 receipt 明示 owner26972 串行消费 F3 GA 与 F2 四臂；F3 receipt 明示 owner26060 串行消费 F4 GA 与 F3 四臂。进程 argv 中的下一折名称不能替代 receipt 的消费范围。F4 GA 闭环不等于 F4 四臂完成。
 
 ## 逐臂经济结果
 
-收益来自真实账户主窗 NAV，排除 anchor/buffer；超额为策略年化减同期沪深300声明窗年化。年化收益、最大回撤单位为 **%**，年化超额为 **pp**；回撤列为正幅度。展示保留6位小数，经济判断沿用原始值的 **年化 ≥ 0 且年化超额 > 0**，无容差升级。
+收益来自真实账户主窗 NAV，排除 anchor/buffer；按各折实际主窗交易日数 n 使用年化指数 **242/(n−1)**，超额为策略年化减同期沪深300声明窗年化。年化收益、最大回撤单位为 **%**，年化超额为 **pp**；回撤列为正幅度。展示保留6位小数，经济判断沿用原始值的 **年化 ≥ 0 且年化超额 > 0**，无容差升级。
 
 | 折/臂 | 年化收益 % | 年化超额 pp | 最大回撤 % | 年化≥0 | 超额>0 | 经济联合 |
 |---|---:|---:|---:|---|---|---|
@@ -50,6 +51,17 @@ F2/F3 原审计报告及 `ARCHIVE_RECEIPT.json` 的 consumer **PENDING** 是其�
 
 F1 数据来源为既有 F1 报告“四臂全部结果”；F2/F3 为下列 `F2_ABCD_REPORT.md` / `F3_ABCD_REPORT.md` 的逐臂表；F4 A 为 `F4_GA_REPORT.md` 的独立重算表。F1 D 收益非负但跑输基准；F3 B/C/D 跑赢下跌市场仍亏损，均不通过两条件联合门。
 
+### F4 producer 披露（不并入独立核验结果）
+
+来源为 `F4_producer_summary.json`。原 owner5432 于 **10:11:58–10:56:10 +08:00** 执行并记录真实 exit0，producer 为 PASS/COMPLETE；四臂整包 full consumer 为 PENDING，BCD 独立 audit 尚未返回。下表仅按 producer 原始值展示与判断经济两条件，未将其 PASS 当作独立核验通过；A 复用 GA 的值已有上表独立证据。
+
+| F4 producer 臂 | 年化收益 % | 年化超额 pp | 最大回撤 % | 年化≥0 | 超额>0 | producer 值经济联合 |
+|---|---:|---:|---:|---|---|---|
+| A | +16.029696 | +36.555741 | 24.713656 | 是 | 是 | PASS |
+| B | +62.069659 | +82.595703 | 21.330888 | 是 | 是 | PASS |
+| C | +37.162398 | +57.688443 | 20.250056 | 是 | 是 | PASS |
+| D | +92.346180 | +112.872224 | 19.698462 | 是 | 是 | PASS |
+
 ## 永久证据与原 manifest 引用
 
 证据总根为 `D:\code\cnn_evidence\`。下列目录均相对此根；文件名可直接定位，原 manifest SHA 是报告中的身份引用，本索引不重新哈希归档载荷。
@@ -62,6 +74,9 @@ F1 数据来源为既有 F1 报告“四臂全部结果”；F2/F3 为下列 `F2
 | F3 audit | `halfyear_four_arm_f3_abcd_7da3880_audit_20261114` | `F3_ABCD_REPORT.md`、`ARCHIVE_RECEIPT.json`、`MANIFEST.json` |
 | F3 consumer | `halfyear_four_arm_f3_full_consumer_7da3880_20261114` | `RECEIPT.json`，状态 `FULL_CONSUMER_REAL_OWNER_EXIT0` |
 | F4 GA | `halfyear_four_arm_f4_ga_7da3880_audit_20261114` | `F4_GA_REPORT.md`、`ARCHIVE_RECEIPT.json`、`MANIFEST.json`；`external_consumer/` 保存消费引用 |
+| F4 BCD stagecopy | `halfyear_four_arm_f4_bcd_7da3880_20261114` | `PRESERVATION.json`，记录 `COPIED_HASH_VERIFIED`；仅为保全索引，不替代独立 audit 或 full consumer |
+
+本窗口直接读取的运行树小证据位于 `D:\code\cnn_wt_four_arm_pathfix\`：`tmp/folds_live_7da3880/F4_producer_summary.json`、`tmp/four_arm_launch/hy_four_arm_s42_20261114_7da3880_F4_four/launcher.json`、`tmp/halfyear_gate1_launch/hy_four_arm_s42_20261114_7da3880_F5_GA/child_start.json`。F4 stagecopy 的 `PRESERVATION.json` 同时绑定下表 manifest、既定 H 与 plan；未读取其大型载荷。F5 启动记录只证明启动，不提供完成或退出结论。
 
 | 原 producer manifest | SHA256 |
 |---|---|
@@ -69,6 +84,7 @@ F1 数据来源为既有 F1 报告“四臂全部结果”；F2/F3 为下列 `F2
 | F2 GA / BCD | `b61fa071a0298cb5bdd90efad0536980581b5257b59ac6b00ae9a4acee3d7edf` / `aa953d59d1fbac0fae513722e9fda38c9fdd31d3c9632a1d4f2e0b61f91364b3` |
 | F3 GA / BCD | `7859f1f759b345c3c00644067b159d27fe14cf80b439a04644dac8f35d33a7bb` / `bf107d06fd980b0703b4f7434a2e69e18d7176a8e875091901cf02a8ab109e1e` |
 | F4 GA | `da90f3125c4b578a863e3a8ccadd8585b75cd069c58478a2cfeb8b3ad52d10f7` |
+| F4 BCD（producer / stagecopy 引用） | `50dceeb87f46b189e0480d9459afe42a71acf4b45be356ff33beeeb151c9bc5e` |
 
 F2 consumer receipt 绑定 audit `MANIFEST.json` SHA256 `ae4ff9875fb74cbcac868a66b18561139e031af87ccc10fe887ffe7da50bc2d8`；F3 对应绑定 `63f656f3a1e67e6b39596e78713697bee4df32b8be990a4a15b4abe8eac5b1fb`。这些是审计归档清单，区别于上表 producer manifest。
 
