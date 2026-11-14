@@ -1,0 +1,278 @@
+"""Single-owner, in-memory EOD quantity ledger. No runner or account cash integration."""
+
+from dataclasses import replace
+from datetime import date
+
+from .calendar import POLICY_RECORD_START, classify_holding
+from .contracts import (
+    CoverageResult,
+    DayClose,
+    Disposal,
+    DividendAllocation,
+    DividendEvent,
+    DividendReceipt,
+    FillFact,
+    LedgerSnapshot,
+    OpeningPosition,
+    TaxLot,
+    TaxObligation,
+    canonical,
+    exact_tax,
+    key,
+    stable_id,
+)
+
+
+class HoldingTaxLedger:
+    def __init__(self, as_of_date: date):
+        self._state = LedgerSnapshot(as_of_date)
+
+    def snapshot(self) -> LedgerSnapshot:
+        return self._state
+
+    def restore(self, payload: object) -> None:
+        from .serialization import validated_snapshot
+        candidate = validated_snapshot(payload)
+        self._state = candidate
+
+    def seed_opening(self, opening: OpeningPosition) -> None:
+        if type(opening) is not OpeningPosition:
+            raise ValueError("expected OpeningPosition")
+        s = self._state
+        prior = next((item for item in s.openings if key(item) == key(opening)), None)
+        if prior is not None:
+            if canonical(prior) != canonical(opening):
+                raise ValueError("conflicting opening position")
+            return
+        if s.fills or s.dividends or s.receipts or s.closes:
+            raise ValueError("opening scope is frozen after the first fact")
+        if any(lot.lot_id in {old.lot_id for old in s.lots} for lot in opening.lots):
+            raise ValueError("opening lot IDs must be globally unique")
+        if any(lot.acquired_settlement_date is not None and lot.acquired_settlement_date > s.as_of_date
+               for lot in opening.lots):
+            raise ValueError("opening acquisition follows initial date")
+        self._state = replace(s, openings=tuple(sorted((*s.openings, opening), key=key)),
+                              lots=tuple(sorted((*s.lots, *opening.lots), key=lambda item: item.lot_id)))
+
+    def _duplicate(self, collection: str, record: object, id_field: str) -> bool:
+        for old in getattr(self._state, collection):
+            if key(old) == key(record) and getattr(old, id_field) == getattr(record, id_field):
+                if canonical(old) != canonical(record):
+                    raise ValueError("fact ID payload conflict")
+                return True
+        return False
+
+    def _scope(self, record: object) -> None:
+        if key(record) not in {key(item) for item in self._state.openings}:
+            raise ValueError("explicit opening position required, including empty positions")
+
+    def _check_date(self, value: date) -> None:
+        s = self._state
+        boundary = s.closes[-1].settlement_date if s.closes else s.as_of_date
+        if value <= boundary:
+            raise ValueError("late new fact or reverse date")
+        pending = {item.settlement_date for item in s.fills if item.settlement_date > boundary}
+        pending.update(item.actual_date for item in s.receipts if item.actual_date > boundary)
+        if pending and pending != {value}:
+            raise ValueError("close the open settlement day before another day")
+
+    def _append(self, name: str, record: object) -> None:
+        values = (*getattr(self._state, name), record)
+        self._state = replace(self._state, **{name: tuple(sorted(values, key=canonical))})
+
+    def add_fill(self, fact: FillFact) -> None:
+        if type(fact) is not FillFact:
+            raise ValueError("expected FillFact")
+        if self._duplicate("fills", fact, "fact_id"):
+            return
+        self._scope(fact)
+        self._check_date(fact.settlement_date)
+        self._append("fills", fact)
+
+    def add_dividend(self, event: DividendEvent) -> None:
+        if type(event) is not DividendEvent:
+            raise ValueError("expected DividendEvent")
+        if self._duplicate("dividends", event, "event_id"):
+            return
+        self._scope(event)
+        s = self._state
+        boundary = s.closes[-1].settlement_date if s.closes else s.as_of_date
+        if event.record_date <= boundary:
+            raise ValueError("new historical dividend cannot be added after record-day close")
+        self._append("dividends", event)
+
+    def record_payment(self, fact: DividendReceipt) -> None:
+        if type(fact) is not DividendReceipt:
+            raise ValueError("expected actual DividendReceipt")
+        if self._duplicate("receipts", fact, "fact_id"):
+            return
+        self._scope(fact)
+        self._check_date(fact.actual_date)
+        event = next((item for item in self._state.dividends
+                      if key(item) == key(fact) and item.event_id == fact.event_id), None)
+        if event is None or fact.actual_date < event.record_date:
+            raise ValueError("receipt requires known event and actual date on/after record date")
+        if any(key(item) == key(fact) and item.event_id == fact.event_id for item in self._state.receipts):
+            raise ValueError("multiple actual receipt facts for one event are unsupported")
+        self._append("receipts", fact)
+
+    def close_day(self, closing: DayClose) -> tuple[CoverageResult, ...]:
+        if type(closing) is not DayClose:
+            raise ValueError("expected DayClose")
+        s = self._state
+        for old in s.closes:
+            if old.close_id == closing.close_id or old.settlement_date == closing.settlement_date:
+                if canonical(old) != canonical(closing):
+                    raise ValueError("closed day ID/date payload conflict")
+                return tuple(item for item in s.coverage if item.settlement_date == closing.settlement_date)
+        self._check_date(closing.settlement_date)
+        boundary = s.closes[-1].settlement_date if s.closes else s.as_of_date
+        skipped = sorted({event.record_date for event in s.dividends
+                          if boundary < event.record_date < closing.settlement_date})
+        if skipped:
+            raise ValueError(f"close known dividend record day first: {skipped[0].isoformat()}")
+        if not s.openings or {key(item) for item in closing.coverage} != {key(item) for item in s.openings}:
+            raise ValueError("close requires explicit coverage for exactly the opening scope")
+        candidate = _close(s, closing)
+        self._state = candidate
+        return tuple(item for item in candidate.coverage if item.settlement_date == closing.settlement_date)
+
+
+def _initial_coverage(opening: OpeningPosition, on: date) -> CoverageResult:
+    issues = set()
+    if not opening.quantity_complete or opening.source_id is None:
+        issues.add("opening_quantity_coverage_unknown")
+    if opening.tax_history_clean is not True or opening.source_id is None:
+        issues.add("historical_tax_coverage_unknown")
+    for lot in opening.lots:
+        if lot.source_id is None:
+            issues.add("acquisition_source_unknown")
+        if lot.acquired_settlement_date is None:
+            issues.add("acquisition_date_unknown")
+    q = opening.quantity_complete and opening.source_id is not None
+    return CoverageResult(*key(opening), on, q, q and not issues, tuple(sorted(issues)))
+
+
+def _obligation(lot: TaxLot, allocation: DividendAllocation, disposal: Disposal,
+                coverage: CoverageResult) -> TaxObligation:
+    rate, problems = classify_holding(allocation.record_date, lot.acquired_settlement_date, disposal.settlement_date)
+    issues = set(problems)
+    if not coverage.tax_detail_complete:
+        issues.add("tax_history_or_event_coverage_incomplete")
+    if allocation.gross_per_share is None:
+        issues.add("dividend_amount_unknown")
+    if allocation.source_id is None:
+        issues.add("dividend_source_unknown")
+    amount = None
+    if not issues and allocation.gross_per_share is not None and rate is not None:
+        amount = exact_tax(allocation.gross_per_share, disposal.shares, rate)
+    return TaxObligation(*key(lot), stable_id("tax", disposal.disposal_id, allocation.allocation_id),
+                         disposal.disposal_id, allocation.allocation_id, disposal.shares,
+                         lot.acquired_settlement_date, disposal.settlement_date, rate, amount,
+                         "UNRESOLVED" if issues else "DETAIL", tuple(sorted(issues)))
+
+
+def _dispose(lots: dict[str, TaxLot], allocations: dict[str, DividendAllocation],
+             scope: tuple[str, str], amount: int, on: date, coverage: CoverageResult,
+             disposals: list[Disposal], obligations: list[TaxObligation]) -> None:
+    ordered = sorted((lot for lot in lots.values() if key(lot) == scope and lot.remaining_shares),
+                     key=lambda lot: (lot.acquired_settlement_date or date.min, lot.lot_id))
+    # Unknown acquisition dates make FIFO attribution itself unverifiable, not just the tax rate.
+    if any(lot.acquired_settlement_date is None for lot in ordered):
+        return
+    remaining = amount
+    for lot in ordered:
+        take = min(remaining, lot.remaining_shares)
+        if not take:
+            break
+        disposal = Disposal(*scope, stable_id("disposal", *scope, on.isoformat(), lot.lot_id),
+                            lot.lot_id, on, take)
+        disposals.append(disposal)
+        lots[lot.lot_id] = replace(lot, remaining_shares=lot.remaining_shares - take)
+        for allocation in tuple(allocations.values()):
+            if allocation.lot_id != lot.lot_id:
+                continue
+            if take > allocation.remaining_shares:
+                raise ValueError("allocation disposition would violate conservation")
+            allocations[allocation.allocation_id] = replace(
+                allocation, disposed_shares=allocation.disposed_shares + take,
+                remaining_shares=allocation.remaining_shares - take,
+            )
+            obligations.append(_obligation(lot, allocation, disposal, coverage))
+        remaining -= take
+    if remaining:
+        raise ValueError("insufficient verified tax lots")
+
+
+def _close(s: LedgerSnapshot, closing: DayClose) -> LedgerSnapshot:
+    on = closing.settlement_date
+    lots = {item.lot_id: item for item in s.lots}
+    allocations = {item.allocation_id: item for item in s.allocations}
+    disposals, obligations, coverage_results = list(s.disposals), list(s.obligations), list(s.coverage)
+    for current in closing.coverage:
+        scope = key(current)
+        opening = next(item for item in s.openings if key(item) == scope)
+        prior = next((item for item in reversed(s.coverage) if key(item) == scope), _initial_coverage(opening, on))
+        issues = set(prior.issues)
+        quantity_ok = prior.quantity_complete
+        if current.quantity_facts_complete is not True:
+            issues.add("daily_quantity_fact_coverage_unknown")
+            quantity_ok = False
+        if current.source_id is None:
+            issues.add("daily_position_source_unknown")
+            quantity_ok = False
+        if current.dividend_events_complete is not True or current.source_id is None:
+            issues.add("daily_dividend_event_coverage_unknown")
+        fills = [item for item in s.fills if key(item) == scope and item.settlement_date == on]
+        if any(item.source_id is None or item.origin != "ordinary_market_trade" for item in fills):
+            issues.add("nonordinary_or_unknown_fill_source")
+            quantity_ok = False
+        net = sum(item.shares if item.side == "buy" else -item.shares for item in fills)
+        held = sum(item.remaining_shares for item in lots.values() if key(item) == scope)
+        if current.observed_shares is None or held + net != current.observed_shares or held + net < 0:
+            issues.add("eod_position_not_reconciled")
+            quantity_ok = False
+        if net < 0 and any(item.acquired_settlement_date is None and item.remaining_shares
+                           for item in lots.values() if key(item) == scope):
+            issues.add("fifo_order_unknown")
+            quantity_ok = False
+        events = [item for item in s.dividends if key(item) == scope and item.record_date == on]
+        for event in events:
+            if event.record_date < POLICY_RECORD_START:
+                issues.add("policy_record_date_unsupported")
+            if event.source_id is None:
+                issues.add("dividend_source_unknown")
+            if event.gross_per_share is None:
+                issues.add("dividend_amount_unknown")
+        if any(key(item) == scope and item.actual_date == on and item.source_id is None for item in s.receipts):
+            issues.add("receipt_source_unknown")
+        result = CoverageResult(*scope, on, quantity_ok,
+                                quantity_ok and prior.tax_detail_complete and not issues, tuple(sorted(issues)))
+        if quantity_ok and net > 0:
+            identifier = stable_id("lot", *scope, on.isoformat())
+            if identifier in lots:
+                raise ValueError("derived lot ID conflicts with an existing lot")
+            source = stable_id("net_sources", *(canonical(item) for item in sorted(fills, key=canonical)))
+            lots[identifier] = TaxLot(*scope, identifier, on, net, net, source)
+        elif quantity_ok and net < 0:
+            start = len(obligations)
+            _dispose(lots, allocations, scope, -net, on, result, disposals, obligations)
+            for item in obligations[start:]:
+                issues.update(item.issues)
+        if quantity_ok:
+            for event in sorted(events, key=lambda item: item.event_id):
+                for lot in sorted(lots.values(), key=lambda item: item.lot_id):
+                    if key(lot) != scope or not lot.remaining_shares:
+                        continue
+                    identifier = stable_id("allocation", event.event_id, lot.lot_id)
+                    allocations[identifier] = DividendAllocation(
+                        *scope, identifier, event.event_id, lot.lot_id, on, lot.remaining_shares,
+                        0, lot.remaining_shares, event.gross_per_share, event.pay_date, event.source_id,
+                    )
+        coverage_results.append(replace(result, tax_detail_complete=result.tax_detail_complete and not issues,
+                                        issues=tuple(sorted(issues))))
+    return replace(s, closes=(*s.closes, closing), lots=tuple(sorted(lots.values(), key=lambda item: item.lot_id)),
+                   allocations=tuple(sorted(allocations.values(), key=lambda item: item.allocation_id)),
+                   disposals=tuple(sorted(disposals, key=lambda item: item.disposal_id)),
+                   obligations=tuple(sorted(obligations, key=lambda item: item.obligation_id)),
+                   coverage=tuple(coverage_results))
