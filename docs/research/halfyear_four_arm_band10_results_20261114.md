@@ -187,7 +187,7 @@ full40由owner27456持有Popen child22472（actual24036），2026-11-14 23:41:16
 
 core0.1.3 Parquet只持久化15个经济字段；episode/order/fill/sequence四IDs在raw↔ledger另核，Parquet身份持久化仍 **NOT_PERSISTED**。40格归零敏感性均 **NOT_COMPUTED**，`parameter_stability_verified=false`、`cross_fold_carry_verified=false`、`formal_actual=false`；PIT和外部依赖完整复现未获证明。G-C为18格`OBSERVED_ONLY`、22格无观测声明，不代表所有市场条件覆盖。F8冻结账面已独立重算但归零敏感性未验，不借旧A敏感性替代新臂；不改变既有half_year原主档账面6/10、归零5/10的另一实验结论。固定四政策方向已停止推进，上述未覆盖项是结果限制，不是当前执行清单或追加运行授权。
 
-当前源码提供[动态仓位政策](../agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)的显式研究开关，默认关闭，入口契约见[动态研究接口](dynamic_position_study.md)。历史30f来源、审批、plan及[输入技术验收](D:/code/cnn_evidence/dynamic_input_qg_30f6297_20261115_v5/RUN_RESULT.json)身份不变；首轮K3:F1/F2/F3执行/独立消费及金融ARTIFACT审查均完成，经济1 PASS、2 FAIL。已在F3暂停，全部新账户停止，后27节点未授权。当前整合候选尚未获新组合验收或新账户授权，不把旧30f审批换绑新H；固定四政策、原40格、封存plan与receipt不改。
+当前源码提供[动态仓位政策](../agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)的显式研究开关，默认关闭，入口契约见[动态研究接口](dynamic_position_study.md)。历史30f来源、审批、plan及[输入技术验收](D:/code/cnn_evidence/dynamic_input_qg_30f6297_20261115_v5/RUN_RESULT.json)身份不变；首轮K3:F1/F2/F3执行/独立消费及金融ARTIFACT审查均完成，经济1 PASS、2 FAIL。已在F3暂停，全部新账户停止，后27节点未授权。已合main的d90获[有限工程验收](../agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md#consequences)，本次实际115项与同源码静态/组件信用分列；不构成新账户授权，不把旧30f审批换绑新H，固定四政策、原40格、封存plan与receipt不改。
 
 ### 动态K3前缀的当前结果
 

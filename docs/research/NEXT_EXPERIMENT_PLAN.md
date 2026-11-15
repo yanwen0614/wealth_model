@@ -6,14 +6,16 @@
 
 - **训练与回测已实施**：[v2 expanding 十折](walkforward_v2_results_20261110.md)与[v2 half_year 十折](walkforward_v2_halfyear_results_20261112.md)均已完成，主档账面均6/10；half_year 原主档归零敏感性5/10。固定四政策[逐折40格结果与归档验收](halfyear_four_arm_band10_results_20261114.md)为A/B各6/10、C/D各5/10，均低于v2的8/10账面计数门。29d限定type/30tiny、真实F1与full40金融proof通过；独立金融产物审查PASS仅核产物/来源和原逐折独审关联，未独立重算40账户。
 - **盘点与候选证据**：已有50项输入盘点，不能继续要求从零生成；输入可用、身份登记与 fresh 全内容 SHA 分别核验，50项不等于全部覆盖通过。[旧A盘点](asset_inventory_20261105.md)是2026-11-05快照。原D0的[E组结果](e_group_results_20261107.md)、[fixed_nav结果](entry_budget_fixed_nav_20261108.md)已有报告；后续v2的[E1信号诊断](e1_defensive_filter_signal_diagnostic_20261111.md)与[E2信号诊断](e_residual_signal_diagnostic_20261111.md)不等于新账户矩阵已跑完。
-- **因果证据仅部分覆盖**：[9e52合成F80边界探针](causal_boundary_probe.md)获独立RUNTIME_PROBE PASS（9 unit、7 child），严格限于 `PASS_SYNTHETIC_DATASET_AND_SENSITIVITY_ONLY`；历史十折运行时IO、完整源PIT、真实source→context/窗口独立闭环、逐位可重训仍未关闭。
+- **因果证据仅部分覆盖**：[9e52合成F80边界探针](causal_boundary_probe.md)获独立RUNTIME_PROBE PASS（9 unit、7 child），严格限于 `PASS_SYNTHETIC_DATASET_AND_SENSITIVITY_ONLY`；[当前固定source的F1六样本](../agent/note/implemented/testing/2026-11-15-real-selection-audit.md)已获有限独立产物验收PASS，不覆盖历史训练来源；历史十折运行时IO、完整源PIT、历史十折完整选行/窗口闭环、逐位可重训仍未关闭。
 - **税务仅foundation有限验收**：[税务账本](../../backtest/cnn_adapter/tax_ledger/README.md)原52636 namespace测试31项及限定basic类型检查通过；390候选70项定向组合回归已通过正常父包导入。生产runner/core cash/debit仍未接入，扣收/冻结时点、分钱舍入层级、特殊月末/闰年三项规则缺口仍开放，`formal_actual=false`。
 
-原390候选的因果probe、税务foundation与archive reader通过70项正常父包定向组合回归；原9d的40项、9e52合成运行、52636独立测试及29d金融运行身份分别保留。当前源码另提供默认关闭的动态研究开关及[独立研究接口](dynamic_position_study.md)，新增组合尚未复验，原70项结论不自动覆盖本版本。未关闭边界包括真实源PIT/历史IO/source-context证据、生产税务及规则、行业与日内可得性、归零/稳定性和连续账户验收；固定四政策方向已停止推进，其中40格归零/稳定性/carry仅是未覆盖范围，不构成当前执行清单或追加运行授权。30f历史输入技术验收及K3:F1/F2/F3执行/独立消费和金融ARTIFACT审查均完成，经济分别PASS/FAIL/FAIL，详见[三格结果](halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。旧审批、plan和三格证据继续绑定30f；本整合候选不继承执行授权，当前仍暂停评估，不关闭PIT、正式税后或最高收益目标。
+原390候选的因果probe、税务foundation与archive reader通过70项正常父包定向组合回归；原9d的40项、9e52合成运行、52636独立测试及29d金融运行身份分别保留。默认关闭的动态研究开关及[独立研究接口](dynamic_position_study.md)已随d90合main，并获[有限工程验收](../agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md#consequences)：本次实际动态93＋公共22项；37文件静态、654选行55项为同源码信用，R5normal70保留原运行身份，不拼成当前全仓计数。未关闭边界包括真实源PIT/历史IO/source-context证据、生产税务及规则、行业与日内可得性、归零/稳定性和连续账户验收；固定四政策方向已停止推进，其中40格归零/稳定性/carry仅是未覆盖范围，不构成当前执行清单或追加运行授权。30f历史输入技术验收及K3:F1/F2/F3执行/独立消费和金融ARTIFACT审查均完成，经济分别PASS/FAIL/FAIL，详见[三格结果](halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。旧审批、plan和三格证据继续绑定30f；本版本不继承账户执行授权，当前仍暂停评估，不关闭PIT、正式税后或最高收益目标。
 
 动态首轮范围保持canonical30严格前缀 **K3:F1→K3:F2→K3:F3**，已取得三格真实结果并在F3暂停，全部新账户停止，余27节点未授权。F3实际窗口为 **2021-10-08～2022-03-31，119日/118期**；研究年化为负，虽跑赢下跌基准仍经济FAIL。启动NO_CHILD或内门拒绝不属于经济FAIL，重试attempt不算新增折。原30节点计划、主档K3、邻域、参数及前驱契约不变。技术产物PASS不等于经济通过，三格是历史开发诊断，不是干净OOS，也不构成完整十折或30格验收；PIT、正式税后与稳定性缺口保留。
 
 当前三开发窗的旧A为2 PASS、1 FAIL，动态为1 PASS、2 FAIL；F1/F3总收益改善没有新增经济PASS窗，F2由PASS退为FAIL。现有证据不支持改参或扩大账户范围，不合成连续三窗NAV、不外推十折或所有动态方向无效。三窗结果本身不构成新方案验证或额外账户授权。
+
+独立双弱分支的plan发布/metadata独验及launcher r2的TD代码/入口夹具验收已完成，当前接续为新input验收→最终请求绑定及单C授权→C前三复现后强停→main另授T前三；双弱前缀完成后立即接续有明确新差异的动态F3验证，再据结果决定是否十折，旧30f K3:F3已真实测得总收益−10.896397%、超额为正仍经济FAIL，不复跑同版，也不恢复旧K3后27节点。
 
 ## 1. 目标、边界与决策顺序
 

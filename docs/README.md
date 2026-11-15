@@ -2,9 +2,9 @@
 
 **本文件是文档导航的唯一入口。** 找东西先看这里，不要凭印象在目录里翻。
 
-**本版本包含因果边界probe、真实选行工具、股息税务foundation、归档reader及默认关闭的动态研究开关。** clean `4e7c811` 的有限工程验收通过：动态93项、公共22项均0F/0E/0S，默认开关与显式双False一致；同源码37文件type为0E/0W、compile与ruff通过，见[永久验收回执](/D:/code/cnn_evidence/clean_4e7c811_115_attempt0001_20261115/PRESERVATION.json)。当前合流版本尚待限定验证，不继承该运行的源码审批或账户授权。
+**本版本包含因果边界probe、真实选行工具、股息税务foundation、归档reader及默认关闭的动态研究开关。** 已合main的 `d90cf0d` 获有限工程验收：本次实际动态93项、公共22项均0F/0E/0S，默认开关与显式双False一致，真实core及旧blob parity、Git新H正负例通过，见[永久验收回执](/D:/code/cnn_evidence/clean_d90cf0d_115_attempt0001_20261115/PRESERVATION.json)。37文件type 0E/0W、compile与ruff为同raw静态信用；654选行55项为同源码组件信用，均未在本次重跑。工程验收不产生新账户授权。
 
-normal70保留[R5原范围结果](/D:/code/cnn_evidence/integration_98d6a64_qa_r5_attempt0001_20261115/FINAL_SUMMARY.json)：因果9＋税务31＋archive30，70项0F/0E/0S；它与4e的115项属于不同运行身份，不是当前合流重跑的全仓185项。工程验收不涵盖生产税务接入或策略经济晋级。
+normal70保留[R5原范围结果](/D:/code/cnn_evidence/integration_98d6a64_qa_r5_attempt0001_20261115/FINAL_SUMMARY.json)：因果9＋税务31＋archive30，70项0F/0E/0S；它与d90的115项属于不同运行身份，不拼成当前全仓测试计数。工程验收不涵盖生产税务接入或策略经济晋级。
 
 股息税务账本[foundation源码](../backtest/cnn_adapter/tax_ledger/README.md)原52636b1的31项namespace测试、限定basic类型检查及源码审查通过；390正常父包导入另已验证。生产runner/core cash/debit仍未接入，扣收/冻结时点、分钱舍入层级、特殊月末/闰年三项规则缺口开放。[决策与证据边界](agent/note/implemented/feature/2026-11-14-holding-tax-ledger.md)，formal_actual=false。
 
@@ -25,7 +25,9 @@ band10四臂的单折泛化、固定十折计划及只读40格汇总见[逐折�
 
 固定政策的[当前结果索引](research/halfyear_four_arm_band10_results_20261114.md)分别列producer、逐折独审、29d金融归档消费及390组合验证。真实F1/full40金融proof已完成，独立FINANCIAL_ARTIFACT_REVIEW PASS；经济通过A/B各6/10、C/D各5/10，均未达8/10。产物审查未独立重算40账户，归档完整性不等于策略收益达标；正式税后、PIT、40格归零/稳定性、carry及场景边界仍保留。
 
-当前源码提供[动态仓位政策](agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)的显式研究开关，默认关闭；[固定十折研究接口](research/dynamic_position_study.md)提供canonical30、来源认证、prepared与独立消费契约。历史审批、输入验收及K3:F1/F2/F3执行/消费仍绑定30f，金融ARTIFACT审查均通过，经济1 PASS、2 FAIL，见[三格结果](research/halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。首轮到F3已暂停、全部新账户停止、后27未授权；4e有限工程验收不改变经济结论，当前合流版本待限定验证，不继承30f审批或取得新账户授权。固定40及PIT/正式税/稳定性边界不变。
+当前源码提供[动态仓位政策](agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)的显式研究开关，默认关闭；[固定十折研究接口](research/dynamic_position_study.md)提供canonical30、来源认证、prepared与独立消费契约。历史审批、输入验收及K3:F1/F2/F3执行/消费仍绑定30f，金融ARTIFACT审查均通过，经济1 PASS、2 FAIL，见[三格结果](research/halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。首轮到F3已暂停、全部新账户停止、后27未授权；已合main的d90有限工程验收不改变经济结论，不继承30f账户审批。固定40及PIT/正式税/稳定性边界不变。
+
+双弱退出消融位于独立树 `feat/dynamic-exit-ablation` / `f426e2952bc494cb5701fc3619772236958c9e16`，未合main；[永久工程结果](/D:/code/cnn_evidence/dynamic_exit_ablation_commit_109_20261115_0001/ENGINEERING_RESULT.json)的109项实际0F/0E/0S获[原QG独验PASS](/D:/code/cnn_evidence/dynamic_exit_ablation_commit_109_20261115_0001/supplements/qg_engineering_acceptance_20261115_0001.json)，生产consumer code-only审批已为CODE_REVIEWED（非账户），正式20项plan已发布并获独立metadata产物验收PASS、20节点全NOT_EXECUTED、尚无C/T账户运行。account launcher r2已获TD独立CODE及11项actual-entry fake验收PASS；当前待实际输入验收、最终请求绑定与C前三复现，T前三未授权，不能作为新的真实账户或经济结果。
 
 half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026-11-13-halfyear-seed-study.md)：
 固定三 seed 与十折，计划与集成工具可用，研究任务未执行，多父账户消费门尚未完成。
@@ -44,7 +46,7 @@ half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026
 | [halfyear_four_arm_band10_results_20261114.md](research/halfyear_four_arm_band10_results_20261114.md) | **固定四臂40格金融产物验收完成**：29d真实full40 child22472/exit0、40/40与19archives，独立产物审查PASS；A/B各6/10、C/D各5/10，经济均未达8/10。390另通过70项正常父包定向组合回归，不改写29d金融运行H。F8 stale、40格归零NOT_COMPUTED、稳定性/carry/PIT及F9 complete/unknown/null边界保留；旧失败不抹。分母10、pretax、formal_actual=false |
 | `beta_labelmode_diag_prereg_20261110.md` | **低 beta 假设诊断预注册（label_mode: excess → absolute）**：事后选折（F3/F8/F10）的开发期诊断，非干净 OOS；H1 充要条件（F8/F10 `Δexcess` 均 >0 且均转正、F3 让出 ≤3.0pp）与 H0 对立假设；判定只用 `primary.target`，rolling 仅辅助；先复现 A 组（excess）与 v2 逐位一致，再跑 B 组；与 `walkforward_prereg_v2_20261109.md` 相互独立且不改其结论 |
 | `beta_labelmode_diag_results_20261111.md` | **低 beta 诊断结果：H1 不成立**：`Δexcess` F3 −3.32pp / F8 −43.12pp / F10 +30.53pp，F8/F10 超额均未转正 → 联合通过 A 0/3、B 0/3（联合门 = 年化≥0 且超额>0；n=3，禁止拼成 x/10）；A 组基线复现全部 0 ULP（年化/超额/逐 epoch/preds SHA256），B 组 preds 全不同证明处理生效；**机制未验证**：无逐日 NAV，处理效应在 F10 为正、F8 为负方向不一致，不得写「学到市场方向」或「beta 是根因」；gitignored 产物已归档至 `D:\code\cnn_evidence\beta_diag_20261111\` |
-| [NEXT_EXPERIMENT_PLAN.md](research/NEXT_EXPERIMENT_PLAN.md) | **当前范围与原D0设计**：两套v2十折、固定四政策及归档验收已执行；固定方向已停止推进，40格归零/稳定性/carry是未覆盖边界，不是当前执行清单。源码提供默认关闭的动态研究路径；历史30f三格经济1 PASS/2 FAIL且暂停，新整合尚待验证、不继承账户授权。源PIT/正式税及原D0规则边界不改 |
+| [NEXT_EXPERIMENT_PLAN.md](research/NEXT_EXPERIMENT_PLAN.md) | **当前范围与原D0设计**：两套v2十折、固定四政策及归档验收已执行；固定方向已停止推进，40格归零/稳定性/carry是未覆盖边界，不是当前执行清单。默认关闭的动态研究路径已随d90合main并获有限工程验收；历史30f三格经济1 PASS/2 FAIL且暂停，不继承账户授权。源PIT/正式税及原D0规则边界不改 |
 | [dynamic_position_study.md](research/dynamic_position_study.md) | 动态政策研究开关、canonical30、认证/准备/执行/独立消费契约；30f来源准备与三格实测已有封存证据，新版本闭包扩大后须自己的H与审批。当前三格后暂停，后27未授权，无新账户授权或经济晋级 |
 | `head_diagnosis_20261108.md` | **G 阶段前置诊断（先不训练）**：由冻结 checkpoint 补做 8 个 val 窗前向推理；头部(1–10) 10 日相对 11–30 为 −0.16pp（4/8 折）、相对 31–100 为 +0.05pp（5/8 折），均未达预注册门槛（≥6/8 且 ≥0.50pp）；实际持仓入场 rank 全 ≤10、持有中位数 18.5 日、退出后该股 5/10/20 日持续跑输市场 → `decision = no_training_contrast_supported` |
 | `par_value_filter_20261108.md` | **面值退市风险过滤（PV）八折与连续账户**：新策略风控代理（非执行缺陷修复）；冻结 20 个市场交易日中 ≥15 天收盘 <1 元 → 禁止新买入；不可判定分放行/禁止两种政策单列；八折联合通过四组均 5/8（未提升，`promoted=None`）；连续账户 endpoints raw +33.25% / PV_allow +45.64% / PV_deny +67.16% / PV_ownrows +51.05%，同窗沪深300 −4.64%；归零陈旧 mark 后 +6.57%/+24.78%/+67.16%/+41.48%；含三只退市股公告事实核对（仅 000982 为面值退市，002089/600766 买入时已在整理期） |
@@ -172,7 +174,7 @@ CA 整合树的可审代码与材料索引；"已永久丢失"一节写于 18 �
 
 ### `docs/agent/note/` — Agent Note（决策理由）
 
-动态研究入口的局部类型声明与行为边界见[类型边界决策](agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md)；4e限定115项与37文件静态信用通过，当前合流版本待限定验证。
+动态研究入口的局部类型声明与行为边界见[类型边界决策](agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md)；已合main的d90实际115项有限工程验收通过，37文件静态与选行55项分别引用同源码信用。
 
 架构/技术决策的**唯一归属地**：记录「为什么这样做、放弃了什么备选」。
 普通文档只写当前状态，理由链接到对应 note。

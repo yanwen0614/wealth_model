@@ -1,10 +1,10 @@
 # 动态政策固定十折研究接口
 
 政策机制由[动态仓位 Agent Note](../agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)拥有。
-当前源码提供默认关闭的显式研究开关及准备/执行/消费接口；原分支保留94项本地定向测试与限定basic类型记录，不代表当前整合候选已复验。
+当前源码提供默认关闭的显式研究开关及准备/执行/消费接口。已合main的d90有限工程验收本次实际通过动态93项＋公共22项、默认/双False及Git新H正负例；37文件静态、654选行55项引用同源码信用，均非本次重跑，详见[验收范围与永久证据](../agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md#consequences)。原分支94项记录保留原身份，不与本次115项相加。
 历史执行H为`30f6297ec26270107e9728579730051d6425e574`：来源认证、十折context/旧A共享身份及独立输入技术验收已完成，K3:F1/F2/F3实际执行、独立消费及金融ARTIFACT审查均通过，经济1 PASS、2 FAIL，详见[当前三格结果与限制](halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。三格后已停止新账户、后27未授权；不构成十折、邻域稳定性或经济晋级。
 
-当前整合源码尚未获得新的组合验证或账户授权。旧30f审批、plan、prepared及三格receipt保留原字节与H，不迁移到本版本。含税务foundation后的`cnn_adapter/**/*.py`闭包已扩大；若另行授权新执行，必须冻结新H、完整实际源码闭包及独立审批/计划，不能改旧pin来通过旧合同。此要求不授权新准备、大IO或账户。
+当前d90已获有限工程验收并合main，未获得新的真实账户授权。旧30f审批、plan、prepared及三格receipt保留原字节与H，不迁移到本版本。含税务foundation后的`cnn_adapter/**/*.py`闭包已扩大；若另行授权新执行，必须冻结新H、完整实际源码闭包及独立审批/计划，不能改旧pin来通过旧合同。此要求不授权新准备、大IO或账户。
 
 ## 固定研究与身份
 
@@ -15,7 +15,7 @@ K3为primary，K2/K4仅改变确认期，完整研究定义每组分母10，经�
 只有30个节点均消费、最终实际输入内容核验成功，才可汇总完整技术结果；
 旧A内容对照未完成时，`study_complete=false`，不发表政策归因结论。当前十折旧A共享context已有独立receipt，但只有三格账户完成、未作完整30格最终本地内容证明，仍不发布study complete或单规则因果结论。
 
-每次执行H与完整消费代码、core0.1.3源码、政策/含费参考配置及每折prepared SHA绑定。30f的实测与原390因果/税务/archive组合验证分别属于原H；均不自动认证当前整合候选。
+每次执行H与完整消费代码、core0.1.3源码、政策/含费参考配置及每折prepared SHA绑定。30f实测、原390组合验证、R5normal70和d90有限115项分别属于原运行H；工程PASS不自动认证新的真实账户输入与执行。
 非训练入口直接载入本树真实`data/schema.py`，不执行data包训练重导出；该源码进入审批、执行身份与读取锁清单。
 训练输入固定seed42、half_year三窗、F80 relative、seq60、H10 excess/open_open、数据截止2026-09-30。
 五文件链为NPZ、meta、checkpoint、config及run_identity；声明/哈希链不证明历史runtime IO、源PIT或逐位重训。

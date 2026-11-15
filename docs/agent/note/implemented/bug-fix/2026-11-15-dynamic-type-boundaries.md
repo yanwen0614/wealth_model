@@ -1,6 +1,6 @@
 # Agent Note: 动态研究入口的精确类型边界
 
-Status: implemented — clean 4e有限工程验收通过；当前合流版本待限定验证
+Status: implemented — d90有限工程验收通过，已合main；真实账户与研究边界保持
 
 ## Problem
 
@@ -25,10 +25,10 @@ Status: implemented — clean 4e有限工程验收通过；当前合流版本待
 
 缺失模块路径的异常文本和测试替身的关键字调用能力是明确的行为边界。轻量标准库反例覆盖这两点；这些反例不是正式类型或账户回归结果。
 
-clean `4e7c811d0b69a505c263d4f567b30339527f5021` 获有限工程验收：动态93项、公共22项均0F/0E/0S，默认与显式双False对照通过；11项真实core及两项旧blob parity属于这些用例的子集。383项原始源码字节保持冻结身份；相同源码37文件的type 0E/0W、compile和ruff信用已独立核实，不冒称在新合流版本重跑。
+已合main的 `d90cf0da2941389c16b35eba14f064f9a4167a7f` 获有限工程验收：本次实际动态93项、公共22项均0F/0E/0S，默认与显式双False对照、Git新H正负例通过；11项真实core及两项旧blob parity属于这些用例的子集。403项源码原始字节保持封存身份。37文件type 0E/0W、compile与ruff为已核实的同raw静态信用；654选行55项为同源码组件信用，均未在本次重跑。
 
-[永久保全回执](/D:/code/cnn_evidence/clean_4e7c811_115_attempt0001_20261115/PRESERVATION.json) SHA256为 `af52afcf5d2c0372b3f5413cadc7616fc7d0e8f367647c96de1b1dee338e2b75`，453个payload共5,858,962字节。限定验收不覆盖normal70；其R5原范围结果仍属于原运行身份，不拼成当前全仓185项验收。原类型失败与dirty候选8F/10E的证据保留，不改写为通过。
+[永久保全回执](/D:/code/cnn_evidence/clean_d90cf0d_115_attempt0001_20261115/PRESERVATION.json) SHA256为 `2756aa857cd93ae5dccbe06d9c2099723e4d95608b825d0be6e8c8329bd2a6de`，487个payload共6,803,010字节。本次未重跑normal70；其R5原范围结果仍属于原运行身份，不拼成当前全仓计数。原类型失败、dirty候选8F/10E及4e原验收证据保留，不回写或改绑。
 
-当前合流保留4e的既有Python源码，同时纳入main真实选行模块。合流需要自己的源码身份和审批；clean Git正例依赖新HEAD，115项须在新clean身份下真实验证。已有静态信用只适用于其逐blob和原始字节一致的限定目标，不授予合流执行或账户权限。
+工程验收只绑定上述d90的源码、有限用例与组件信用，不替代30f真实输入/执行审批、历史源PIT或正式税务认证。文档状态更新不重绑运行H；新账户仍须自己的完整来源、计划与审批，不能以main合入或工程PASS自动放行。
 
 策略经济参数、默认研究开关、JSON字段、旧SHA pins及旧30f执行证据归属保持原状态；不存在新账户授权。

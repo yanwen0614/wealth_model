@@ -1,6 +1,6 @@
 # Agent Note: 信号确认驱动的完整动态仓位政策
 
-Status: implemented — 当前源码提供默认关闭的显式研究路径；30f来源及三格技术/金融产物验收完成、经济1 PASS/2 FAIL；新整合兼容性待验
+Status: implemented — 默认关闭的研究路径已随d90合main并获有限工程验收；30f三格经济1 PASS/2 FAIL，全部新账户停止
 
 ## Problem
 
@@ -189,9 +189,9 @@ core Snapshot不导出独立locked字段，不虚构该字段或从ledger合成N
 
 ### 验证边界与研究解释
 
-原分支的94项本地定向测试记录覆盖契约、有限因果扰动与真实core接口，0失败/0错误/0跳过；限定basic类型检查0错误/0告警。该范围不代表当前含已合税务/因果/archive的整合候选已通过新验证。
+原分支的94项本地定向测试记录覆盖契约、有限因果扰动与真实core接口，0失败/0错误/0跳过；限定basic类型检查0错误/0告警，均保留原运行身份。已合main的d90本次实际115项有限工程验收通过；37文件静态与654选行55项为同源码信用，R5normal70另属原范围，详见[范围与永久证据](../bug-fix/2026-11-15-dynamic-type-boundaries.md#consequences)，不拼全仓测试数。
 测试分为政策24项、core接口11项、来源/消费/准备契约41项及既有回归18项，均不加载Torch或真实生产数据。
-小夹具不替代真实验收。30f历史来源/输入技术验收与三格真实执行及金融ARTIFACT审查已有证据；当前整合源码仍需自己的CODE/组合验证，不能继承旧审批或账户授权。
+小夹具不替代真实验收。30f历史来源/输入技术验收与三格真实执行及金融ARTIFACT审查已有证据；d90的有限工程PASS不继承这些真实输入审批或账户授权。
 
 | 验证 | 资源预算，非实测结果 |
 |---|---|
@@ -242,7 +242,7 @@ primary/邻域比较完整政策效果，只提供确认期局部敏感性，不
 
 ## Consequences
 
-策略与独立入口已有实现，runner的主窗maintenance及同簿terminal开关默认False，该研究路径需显式factory、执行日历与评估末端；本整合候选尚未完成新验证，不产生新的账户授权。
+策略与独立入口已有实现并随d90合main，runner的主窗maintenance及同簿terminal开关默认False，该研究路径需显式factory、执行日历与评估末端；已完成的有限工程验收不产生新的账户授权。
 历史来源认证、prepared/plan、独立输入验收及K3:F1/F2/F3执行和消费均绑定`30f6297ec26270107e9728579730051d6425e574`。三格金融ARTIFACT审查均PASS，经济仅F1 PASS、F2/F3 FAIL，已停止新账户、余27未授权；详细数值、F2账面贡献和F3口径见[当前结果](../../../../research/halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。这不是十折/稳定性/OOS或正式税后通过。
 旧30f审批与三格receipt/plan不回写、不替换H。本版本`cnn_adapter`闭包包含已合税务源码，新执行须另行冻结H与完整闭包、审批及计划；不得为通过旧pin缩减闭包或修改合同。QG只读与F3-only资源预算分别由[QG note](../process/2026-11-15-qg-readonly-resource-budget.md)和[F3 note](../process/2026-11-15-f3-account-resource-budget.md)拥有，不合并scope或自动继承到新账户。
 新增政策可能放大持续错误排名，也可能因等待确认错过上涨；不承诺改善固定政策的通过折数。
