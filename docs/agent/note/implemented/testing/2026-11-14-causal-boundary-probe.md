@@ -32,7 +32,7 @@ quant 可选阶段只读明确提交的两个本地 Git 对象。共享函数直
 
 ## Consequences
 
-真实原始输入的[独立选行抽样提案](../../proposed/testing/2026-11-15-real-selection-audit.md)单独约束当前文件与历史缓存的比较，不改变本合成探针的输入限制或证据范围。
+真实原始输入的[独立选行决策与证据](2026-11-15-real-selection-audit.md)已获F1固定current样本的有限独立产物验收；其范围与本合成探针分别报告，不改变本探针的输入限制或证据边界。
 
 冻结 `9e52acb5109ecffef3b61fcf23e380b7fb5a5bec` 的本次运行及独立只读验收均已完成，
 结果仍只发布 `PASS_SYNTHETIC_DATASET_AND_SENSITIVITY_ONLY`。正例、三类指定故障、真实CPU F80

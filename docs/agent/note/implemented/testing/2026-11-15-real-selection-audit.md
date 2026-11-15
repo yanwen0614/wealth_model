@@ -1,6 +1,6 @@
 # Agent Note: 当前真实原始输入与历史训练缓存的独立选行抽样
 
-Status: proposed — 设计已获独立 QG 接受；候选源码具备限定小夹具自检，待独立代码复验，完整真实执行仍需单独授权
+Status: implemented
 
 ## Problem
 
@@ -8,13 +8,38 @@ half_year 审计依赖训练缓存索引，未独立重选真实源行；9e52 �
 历史 raw 缺可信内容绑定，新算 SHA 只能证明当前读取版本，不能倒证历史训练来源。
 动态账户 context states 的认证对象不同，不属于训练 warmup、窗口或标签 purge 证据。
 
-## Proposal
+## Decision
+
+实现源码固定为 `4b70169566df7389ef11e63efe85b426fe74dfbe`，入口为
+[real_selection.py](../../../../../scripts/research/causal_probe/real_selection.py)。
+27文件source摘要为 `3df1bf2ae29af133789a83ff2f05851b0d4e319383bbad116fe4c785422f21b3`。
+当前F1固定source执行报告 `PASS_CURRENT_SOURCE_SAMPLE_COMPARISON`，独立QG结论为
+`INDEPENDENT_CURRENT_SAMPLE_ARTIFACT_ACCEPTANCE PASS`。
+
+永久证据根为 `D:/code/cnn_evidence/real_selection_F1_current_4b70169_a0001_20261115`：
+[保全回执](/D:/code/cnn_evidence/real_selection_F1_current_4b70169_a0001_20261115/PRESERVATION.json)、
+[不可覆盖manifest](/D:/code/cnn_evidence/real_selection_F1_current_4b70169_a0001_20261115/MANIFEST.json)、
+[执行摘要](/D:/code/cnn_evidence/real_selection_F1_current_4b70169_a0001_20261115/payload/tmp/real_selection_execution_F1_4b_a1/summary_0001.json)。
+153个payload共6,738,132字节已逐文件copy/hash校验；32份源码快照覆盖27份runtime绑定与core其余5份文件。
+[独立QG原文](/D:/code/cnn_evidence/real_selection_F1_current_4b70169_a0001_20261115/supplements/qg_acceptance_0001/QG_MESSAGE.md)
+及[消息引用](/D:/code/cnn_evidence/real_selection_F1_current_4b70169_a0001_20261115/supplements/qg_acceptance_0001/REFERENCE.json)
+绑定session `ses_e2581bce8ffe8HYkcsznb1e2GJ`、message `msg_1deb41d1e00186wwgZz0c3DPk6`。
+
+| Role | normal / suspension / history-short | 完整匹配行 | 完整匹配窗口 |
+|---|---|---:|---:|
+| training | 000001.SZ / 000032.SZ / 002957.SZ | 511 | 301 |
+| validation | 000001.SZ / 000039.SZ / 002971.SZ | 539 | 329 |
+
+独立QG只读封存产物，重算13,386条保留raw行的身份、59context（history-short为46/51）、60输入、
+t+1/t+11价格依赖及负集；两只停牌样本恢复见证为2020-01-22和2020-08-26。
+实际cache消费与producer链由已审源码、固定输入身份及退出/比较凭据支持；QG没有重扫全源选码或重解码原cache。
+这只接受当前source下六个role样本，不关闭历史训练来源、十折完整选行、训练运行时IO、整体PIT或逐位重训缺口。
 
 仅 F1 training=2019-10-01..2020-03-31、validation=2020-04-01..2020-09-30。
 固定 relative、seq60、H10、require_labels=true、cap250；读取完整原训练 config 派生实际 cache key。
 样本及 expected 不依赖 cache、生产 selector、预测、收益或核查结果。
 只比原始行、时序、open 和窗口/标签价格依赖；不比 excess 数值、类别或 F80 features。
-本批禁止生产 fullreader stage、模型、DataLoader、训练及动态账户 context 消费。
+当前工具不执行生产fullreader stage、模型、DataLoader、训练或动态账户context消费。
 
 ### 身份与状态
 
@@ -25,8 +50,8 @@ half_year 审计依赖训练缓存索引，未独立重选真实源行；9e52 �
 - 句柄同一性、metadata 前后稳定是必要条件，不能证明远端管理员或存储层永不可改。
 - 当前 seal 下全声明且非空样本比对通过：PASS_CURRENT_SOURCE_SAMPLE_COMPARISON。
 - 历史 claim 固定 historical_training_source_binding=false；不发布历史训练闭环 PASS。
-- strict_historical 模式无外部可信、绑定历史训练及当前对象的 seal：BLOCKED_HISTORICAL_SOURCE_BINDING。
-- strict_historical 首轮只实现无 seal 拒绝，不接受任意 JSON/SHA 自动升级；可信 seal 消费另审。
+- strict_historical 当前固定返回BLOCKED_HISTORICAL_SOURCE_BINDING；接口不消费外部历史seal。
+- 任意JSON/SHA不能提升历史绑定；可信历史seal消费不属于当前接口。
 - 差异用 DIFFERENCE；必需类别缺失用 NOT_COVERED；配置/时间/重复键歧义用 BLOCKED_INPUT。
 - 资源/IO/deadline/锁失败各留明确失败码；普通异常为 ERROR，不能算差异检测成功。
 - strict IPO 无独立上市元数据时单列 NOT_COVERED；不参与三类 current 比较的通过分母。
@@ -39,7 +64,7 @@ raw 路径固定为 Z:/dev/train_data_t1_v2/train_data_v1_F60-0f3a9834_20130101-
 全 source 每 code 仅维护 last 精确 timestamp 强制严格递增；跨 row group/batch 逆序或重复即拒绝。
 不保存全源 Python set，不排序修复，不选择重复记录；乱序支持不属于本轮。
 必须验证非空合法 code、无时区日频午夜时间及非空布尔交易标记；不截日或隐式 truthy 转换。
-每 role 只维护计数、最多59个前置有效行身份、最后 False 时间、窗内 False 连段及恢复标记。
+每role只维护计数、最多59个前置有效时间、最后False时间、窗内False连段及恢复标记。
 原始物理行身份为 (current_sha256,row_group,row_index_in_group)，行号从过滤前累计，跨 batch 不重置。
 另记global_row_number=sum(前置rowgroup行数)+row_index_in_group；不声称存在压缩文件内的逐行字节offset。
 每 role 各选以下资格的字典序最小 code；规范 code 以原字符串为准，不去后缀/补零/合并。
@@ -58,7 +83,8 @@ history-short 的窗前计数涵盖 S 前全部 raw 有效记录，不能局限�
 缺类即 NOT_COVERED；已选 code 无有效窗口也不得换码，并报告非空覆盖失败。
 首遍结束发布 sample_selection.json 后才打开 cache；不根据 cache 缺码/差异回退下一个 code。
 第二遍 columns=code/kline_time/is_trading/open，同一原始句柄，遍历全部 row group。
-仅保留固定 code 的必要历史与边界反证，跨 role 共用；首遍摘要与第二遍候选行统计必须一致。
+证据保留固定code的全源记录，跨role共用；oracle按各role的E截断，证据保留行不等于训练输入。
+首遍摘要与第二遍候选行统计必须一致。
 context 前第60条、窗后首条、窗内最后11条及明确 False 行保存为边界见证。
 
 ### 独立 oracle 与实际 cache adapter
@@ -70,11 +96,11 @@ enumerate_dependencies(selected, seq_len=60, horizon=10, require_labels=True) �
 记录有效窗口及 context label、历史不足、尾部价格不足、无效原价的拒绝集合。
 端点存在性与窗口有效性分列；两行存在不能直接推出窗口必须保留，见下方标签事实边界。
 cap250 必须核实未触发；触发则 BLOCKED_UNSUPPORTED_SAMPLING，不照搬 np.linspace 自证。
-纯 compare_actual(expected, actual_rows, actual_windows) 返回全集合差异，不只比幸存交集。
+纯compare_actual(expected, dependencies, actual)返回全集合差异，不只比幸存交集。
 cache adapter 仅标准库+NumPy，不导入 data 包或其helper（父包会带入Torch），不导入Torch。
 完整 config/key 定位在同模块的纯JSON/hash构造器完成，单独重建身份、bins与relative规则摘要。
 规则常量/分组以冻结源码的可审计literal快照为依据；对源码blob/schema固定，不exec或导入生产文件。
-构造完整key payload保存，核config所有字段、版本/排除digest/UNC-stat/schema指纹，拒绝未知字段布局。
+保存完整key payload，以绑定的完整config重建所用身份/版本/排除名单/UNC-stat/schema指纹并核限定配置。
 该定位构造器不供oracle调用；固定F1两个已知key只做测试golden，不能作为运行fallback或选码依据。
 要求单一匹配 generation、.ok、meta/头部完整且 offset 无重叠越界；多 generation 不猜实际消费版本。
 meta/.ok/四个消费数组先各自取得拒写删句柄，保持到比较和终核身份完成；锁失败无普通path fallback。
@@ -122,7 +148,7 @@ environment_owner/worker.json记录PID、parent、原生创建时间、argv及�
 适配不修改venv/依赖或全局环境；本地held-child实测核同一包来源、拒写删改名和真实wait。
 8GiB读取预算、32MiB新产物预算；预留1MiB用于停止回执，写前检查剩余预算。
 先只读小 metadata/footer，计算 full seal 字节+两遍目标 column chunks+footer重复读取+cache保守预算。
-每个row group解码前记录目标列uncompressed bytes、行数、字符串/字典编码和预测展开内存。
+每个row group解码前使用目标列uncompressed bytes和行数预测展开内存。
 预检查公式为当前workerRSS+8×目标列uncompressed bytes+128×row_group行数+64MiB缓冲余量。
 预测>768MiB或footer缺必要大小/类型信息即停止，不能减收费或加额继续。
 公式是保守工程估计而非形式内存上界；字典/字符串可能额外展开，1秒RSS门仍必需并保留漏峰限制。
@@ -135,11 +161,13 @@ cache mmap 内核物理预读不可精确观察：保守预扣四个消费数组
 每次 read 前核剩余额，SHA分块<=1MiB；Arrow同样受读前预算与deadline检查，监控负责阻塞IO终止。
 估算采用 footer column-chunk compressed sizes；运行重复读可能超过预测，实际累计门仍生效。
 raw句柄直至 worker 完成保持拒写/拒删除；异常/被终止后锁随进程回收，留下 owner 真实退出记录。
-源码、request、manifest、config、cache meta/.ok 及选中切片在消费前后核身份；不重hash大 features。
+源码digest前后核一致；request/config/manifest及cache消费文件在锁内核身份，不重hash大features。
 existing cache所有消费对象持拒写删锁并终核fileID/stat；不能把当前锁及稳定stat表述为历史不可变证明。
-tmux 仅由主会话在后续明确运行窗口启动；本提案不启动 tmux、真实扫描或环境修改。
+真实运行只在主会话明确授权的独占窗口启动；F1执行已完成。
+[关闭凭据](/D:/code/cnn_evidence/real_selection_F1_current_4b70169_a0001_20261115/supplements/closure_0001/closure_receipt.json)
+记录独占tmux $942的session/pane、全部已记录PID消失及共享锁不存在后，仅定向关闭该dead session。
 
-### 最低产物与接口
+### 产物与接口
 
 request.json 固定mode、paths、deadline；CLI固定HEAD及独立审查的expected-source-sha256，源码常量固定两role/规则/预算。
 source digest涵盖新模块，防止未提交候选在同HEAD下变化；不接受自定义fold或任意code。
@@ -157,11 +185,11 @@ pre-excess成员未知时仍检查其60行及j+1/j+11结构依赖；存在性通
 receipt.json、held_worker.json内1秒采样、IO摘要、日志和 MANIFEST.json 保留真实退出及源码身份。
 结果各自固定 source_PIT_verified=false、historical_training_source_binding=false、bitwise_retraining_verified=false。
 historical_tenfold_causality_verified=false；strict IPO未覆盖单列；全局结果不能用 plain PASS 替代限定状态。
-只复用 causal_probe.contracts 的 require/ProbeViolation/write_json/output_path，和 provenance 的小源码核验方法。
-原 oracle.day/expected_windows、observe_reader、datasets.build 不用于真实模式，避免截日/子池excess/16MiB假设。
+真实链路由独立的小模块实现，不导入synthetic的contracts/provenance/owner执行链。
+原oracle.day/expected_windows、observe_reader、datasets.build不用于真实模式，避免截日/子池excess/16MiB假设。
 原 synthetic 入口、16MiB夹具上限、9项测试和7 child阶段保持原样；真实工具采用同包内薄入口。
 
-### 精确实现文件范围（QG设计通过后）
+### 模块与文档
 
 | 路径 | 职责 |
 |---|---|
@@ -169,13 +197,13 @@ historical_tenfold_causality_verified=false；strict IPO未覆盖单列；全局
 | scripts/research/causal_probe/real_source.py | 两遍窄列扫描、预选统计、计量seek/read adapter、current seal |
 | scripts/research/causal_probe/row_oracle.py | 纯行结构、独立context/窗口/拒绝集合与比较 |
 | scripts/research/causal_probe/real_cache.py | 无data导入的fullcfg/key构造、锁内四数组只读mmap、实际输出解码和唯一行映射 |
-| scripts/research/causal_probe/windows_read_lock.py | 最小ctypes Win32锁/句柄身份与清理；可注入API测试 |
+| scripts/research/causal_probe/windows_read_lock.py | 最小ctypes Win32锁、句柄身份与清理 |
 | scripts/research/causal_probe/real_resources.py | 预算、绝对deadline、1秒采样及held-child停止/wait |
 | tests/unit/scripts/test_real_selection_oracle.py | 独立数学/样本规则/唯一映射向量 |
 | tests/unit/scripts/test_real_selection_io.py | mini parquet/cache、锁、IO、预算、deadline、receipt故障 |
-| docs/agent/note/proposed/testing/2026-11-15-real-selection-audit.md | 此设计提案 |
+| docs/agent/note/implemented/testing/2026-11-15-real-selection-audit.md | 当前决策与有限证据边界 |
 | docs/agent/note/implemented/testing/2026-11-14-causal-boundary-probe.md | 仅交叉链接，保留合成probe当前状态 |
-| docs/README.md | 提案导航与当前未执行状态 |
+| docs/README.md | 当前状态与证据导航 |
 
 不改 data/training/config/train.py、synthetic代码、SQLite helper、依赖/锁文件/虚拟环境。
 新模块导入不得执行IO或导入data/torch；纯oracle及cache decoder通过import拒绝守卫验证隔离。
@@ -193,42 +221,31 @@ owner仅接受严格int的receipt退出码与真实wait相等且PASS恰配实际
 schema来自固定原文件的单次有界footer-only读取：头4字节、尾8字节、533365字节footer，共533377字节。
 同一拒写删句柄前后身份相同；Arrow仅解析原样footer的内存封套，未解码列块；schema文本SHA为
 dea24a3b3e00d59914e683254573eb1fc3f62aae187c054a77f07c6c00c4bb62，行数12404539、字段70。
-该小元数据来源不提供raw完整内容seal；内容扫描、全文件hash与生产cache数组消费仍未执行，历史绑定仍false。
+该golden元数据本身不提供raw完整内容seal；真实执行的独立full seal、窄列扫描与cache比较另见永久执行证据。
+当前raw SHA为c46a86305e17c0b068a62a11d77ccf7e0d6de69da27e393f30c70c8cc09c007a，历史绑定仍false。
 golden仅用于离线测试，不参与运行定位fallback，也不根据已知key反推schema。
 
-### 必要测试向量
+### 验证覆盖
 
-| 向量 | 必须结果 |
-|---|---|
-| 窗前58/59/60 true，窗内71 true | context恰58/59/59；少历史延迟首label；完整窗不含第60条前置行 |
-| 60条输入+11条未来 vs 60+10 | 前者恰1窗口；后者0；末端j+11<=E，窗后补行仍不允许 |
-| 5条False跨batch并恢复True | suspension资格成立；False不进入60条窗口或价格计数 |
-| normal/short两候选反转物理code顺序 | 仍取字典序最小；cache缺码或差异不换码 |
-| raw逆序/重复、cache重复且同价格 | 明确BLOCKED_INPUT；不同时间值相同仍按唯一时间绑定 |
-| null flag/time/code、非午夜或tz时间 | BLOCKED_INPUT；不截日合并 |
-| base NaN/0/负数，target NaN/0/负数，inf/溢出 | 前三种base及targetNaN拒绝；有限target0/负数可保留；inf/溢出未覆盖 |
-| float64有限而float32溢出、不同全池excess贡献 | index准则不以float32或excessfinite替代；excess可用性固定未覆盖 |
-| context58故障、额外窗后行、移label/price一行 | 指定row/window/dependency差异；普通异常不能计DETECTED |
-| 任意cache index/offset越界/重叠、缺.ok、多generation | 拒绝；不降级猜版本或重建cache |
-| features及future_ret路径装读拒绝桩 | 真实比较仍完成；证明不读F80或excess数组 |
-| current无历史seal；strict无seal | current可限定PASS且historical=false；strict BLOCKED |
-| Win32 API fake返回共享冲突/身份改变/异常 | 拒绝并精确close；正常共享仅READ，绝不WRITE/DELETE |
-| 本地小文件持锁时另进程write/delete/rename | 后续获准测试时验证拒绝；关闭后恢复可写，不碰真实raw |
-| raw/cache任一锁失败、路径替换、映射fileID不符 | BLOCKED，无path fallback；所有已持句柄精确关闭 |
-| rowgroup预测展开越768MiB或缺footer大小 | 解码前停止；无大set、无全batch Python records |
-| footer预测超8GiB、运行重复read越界、32MiB耗尽 | 数据read/写入前停止；预留失败receipt；不重试 |
-| fakeclock等于/越过deadline、RSS超限、采样器失败 | 明确失败，held child terminate+wait，无经济/语义FAIL冒充 |
-| 缺类、样本无窗口、strictIPO无listing | 覆盖明确，空比较不得PASS；IPO未覆盖不误称真实上市认证 |
+core的46项定向测试覆盖独立选行、horizon/缺失价格、严格时间与唯一键、锁内NPY解码、
+预算/deadline、原生产key离线golden、导入隔离、真实本地拒写删改名及末尾身份/退出凭据配对。
+[定向日志](/D:/code/cnn_evidence/real_selection_F1_current_4b70169_a0001_20261115/supplements/verification/v3_green_0003.log)
+和[原synthetic的9项回归](/D:/code/cnn_evidence/real_selection_F1_current_4b70169_a0001_20261115/supplements/verification/v3_synthetic_0001.log)
+保留真实退出；这些工程测试与独立真实产物验收分别报告。
+launcher的[25个fake向量](/D:/code/cnn_evidence/real_selection_F1_current_4b70169_a0001_20261115/supplements/launcher_r2/green_0002.log)
+验证清理失败不得返回0、owner实际退出不改写、非空held.failure保留lease、foreign锁不删除和kill后真实wait。
+真实执行总时长254.31秒，六个退出观察均为0；计费IO为4,842,166,441字节，worker采样峰值118,349,824字节。
 
 ## Alternatives considered
 
 - 完全因历史seal缺失阻止真实核查：无法取得当前文件的有用抽样证据；分current/strict并保留false。
-- 放宽原synthetic入口接受生产路径：破坏已验16MiB和固定阶段约束；采用同包薄入口和小工具复用。
+- 放宽原synthetic入口接受生产路径：破坏已验16MiB和固定阶段约束；采用同包薄入口与独立小模块。
 - 原生产fullreader重放：1.5～3GiB预计超本profile，且不是本批必需；只比历史cache实际输出。
 - 以动态states证书替代训练源认证，或用新SHA反证历史：对象/时间不匹配，禁止该推论。
 
 ## Consequences
 
-与[合成probe决策](../../implemented/testing/2026-11-14-causal-boundary-probe.md)并存，互不替代。
-即使限定PASS，也只覆盖F1两role固定样本的当前内容与指定cache比较；不关闭历史十折选行缺口。
-不关闭运行时训练IO、整体源PIT、逐位可重训、正式税费或经济验收。无真实执行记录时不得宣告通过。
+与[合成probe决策](2026-11-14-causal-boundary-probe.md)并存，互不替代。
+当前独立验收只覆盖F1两role固定样本的当前内容与指定cache比较；不能迁移为历史十折选行认证。
+历史训练源绑定、训练运行时IO、整体源PIT、逐位可重训仍未获认证；strict IPO和excess标签可用性仍NOT_COVERED。
+当前完整SHA不能倒证历史版本，动态账户context states不能替代训练warmup选行，工程与数据证据也不等于经济验收。

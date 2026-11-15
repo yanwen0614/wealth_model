@@ -17,7 +17,7 @@
 
 ## `docs/research/` — 研究结论
 
-真实训练选行抽样工具已有[候选实现与设计约束](agent/note/proposed/testing/2026-11-15-real-selection-audit.md)，代码待独立复验；已读取有界footer元数据，raw完整seal/行扫描及历史cache数组比较尚未执行。当前文件比较与历史训练来源绑定分别报告。
+真实训练选行工具及其F1当前固定样本核查已获有限独立产物验收；源码、永久证据与范围见[选行决策与证据](agent/note/implemented/testing/2026-11-15-real-selection-audit.md)。training 511行/301窗口、validation 539行/329窗口均匹配；历史训练源绑定、十折完整选行、整体PIT与逐位重训仍未获认证。
 
 band10四臂的单折泛化、固定十折计划及只读40格汇总见[逐折执行决策](agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
 
