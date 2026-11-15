@@ -187,4 +187,17 @@ full40由owner27456持有Popen child22472（actual24036），2026-11-14 23:41:16
 
 core0.1.3 Parquet只持久化15个经济字段；episode/order/fill/sequence四IDs在raw↔ledger另核，Parquet身份持久化仍 **NOT_PERSISTED**。40格归零敏感性均 **NOT_COMPUTED**，`parameter_stability_verified=false`、`cross_fold_carry_verified=false`、`formal_actual=false`；PIT和外部依赖完整复现未获证明。G-C为18格`OBSERVED_ONLY`、22格无观测声明，不代表所有市场条件覆盖。F8冻结账面已独立重算但归零敏感性未验，不借旧A敏感性替代新臂；不改变既有half_year原主档账面6/10、归零5/10的另一实验结论。
 
-[动态仓位管理与自适应执行](../agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍属独立候选，真实来源/context及十折旧A对照已获限定技术范围的[独立输入验收PASS/READY](D:/code/cnn_evidence/dynamic_input_qg_30f6297_20261115_v5/RUN_RESULT.json)；首格K3:F1已单独授权，收益结果未产出，F2/F3须待真实前驱及另行授权，候选尚未合主线。该技术输入结论不升级PIT、正式税或收益验收；固定四政策与计划保持不变，原提案不改。
+[动态仓位管理与自适应执行](../agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍属独立候选，已获限定技术范围的[独立输入验收PASS/READY](D:/code/cnn_evidence/dynamic_input_qg_30f6297_20261115_v5/RUN_RESULT.json)，F1/F2已有下述真实结果；F3已按真实F2前驱获授权，但尚无可采信经济结果，到F3暂停，后27节点未授权。候选源码尚未合主线；固定四政策、原40格、计划和机制提案保持不变。
+
+### 动态K3前缀的当前结果
+
+截至2026-11-15 12:11 +08:00，K3:F1/F2均已独立消费、consumer及outer真实exit0，另获QG金融ARTIFACT审查PASS。经济判定为主窗研究年化≥0且年化超额>0，研究年化按242/(Nmain−1)，buffer另列；下表总收益、HS300累计收益和年化单位为%，年化超额为pp，保留9位小数。三scope峰值/超限仅指已保存的观测状态。
+
+| 动态节点 | 主窗总收益 % | HS300累计 % | 研究年化 % | 年化超额 pp | 三scope峰值/超限 | 经济 |
+|---|---:|---:|---:|---:|---|---|
+| K3:F1 | +24.980996802 | +7.844657623 | +58.602408860 | +41.695570971 | 均10 / 均0 | PASS |
+| K3:F2 | −5.139751370 | −4.781938433 | −9.860790606 | −0.670173835 | 均10 / 均0 | FAIL |
+
+来源为永久前缀根 `D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/cells/` 下的 [F1报告](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/cells/K3_F1/a0001/consumer_report.json)及[F2报告](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/cells/K3_F2/a0001/consumer_report.json)，两者producer/consumer H均为30f、旧A对照MATCHED。[F1 receipt](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/cells/K3_F1/a0001/consumer_report.receipt.json) SHA256为`f70821d0f725d6153e33b0809a98c452c86fd42b4bad82ea1aacfa6798285cae`；[F2 receipt](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/cells/K3_F2/a0001/consumer_report.receipt.json)为`029e8210cebf806c24cbc8e97e03c7fd835ca77dfa17f0b7122663ad63b62c92`。F1 QG金融审查消息为`msg_1dd5453d8001R7Xw5tnckPpKtJ`；技术ARTIFACT PASS不替代经济判定，F2实际亏损且跑输基准仍记FAIL。
+
+F3尚无可采信经济结果，不推定其账户已启动；startup NO_CHILD不填经济FAIL，重试attempt不算新增折。两折只是历史开发结果，不构成完整十折或30格完成结论；`final_source_content_proof=false`、`formal_actual=false`，源PIT、科学oracle独立性、稳定性和干净OOS未升级。输入技术READY和三scope观察不等于最高研究目标通过。
