@@ -2,7 +2,9 @@
 
 **本文件是文档导航的唯一入口。** 找东西先看这里，不要凭印象在目录里翻。
 
-**本版本包含因果边界probe、股息税务foundation、归档reader及默认关闭的动态研究开关。** 原390候选70项正常父包组合回归（因果9＋税务31＋archive30）为0F/0E/0S、INTEGRATION_70_UNIT PASS；该运行身份保留，不代表当前含动态接线的整合源码已复验。当前候选尚待组合验证，不涵盖生产税务接入或新的账户授权。
+**本版本包含因果边界probe、真实选行工具、股息税务foundation、归档reader及默认关闭的动态研究开关。** clean `4e7c811` 的有限工程验收通过：动态93项、公共22项均0F/0E/0S，默认开关与显式双False一致；同源码37文件type为0E/0W、compile与ruff通过，见[永久验收回执](/D:/code/cnn_evidence/clean_4e7c811_115_attempt0001_20261115/PRESERVATION.json)。当前合流版本尚待限定验证，不继承该运行的源码审批或账户授权。
+
+normal70保留[R5原范围结果](/D:/code/cnn_evidence/integration_98d6a64_qa_r5_attempt0001_20261115/FINAL_SUMMARY.json)：因果9＋税务31＋archive30，70项0F/0E/0S；它与4e的115项属于不同运行身份，不是当前合流重跑的全仓185项。工程验收不涵盖生产税务接入或策略经济晋级。
 
 股息税务账本[foundation源码](../backtest/cnn_adapter/tax_ledger/README.md)原52636b1的31项namespace测试、限定basic类型检查及源码审查通过；390正常父包导入另已验证。生产runner/core cash/debit仍未接入，扣收/冻结时点、分钱舍入层级、特殊月末/闰年三项规则缺口开放。[决策与证据边界](agent/note/implemented/feature/2026-11-14-holding-tax-ledger.md)，formal_actual=false。
 
@@ -17,11 +19,13 @@
 
 ## `docs/research/` — 研究结论
 
+真实训练选行工具及其F1当前固定样本核查已获有限独立产物验收；源码、永久证据与范围见[选行决策与证据](agent/note/implemented/testing/2026-11-15-real-selection-audit.md)。training 511行/301窗口、validation 539行/329窗口均匹配；历史训练源绑定、十折完整选行、整体PIT与逐位重训仍未获认证。
+
 band10四臂的单折泛化、固定十折计划及只读40格汇总见[逐折执行决策](agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
 
 固定政策的[当前结果索引](research/halfyear_four_arm_band10_results_20261114.md)分别列producer、逐折独审、29d金融归档消费及390组合验证。真实F1/full40金融proof已完成，独立FINANCIAL_ARTIFACT_REVIEW PASS；经济通过A/B各6/10、C/D各5/10，均未达8/10。产物审查未独立重算40账户，归档完整性不等于策略收益达标；正式税后、PIT、40格归零/稳定性、carry及场景边界仍保留。
 
-当前源码提供[动态仓位政策](agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)的显式研究开关，默认关闭；[固定十折研究接口](research/dynamic_position_study.md)提供canonical30、来源认证、prepared与独立消费契约。历史审批、输入验收及K3:F1/F2/F3执行/消费仍绑定30f，金融ARTIFACT审查均通过，经济1 PASS、2 FAIL，见[三格结果](research/halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。首轮到F3已暂停、全部新账户停止、后27未授权；本整合候选尚待验证，不继承30f审批或取得新账户授权。固定40及PIT/正式税/稳定性边界不变。
+当前源码提供[动态仓位政策](agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)的显式研究开关，默认关闭；[固定十折研究接口](research/dynamic_position_study.md)提供canonical30、来源认证、prepared与独立消费契约。历史审批、输入验收及K3:F1/F2/F3执行/消费仍绑定30f，金融ARTIFACT审查均通过，经济1 PASS、2 FAIL，见[三格结果](research/halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。首轮到F3已暂停、全部新账户停止、后27未授权；4e有限工程验收不改变经济结论，当前合流版本待限定验证，不继承30f审批或取得新账户授权。固定40及PIT/正式税/稳定性边界不变。
 
 half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026-11-13-halfyear-seed-study.md)：
 固定三 seed 与十折，计划与集成工具可用，研究任务未执行，多父账户消费门尚未完成。
@@ -168,7 +172,7 @@ CA 整合树的可审代码与材料索引；"已永久丢失"一节写于 18 �
 
 ### `docs/agent/note/` — Agent Note（决策理由）
 
-动态研究入口的局部类型声明与行为边界见[类型边界决策](agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md)；源码修复尚待独立类型与有限回归复验。
+动态研究入口的局部类型声明与行为边界见[类型边界决策](agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md)；4e限定115项与37文件静态信用通过，当前合流版本待限定验证。
 
 架构/技术决策的**唯一归属地**：记录「为什么这样做、放弃了什么备选」。
 普通文档只写当前状态，理由链接到对应 note。
