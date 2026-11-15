@@ -185,19 +185,86 @@ full40由owner27456持有Popen child22472（actual24036），2026-11-14 23:41:16
 
 因果实测仍绑定`9e52acb`，[探针说明](causal_boundary_probe.md)仅覆盖合成F80边界/故障灵敏度，历史十折IO、完整源PIT、真实source/context闭环及逐位重训未关闭。税务原独立实测仍绑定`52636b1`；390已通过正常父包导入，但[税务范围](../../backtest/cnn_adapter/tax_ledger/README.md)仍不含生产runner/core cash/debit接入与完整税务规则，`formal_actual=false`。各运行证据H与文档版本分别记录。
 
-core0.1.3 Parquet只持久化15个经济字段；episode/order/fill/sequence四IDs在raw↔ledger另核，Parquet身份持久化仍 **NOT_PERSISTED**。40格归零敏感性均 **NOT_COMPUTED**，`parameter_stability_verified=false`、`cross_fold_carry_verified=false`、`formal_actual=false`；PIT和外部依赖完整复现未获证明。G-C为18格`OBSERVED_ONLY`、22格无观测声明，不代表所有市场条件覆盖。F8冻结账面已独立重算但归零敏感性未验，不借旧A敏感性替代新臂；不改变既有half_year原主档账面6/10、归零5/10的另一实验结论。
+core0.1.3 Parquet只持久化15个经济字段；episode/order/fill/sequence四IDs在raw↔ledger另核，Parquet身份持久化仍 **NOT_PERSISTED**。40格归零敏感性均 **NOT_COMPUTED**，`parameter_stability_verified=false`、`cross_fold_carry_verified=false`、`formal_actual=false`；PIT和外部依赖完整复现未获证明。G-C为18格`OBSERVED_ONLY`、22格无观测声明，不代表所有市场条件覆盖。F8冻结账面已独立重算但归零敏感性未验，不借旧A敏感性替代新臂；不改变既有half_year原主档账面6/10、归零5/10的另一实验结论。固定四政策方向已停止推进，上述未覆盖项是结果限制，不是当前执行清单或追加运行授权。
 
-[动态仓位管理与自适应执行](../agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍属独立候选，已获限定技术范围的[独立输入验收PASS/READY](D:/code/cnn_evidence/dynamic_input_qg_30f6297_20261115_v5/RUN_RESULT.json)，F1/F2已有下述真实结果；F3已按真实F2前驱获授权，但尚无可采信经济结果，到F3暂停，后27节点未授权。候选源码尚未合主线；固定四政策、原40格、计划和机制提案保持不变。
+[动态仓位管理与自适应执行](../agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍属独立候选，已获限定技术范围的[独立输入验收PASS/READY](D:/code/cnn_evidence/dynamic_input_qg_30f6297_20261115_v5/RUN_RESULT.json)，首轮K3:F1/F2/F3真实执行、独立消费及金融ARTIFACT审查完成，经济1 PASS、2 FAIL。已在F3暂停，全部新账户停止，后27节点未授权。候选源码尚未合主线；固定四政策、原40格、计划和机制提案保持不变。
 
 ### 动态K3前缀的当前结果
 
-截至2026-11-15 12:11 +08:00，K3:F1/F2均已独立消费、consumer及outer真实exit0，另获QG金融ARTIFACT审查PASS。经济判定为主窗研究年化≥0且年化超额>0，研究年化按242/(Nmain−1)，buffer另列；下表总收益、HS300累计收益和年化单位为%，年化超额为pp，保留9位小数。三scope峰值/超限仅指已保存的观测状态。
+截至2026-11-15，K3:F1/F2/F3均已独立消费、producer/consumer/outer真实exit0，金融ARTIFACT审查均PASS；经济判定为主窗研究年化≥0且年化超额>0，研究年化按242/(Nmain−1)，buffer另列。下表总收益、HS300累计收益和年化单位为%，年化超额为pp，保留9位小数。三scope峰值/超限仅指已保存的观测状态，不扩展为含pending的完整峰值。
 
-| 动态节点 | 主窗总收益 % | HS300累计 % | 研究年化 % | 年化超额 pp | 三scope峰值/超限 | 经济 |
-|---|---:|---:|---:|---:|---|---|
-| K3:F1 | +24.980996802 | +7.844657623 | +58.602408860 | +41.695570971 | 均10 / 均0 | PASS |
-| K3:F2 | −5.139751370 | −4.781938433 | −9.860790606 | −0.670173835 | 均10 / 均0 | FAIL |
+| 动态节点 | 主窗总收益 % | HS300累计 % | 研究年化 % | 年化超额 pp | 三scope峰值/超限 | 经济 | 金融QG |
+|---|---:|---:|---:|---:|---|---|---|
+| K3:F1 | +24.980996802 | +7.844657623 | +58.602408860 | +41.695570971 | 均10 / 均0 | PASS | PASS |
+| K3:F2 | −5.139751370 | −4.781938433 | −9.860790606 | −0.670173835 | 均10 / 均0 | FAIL | PASS |
+| K3:F3 | −10.896396962 | −14.347922508 | −21.069867268 | +6.142818320 | 均10 / 均0 | FAIL | PASS |
+
+相同三窗的旧A为F1/F2经济PASS、F3 FAIL（2/3），动态为F1 PASS、F2/F3 FAIL（1/3）。F1/F3总收益有改善，但没有新增经济PASS窗，F2由PASS退为FAIL。这仅描述三开发窗，不外推十折、不合成三窗连续NAV，也不据1/3否定所有动态方向；现有证据不足以支持改参或扩大账户范围，保持暂停评估。
 
 来源为永久前缀根 `D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/cells/` 下的 [F1报告](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/cells/K3_F1/a0001/consumer_report.json)及[F2报告](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/cells/K3_F2/a0001/consumer_report.json)，两者producer/consumer H均为30f、旧A对照MATCHED。[F1 receipt](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/cells/K3_F1/a0001/consumer_report.receipt.json) SHA256为`f70821d0f725d6153e33b0809a98c452c86fd42b4bad82ea1aacfa6798285cae`；[F2 receipt](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/cells/K3_F2/a0001/consumer_report.receipt.json)为`029e8210cebf806c24cbc8e97e03c7fd835ca77dfa17f0b7122663ad63b62c92`。F1 QG金融审查消息为`msg_1dd5453d8001R7Xw5tnckPpKtJ`；技术ARTIFACT PASS不替代经济判定，F2实际亏损且跑输基准仍记FAIL。
 
-F3尚无可采信经济结果，不推定其账户已启动；startup NO_CHILD不填经济FAIL，重试attempt不算新增折。两折只是历史开发结果，不构成完整十折或30格完成结论；`final_source_content_proof=false`、`formal_actual=false`，源PIT、科学oracle独立性、稳定性和干净OOS未升级。输入技术READY和三scope观察不等于最高研究目标通过。
+F3主窗实际为 **2021-10-08～2022-03-31，119日/118期**，研究年化使用242/118；HS300主窗年化−27.212685588%，最大回撤13.897226165%。core年化−20.912774748%使用242/119，是另一口径，不替换研究年化−21.069867268%；正超额不抵消实际负收益，仍记经济FAIL。相对旧A同窗总收益−14.555151%、研究年化−27.573388%，分别改善3.658754pp及6.503520pp，未改变FAIL；`MATCHED`仅支持共享context下的观察政策比较，不是单规则因果归因。
+
+F3主窗末现金538771.03038元＋6只已上市持仓账面市值352265元＝NAV891036.03038元；末日marks同日，缺失/陈旧mark和应收为0。buffer于2022-04-07全清，NAV886856.84696元、相对主窗末−0.469025188%，单独报告，不替主窗经济判定；raw fill身份join228笔、snapshot/ledger bridge123日。
+
+F3永久根为`D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/f3_account_budget_v4_a0005/`：[EXECUTION_TERMINAL](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/f3_account_budget_v4_a0005/execution/K3_F3_a0005/EXECUTION_TERMINAL.json) SHA256为`94024c2309a619027e7084f06979675d23a921cb27df31c3503cd57cff9b2d91`，绑定[consumer报告](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/f3_account_budget_v4_a0005/cells/K3_F3/a0005/consumer_report.json) SHA256 `d6075cdd6c6da6b897b8867a566065e833b681b10ba926e1e8a3c7da99d7c8e1`及[receipt](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/f3_account_budget_v4_a0005/cells/K3_F3/a0005/consumer_report.receipt.json) SHA256 `cfc3d8c13dfb96d91c44c2384ad685f2e76e5e019970b0bb1d6efbc205492577`。F3独立QG为FINANCIAL_ARTIFACT_REVIEW PASS（`ses_e258341eeffenqAYQsO6Piidty`、`msg_1ddcfb326001ivBM353MiVl46I`），核对实际小文件SHA并作小NAV/benchmark独立算术；未重跑账户或完整ledger，不升级为PIT或税后认证。
+
+首轮三格为1 PASS、2 FAIL，全部新账户已停止，后27节点未授权。旧启动技术失败保留，不计经济分母，不把重试记为新折；三格不构成十折/30格、稳定性、干净OOS或正式税后通过。`final_source_content_proof=false`、`formal_actual=false`、源PIT和科学oracle独立性边界保留。F3费用与记录事件由下方三日志诊断补列；原终态cost aggregate=null保持封存字节，不回写。含pending完整事件峰和未提交cash/slot拒因仍不可独立确认，保留null，不填0。资源决策及实测范围见[F3-only预算note](../agent/note/implemented/process/2026-11-15-f3-account-resource-budget.md)。
+
+#### 三格费用与记录视图
+
+以下均为已封存实际输出的小诊断，不重算账户。现金费用为commission＋stamp tax＋transfer fee，slippage已嵌入执行价，仅单列、不再扣除。主窗和buffer按成交日期分开；fills是实际成交事件数，不是raw/store行数。
+
+| 节点 | 主窗fills | 主窗现金费用 元 | 主窗内含slippage 元 | buffer fills | buffer现金费用 元 | buffer内含slippage 元 |
+|---|---:|---:|---:|---:|---:|---:|
+| K3:F1 | 219 | 8453.28398 | 27111.00000 | 4 | 377.71444 | 636.00000 |
+| K3:F2 | 243 | 8537.51370 | 20554.50000 | 8 | 532.81060 | 868.00000 |
+| K3:F3 | 222 | 7619.96962 | 15355.00000 | 6 | 425.18342 | 814.00000 |
+
+F3主窗费用拆分为2179.83440＋5222.17600＋217.95922＝7619.96962元。F3声明test起日2021-10-01，实际主窗首交易日2021-10-08、anchor为2021-09-30；不得套用其他年份窗口。
+
+利用度来自非终端主窗decision记录，按已观察日等权。listed mark视图不含未上市权益和应收，不是总资产权重，不把现金与listed视图强制归一成100%。
+
+| 节点 | 记录数 | 可用现金均值 %NAV | listed视图均值 %NAV | 实际上市持仓数均值 |
+|---|---:|---:|---:|---:|
+| K3:F1 | 117 | 58.6750680 | 41.3247813 | 7.3761 |
+| K3:F2 | 123 | 47.0844673 | 52.8815564 | 8.6423 |
+| K3:F3 | 118 | 64.8607793 | 35.1392207 | 6.0339 |
+
+F3记录的decision occupied slots含pending预约，均值6.9237、最大10；只覆盖上述118条decision，不代表含pending的全部事件峰，也不能据此补推未发单cash/slot拒因。
+
+F1/F2来源为各自[F1 DIAGNOSTIC](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/execution/K3_F1_a0001/DIAGNOSTIC.json)、[F2 DIAGNOSTIC](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/execution/K3_F2_a0001/DIAGNOSTIC.json)及[F1 UTILIZATION](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/execution/K3_F1_a0001/UTILIZATION.json)、[F2 UTILIZATION](D:/code/cnn_evidence/dynamic_30f6297_prefix3_20261115/revisions/outer_wait_v3/execution/K3_F2_a0001/UTILIZATION.json)。F3来源为独立[REPORT.json](D:/code/cnn_evidence/dynamic_F3_diagnostic_20261115_0001/REPORT.json)（SHA256 `ff67037ff1a3835bbd24d4fb94db3110fedcb42ff604d343619069e53950cc3d`）、[SUMMARY](D:/code/cnn_evidence/dynamic_F3_diagnostic_20261115_0001/SUMMARY.md)及[COSTS](D:/code/cnn_evidence/dynamic_F3_diagnostic_20261115_0001/COSTS.csv)。该F3诊断只读封存三类小日志及绑定元数据，未读ledger、states/provider/parquet或远端，未新跑账户；不升级为全流水或单规则因果认证。
+
+#### F3触发、订单完成与目标达成分列
+
+| 记录原因 | 目标触发（不同cycle/version） | intents | fill events | 完整OrderResult完成 |
+|---|---:|---:|---:|---:|
+| PROBE / first_entry | 105 | 105 | 105 | 105 |
+| confirmation_upgrade | 18 | 18 | 18 | 18 |
+| double_weak | 78 | 78 | 78 | 78 |
+| rank_exit | 21 | 21 | 21 | 21 |
+| 半退 / profit_first_weak（本批未观察） | 0 | 0 | 0 | 0 |
+| TERMINAL_PHASE | 不计目标触发 | 6 | 6 | 6 |
+
+实际228个订单均filled，完整OrderResult完成要求状态filled且请求股数全部成交；`cycle_closed`有105个不同周期。上述两者均不证明fill瞬间账户目标股数已达成：`target_shares_reached_on_fill_distinct_cycle_version=null`，本诊断未独立读ledger，不用订单完成或周期关闭代替目标达成。0仅表示本批相应事件未观察；未记录/不可观测条件仍为unknown，不补0。
+
+#### F2证券贡献：实际账面路径
+
+区间为2021-04-01～2021-09-30，空仓anchor为2021-03-31，初始资金100万元。证券贡献定义为卖出金额−买入金额−现金费用＋实际末日账面资产；滑点已含成交价，不二次扣除。实际CA现金保留全局未分摊桶，不猜按码归属。以下差额均为 **dynamic−A，单位元**，不含单证券CA分配。
+
+| 实际路径分组 | 证券数 | 贡献差额 元 |
+|---|---:|---:|
+| 仅A实际成交/持有（A-only） | 16 | −239467.463920 |
+| 仅动态实际成交/持有（dynamic-only） | 62 | +8477.715260 |
+| 两臂均实际成交/持有（common） | 36 | −123616.989726 |
+| 实际未分摊净CA现金差 | 不按码分配 | −5369.000000 |
+
+114码证券贡献差（不含CA）为−354606.738386元，加实际未分摊净CA差−5369元，得到实际NAV变化差 **−359975.738386元**。两臂现金及NAV在0.000001元容差内对账通过，单臂各项残差绝对值均小于4.3e−10元；跨臂差额的未解释NAV残差仍为 **−4.802132025361061e−10元**，不覆写为0，其他未分摊桶见原报告。
+
+002176.SZ的A贡献为149593.826200元，动态无实际成交或持有；300409.SZ、600089.SH的A贡献分别为57660.722080元、49676.947000元。common中的600704.SH、300708.SZ、601377.SH，其dynamic−A差额分别为−44684.895640元、−26494.408960元、−24437.978780元。
+
+300708.SZ两臂成交日期相同，但数量与执行价格均不同，不能描述为“只有仓位数量差”。`CA_cash_by_code=null`表示未提供按码CA付款归属，`reason=null`或CSV空值不补推拒单原因。未参与臂的贡献0只表示本窗无观察成交/持仓；本批unknown-end-mark及missing_terminal_marks清单均为空。
+
+永久[REPORT.json](D:/code/cnn_evidence/dynamic_F2_contributions_20261115_0001/REPORT.json) SHA256为`77594695b5b2b68ca97748b8a94e620060011711931d88c60c2075e457bb4d7c`；另见[SUMMARY](D:/code/cnn_evidence/dynamic_F2_contributions_20261115_0001/SUMMARY.md)、[PER_CODE](D:/code/cnn_evidence/dynamic_F2_contributions_20261115_0001/PER_CODE.csv)及[实际成交示例](D:/code/cnn_evidence/dynamic_F2_contributions_20261115_0001/EXAMPLE_TRADES.csv)。该分解只描述实际成交/持有路径，不是单规则因果归因；未提交拒因不推断，不构造最优持有或替换路径收益。范围仍为pretax开发诊断、`formal_actual=false`，不改变原固定40格或动态F2经济FAIL。
+
+有限QG复核为 **FINANCIAL_ARTIFACT_REVIEW PASS**（`ses_e258341eeffenqAYQsO6Piidty`、`msg_1ddc468c0001zWhxBu8sxaDD26`），仅支持四份指定产物的内部一致性。该复核未启动subprocess、未重新hash REPORT、未读取原始ledger或重算账户，不追加独立SHA验证或完整原始流水认证，也不升级PIT、正式税后或单规则因果结论。
