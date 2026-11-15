@@ -17,6 +17,8 @@
 
 ## `docs/research/` — 研究结论
 
+真实训练选行抽样工具已有[候选实现与设计约束](agent/note/proposed/testing/2026-11-15-real-selection-audit.md)，代码待独立复验；已读取有界footer元数据，raw完整seal/行扫描及历史cache数组比较尚未执行。当前文件比较与历史训练来源绑定分别报告。
+
 band10四臂的单折泛化、固定十折计划及只读40格汇总见[逐折执行决策](agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
 
 固定政策的[当前结果索引](research/halfyear_four_arm_band10_results_20261114.md)分别列producer、逐折独审、29d金融归档消费及390组合验证。真实F1/full40金融proof已完成，独立FINANCIAL_ARTIFACT_REVIEW PASS；经济通过A/B各6/10、C/D各5/10，均未达8/10。产物审查未独立重算40账户，归档完整性不等于策略收益达标；正式税后、PIT、40格归零/稳定性、carry及场景边界仍保留。
