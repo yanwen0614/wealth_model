@@ -187,7 +187,7 @@ full40由owner27456持有Popen child22472（actual24036），2026-11-14 23:41:16
 
 core0.1.3 Parquet只持久化15个经济字段；episode/order/fill/sequence四IDs在raw↔ledger另核，Parquet身份持久化仍 **NOT_PERSISTED**。40格归零敏感性均 **NOT_COMPUTED**，`parameter_stability_verified=false`、`cross_fold_carry_verified=false`、`formal_actual=false`；PIT和外部依赖完整复现未获证明。G-C为18格`OBSERVED_ONLY`、22格无观测声明，不代表所有市场条件覆盖。F8冻结账面已独立重算但归零敏感性未验，不借旧A敏感性替代新臂；不改变既有half_year原主档账面6/10、归零5/10的另一实验结论。固定四政策方向已停止推进，上述未覆盖项是结果限制，不是当前执行清单或追加运行授权。
 
-[动态仓位管理与自适应执行](../agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍属独立候选，已获限定技术范围的[独立输入验收PASS/READY](D:/code/cnn_evidence/dynamic_input_qg_30f6297_20261115_v5/RUN_RESULT.json)，首轮K3:F1/F2/F3真实执行、独立消费及金融ARTIFACT审查完成，经济1 PASS、2 FAIL。已在F3暂停，全部新账户停止，后27节点未授权。候选源码尚未合主线；固定四政策、原40格、计划和机制提案保持不变。
+当前源码提供[动态仓位政策](../agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)的显式研究开关，默认关闭，入口契约见[动态研究接口](dynamic_position_study.md)。历史30f来源、审批、plan及[输入技术验收](D:/code/cnn_evidence/dynamic_input_qg_30f6297_20261115_v5/RUN_RESULT.json)身份不变；首轮K3:F1/F2/F3执行/独立消费及金融ARTIFACT审查均完成，经济1 PASS、2 FAIL。已在F3暂停，全部新账户停止，后27节点未授权。当前整合候选尚未获新组合验收或新账户授权，不把旧30f审批换绑新H；固定四政策、原40格、封存plan与receipt不改。
 
 ### 动态K3前缀的当前结果
 
@@ -268,3 +268,7 @@ F1/F2来源为各自[F1 DIAGNOSTIC](D:/code/cnn_evidence/dynamic_30f6297_prefix3
 永久[REPORT.json](D:/code/cnn_evidence/dynamic_F2_contributions_20261115_0001/REPORT.json) SHA256为`77594695b5b2b68ca97748b8a94e620060011711931d88c60c2075e457bb4d7c`；另见[SUMMARY](D:/code/cnn_evidence/dynamic_F2_contributions_20261115_0001/SUMMARY.md)、[PER_CODE](D:/code/cnn_evidence/dynamic_F2_contributions_20261115_0001/PER_CODE.csv)及[实际成交示例](D:/code/cnn_evidence/dynamic_F2_contributions_20261115_0001/EXAMPLE_TRADES.csv)。该分解只描述实际成交/持有路径，不是单规则因果归因；未提交拒因不推断，不构造最优持有或替换路径收益。范围仍为pretax开发诊断、`formal_actual=false`，不改变原固定40格或动态F2经济FAIL。
 
 有限QG复核为 **FINANCIAL_ARTIFACT_REVIEW PASS**（`ses_e258341eeffenqAYQsO6Piidty`、`msg_1ddc468c0001zWhxBu8sxaDD26`），仅支持四份指定产物的内部一致性。该复核未启动subprocess、未重新hash REPORT、未读取原始ledger或重算账户，不追加独立SHA验证或完整原始流水认证，也不升级PIT、正式税后或单规则因果结论。
+
+**F2旧A的有效入选范围**：旧H7da的实际源码绑定为factory=None→target、额外过滤全关。令L为完整排名、O为占用集合，`selected=[c for c in L[:100] if c not in O][:max(10-len(O),0)]`；占用最多10时，把扫描切片换成`L[:10]`不改变selected，有效新买候选rank≤10，执行拒单不向更深排名回扫。100是扫描带配置，“旧A有效100 vs 动态10”不作为本窗混杂解释；旧A按实际候选均分可用现金、rank>600退出的事实不变。相同rank上界不代表完整入退政策或账户路径相同。
+
+三只A-only赢家002176.SZ、300409.SZ、600089.SH，在旧A买入信号日动态排名也分别为2/3/2；未发单原因仍unknown。`trend_valid`是历史窗口有效性，不等于`weak=False`；post-intent现金/占用不能推断pre-intent拒单。补充依据为[有效候选核验](D:/code/cnn_evidence/dynamic_F2_six_paths_20261115_0001/EFFECTIVE_CANDIDATES_ADDENDUM.md)，SHA256 `a2aa24adaaa2c36fdfc4ca5ed5d19517a914c17f1f8b01c8b8d041f6bbd3d085`；这是冻结源码接线与保存路径的核验，不是新运行时类采证，不选择或授权新的策略实验。
