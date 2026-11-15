@@ -221,7 +221,9 @@ def _label_quality_metadata(pred_cache: Mapping) -> dict[str, str]:
     }
 
 
-def _resolver_identity(resolver: Callable[[date, str], CostConfig] | None) -> str:
+def _resolver_identity(
+    resolver: Callable[[date, str], CostConfig] | Callable[[StrategyBuildRequest], object] | None,
+) -> str:
     """resolver 的可哈希身份：callable 本身不可哈希，用 ``module.qualname`` 落血缘。"""
     if resolver is None:
         return "static"

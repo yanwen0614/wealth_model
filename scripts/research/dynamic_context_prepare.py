@@ -9,6 +9,10 @@ import subprocess
 import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    from backtest.cnn_adapter.ca.corporate_actions import CorporateActionProvider
 
 from scripts.research import dynamic_position_study as study
 from scripts.research.dynamic_evidence_contracts import approved_manifest, bind_source_payload
@@ -201,10 +205,13 @@ def prepare_fold(recipe, stage, fold, out, approval_ref, parent_stage_ref):
         state_dates = tuple(sorted(set(history + execution)))
         stats = dump_states(out / 'states.json', codes, state_dates, execution, shared.states, historical)
         shared_events = {event.event_id: event for event in shared.actions.events}
-        history_events = {event.event_id: event for event in bundle.provider.events if event.ex_date >= history[0]}
+        # include_corporate_actions=True 构造 provider；事件构造器拒绝缺失 ex_date。
+        provider = cast('CorporateActionProvider', bundle.provider)
+        history_events = {event.event_id: event for event in provider.events if cast(date, event.ex_date) >= history[0]}
         for key, event in shared_events.items():
             study.require(key in history_events, 'history derivation omitted shared action')
-            left, right = json_value(event), json_value(history_events[key])
+            left = cast(dict[str, object], json_value(event))
+            right = cast(dict[str, object], json_value(history_events[key]))
             study.require({k: v for k, v in left.items() if k != 'source_snapshot_hash'} ==
                           {k: v for k, v in right.items() if k != 'source_snapshot_hash'}, 'shared/history CA economic fields differ')
             history_events[key] = event

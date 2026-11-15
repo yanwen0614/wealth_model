@@ -44,12 +44,12 @@ def preload_schema():
     import importlib.util
     import sys
 
-    from scripts.research.dynamic_position_study import InputBlocked, require
+    from scripts.research.dynamic_position_study import InputBlocked, module_path, require
 
     path = ROOT / 'data/schema.py'
     existing = sys.modules.get('data.schema')
     if existing is not None:
-        require(Path(existing.__file__).resolve() == path.resolve(), 'schema was loaded from another tree')
+        require(module_path(existing).resolve() == path.resolve(), 'schema was loaded from another tree')
         return
     spec = importlib.util.spec_from_file_location('data.schema', path)
     if spec is None or spec.loader is None:

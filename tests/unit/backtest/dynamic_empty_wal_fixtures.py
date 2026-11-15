@@ -1,6 +1,10 @@
 """本地空WAL与句柄替身；diagnostic owner仅为合成契约数据。"""
+from __future__ import annotations
+
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TypedDict
 
 from scripts.research import dynamic_position_study as study
 from scripts.research.dynamic_position_artifacts import write
@@ -9,6 +13,11 @@ from scripts.research.dynamic_sqlite_sidecar import ACTION, EMPTY_SHA
 
 def reference(path):
     return {'path': str(Path(path).resolve()), 'sha256': study.sha(path)}
+
+
+class PinnedConstants(TypedDict):
+    PREP_SHA: str
+    REGISTRY_SHA: str
 
 
 class EmptyWalFixture:
@@ -56,11 +65,11 @@ class EmptyWalFixture:
         self.open = set()
         self.db_reads = 0
         self.reader_calls = []
-        self.callback = None
-        self.fail_lock = None
+        self.callback: Callable[[EmptyWalFixture], None] | None = None
+        self.fail_lock: str | None = None
         self.bad_eof = False
 
-    def pinned_constants(self):
+    def pinned_constants(self) -> PinnedConstants:
         return {'PREP_SHA': self.inheritance['origin_manifest']['sha256'], 'REGISTRY_SHA': self.inheritance['registry']['sha256']}
 
     @contextmanager

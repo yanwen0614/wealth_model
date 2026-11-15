@@ -12,7 +12,7 @@ DAYS = tuple(date(2020, 1, 1) + timedelta(days=i) for i in range(100)
 CODE = '000001.SZ'
 
 
-def bar(day, code=CODE, price=10.0, *, open_price=None):
+def bar(day, code=CODE, price=10.0, *, open_price=None) -> MarketBar:
     return MarketBar(code, day, open_price if open_price is not None else price,
                      price + 1, price - 1, price, 100_000_000, price * 100_000_000,
                      True, False, False)
@@ -24,7 +24,7 @@ class TinyMarket:
         self.missing = set()
         self.calls = []
 
-    def get_bar(self, instrument_id, trading_date):
+    def get_bar(self, instrument_id, trading_date) -> MarketBar | None:
         if (instrument_id, trading_date) in self.missing:
             return None
         price = self.prices.get((instrument_id, trading_date), 10.0)
@@ -41,6 +41,8 @@ class TinyMarket:
 
 
 class TinyAdapter:
+    true_ret: dict[date, float]
+
     def __init__(self, daily=None):
         self.daily = daily or {}
         self.queries = []

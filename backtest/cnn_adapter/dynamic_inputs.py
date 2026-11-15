@@ -78,7 +78,7 @@ class DynamicInputs:
                 rows[bar.trading_date] = bar
             valid = lambda bar: (bar is not None and bar.is_trading and bar.market_state_known and positive(bar.close))
             quote = rows.get(day)
-            price = float(quote.close) if valid(quote) else None
+            price = float(quote.close) if quote is not None and valid(quote) else None
             if price is not None and code in positions and positions[code].price != price:
                 raise ValueError(f"fresh T raw/view mark mismatch: {code} {day}")
             crossed = any(start <= event <= day for event in ca.get(code, ()))

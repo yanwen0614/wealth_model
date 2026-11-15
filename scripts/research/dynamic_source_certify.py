@@ -249,7 +249,8 @@ def prepare_after_parent_copy(recipe, recipe_ref, root, final_root, files, seeds
             artifacts[fold][role] = reference(local)
     database = next((root / value['relative_path'] for key, value in files.items()
                      if key.casefold() == recipe['status_db_original'].casefold()), None)
-    study.require(database is not None, 'recipe database is not an exact certified original source mapping')
+    if database is None:
+        raise study.InputBlocked('recipe database is not an exact certified original source mapping')
     benchmark = {key: reference(seed_root / copied['benchmark/' + key]['relative_path']) for key in ('reference', 'snapshot')}
     stage = {'status': 'PARENT_BYTES_CERTIFIED_NOT_COMPLETE', 'registry_sha256': study.REGISTRY_SHA,
         'generation_root': str(root.resolve()), 'raw_market_path': str((root / 'raw').resolve()),

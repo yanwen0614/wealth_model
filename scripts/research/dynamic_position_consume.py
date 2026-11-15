@@ -89,7 +89,8 @@ def generic_module(name, relative):
 
     path = Path(__file__).resolve().parents[2] / relative
     spec = importlib.util.spec_from_file_location(name, path)
-    study.require(spec is not None and spec.loader is not None, 'generic evidence module unavailable')
+    if spec is None or spec.loader is None:
+        raise study.InputBlocked('generic evidence module unavailable')
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -135,7 +136,7 @@ def consume(root, manifest_sha, owner_ref, *, verify_certified_content=False):
     for name in approval['sources']:
         bind_source_payload(approval, name, repo / name)
     consumer_sources = {name: study.sha(repo / name) for name in approval['sources']}
-    core_root = Path(backtest_core.__file__).resolve().parent
+    core_root = study.module_path(backtest_core).resolve().parent
     core_sources = {path.relative_to(core_root).as_posix(): study.sha(path) for path in core_root.rglob('*.py')}
     study.require(backtest_core.__version__ == '0.1.3' and core_sources ==
                   {name: value['sha256'] for name, value in plan['descriptor']['environment']['core_sources'].items()},

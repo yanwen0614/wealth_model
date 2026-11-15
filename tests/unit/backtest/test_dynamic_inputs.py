@@ -34,8 +34,8 @@ class TestDynamicInputs(unittest.TestCase):
             context.at(DAYS[21], signal_time_for(DAYS[21]).replace(hour=9), [CODE], market, {})
         original = market.get_bars
 
-        def malicious(codes, start, end):
-            result = original(codes, start, end)
+        def malicious(instrument_ids, start, end, interval='1d'):
+            result = original(instrument_ids, start, end, interval)
             result[CODE] += (bar(DAYS[22]),)
             return result
 

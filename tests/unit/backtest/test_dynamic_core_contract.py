@@ -80,18 +80,20 @@ class ObservedFactory(DynamicStrategyFactory):
 
     def __call__(self, request):
         built = super().__call__(request)
-        original = built.strategy.orders_for
+        strategy = self.strategy
+        assert strategy is not None
+        original = strategy.orders_for
 
         def observed(**kwargs):
             view = kwargs['account']
             captured = {'day': kwargs['trading_date'], 'available_cash': view.available_cash, 'nav': view.nav,
                         'positions': {code: item.shares for code, item in view.positions.items()},
-                        'sequence_before': built.strategy.book._sequence}
+                        'sequence_before': strategy.book._sequence}
             orders = original(**kwargs)
             self.calls.append({**captured, 'orders': orders})
             return orders
 
-        built.strategy.orders_for = observed
+        strategy.orders_for = observed
         return built
 
 
@@ -100,11 +102,12 @@ class TestDynamicCoreContract(unittest.TestCase):
         market = TinyMarket({(CODE, DAYS[index]): 10 + 0.2 * (index - 21) for index in range(22, 30)})
         original_bar = market.get_bar
 
-        def modified_bar(code, day):
-            value = original_bar(code, day)
+        def modified_bar(instrument_id, trading_date):
+            value = original_bar(instrument_id, trading_date)
+            assert value is not None
             if volume is not None:
                 value = dataclasses.replace(value, volume=volume, amount=volume * value.close)
-            if day == reject_day:
+            if trading_date == reject_day:
                 value = dataclasses.replace(value, limit_up=True)
             return value
 
@@ -122,7 +125,9 @@ class TestDynamicCoreContract(unittest.TestCase):
                 strategy_factory=factory, extra_observers=(factory,), maintain_main_missing_signals=True,
                 coordinated_terminal=True, commission_rate_buy=0, commission_rate_sell=0,
                 min_commission=5, stamp_tax_rate=0, transfer_fee_rate=0)
-        return result, factory.strategy
+        strategy = factory.strategy
+        assert strategy is not None
+        return result, strategy
 
     def test_real_feedback_first_fill_confirmation_and_single_terminal_owner(self):
         outcome, strategy = self.run_dynamic()
@@ -197,9 +202,10 @@ class TestDynamicCoreContract(unittest.TestCase):
         market = TinyMarket()
         original = market.get_bar
 
-        def ca_bar(code, day):
-            value = original(code, day)
-            return dataclasses.replace(value, corporate_action_reference_required=True) if day == DAYS[24] else value
+        def ca_bar(instrument_id, trading_date):
+            value = original(instrument_id, trading_date)
+            assert value is not None
+            return dataclasses.replace(value, corporate_action_reference_required=True) if trading_date == DAYS[24] else value
 
         market.get_bar = ca_bar
         kwargs = {'pred_cache': cache(), 'dates': DAYS[21:26], 'parquet_path': 'unused', 'mode': 'target',
@@ -226,6 +232,7 @@ class TestDynamicCoreContract(unittest.TestCase):
         strategy = types.SimpleNamespace(orders_for=lambda **kwargs: ())
         config = {'K': 3, 'nested': {'ratios': [0.05, 0.1]}}
         resolved = runner._resolve_factory_result(runner.StrategyBuildResult(strategy, 10, config))
+        assert resolved.strategy_config_identity is not None
         config['nested']['ratios'][0] = 0.9
         self.assertEqual(resolved.strategy_config_identity['nested']['ratios'], [0.05, 0.1])
         self.assertIsNone(runner._resolve_factory_result(strategy).strategy_config_identity)
@@ -243,9 +250,10 @@ class TestDynamicCoreContract(unittest.TestCase):
         market = TinyMarket()
         original_bar = market.get_bar
 
-        def ca_bar(code, day):
-            value = original_bar(code, day)
-            return dataclasses.replace(value, corporate_action_reference_required=True) if day == DAYS[24] else value
+        def ca_bar(instrument_id, trading_date):
+            value = original_bar(instrument_id, trading_date)
+            assert value is not None
+            return dataclasses.replace(value, corporate_action_reference_required=True) if trading_date == DAYS[24] else value
 
         market.get_bar = ca_bar
         factory = ObservedFactory(inputs(((CODE, DAYS[24]),)), DAYS[25])
@@ -259,6 +267,7 @@ class TestDynamicCoreContract(unittest.TestCase):
                 strategy_factory=factory, extra_observers=(factory, recorder), maintain_main_missing_signals=True,
                 coordinated_terminal=True, commission_rate_buy=0, commission_rate_sell=0,
                 min_commission=5, stamp_tax_rate=0, transfer_fee_rate=0)
+        assert factory.strategy is not None
         cycle = factory.strategy.book.cycles[CODE]
         self.assertTrue(cycle.ca_blocked)
         self.assertEqual((cycle.stage, cycle.target), ('EXIT_LATCHED', 0))
@@ -290,6 +299,7 @@ class TestDynamicCoreContract(unittest.TestCase):
         class CashMarket(TinyMarket):
             def get_bar(self, instrument_id, trading_date):
                 value = super().get_bar(instrument_id, trading_date)
+                assert value is not None
                 return dataclasses.replace(value, high=value.close * 1.001, low=value.close * 0.999,
                     corporate_action_reference_required=instrument_id == CODE and trading_date == calendar[90])
 
@@ -321,6 +331,7 @@ class TestDynamicCoreContract(unittest.TestCase):
                 maintain_main_missing_signals=True, coordinated_terminal=True, commission_rate_buy=0,
                 commission_rate_sell=0, min_commission=5, stamp_tax_rate=0, transfer_fee_rate=0)
         before = next(row for row in factory.calls if row['day'] == calendar[90])
+        assert factory.strategy is not None
         decision = next(row for row in factory.strategy.trace if row['kind'] == 'decision'
                         and row['day'] == calendar[90].isoformat())
         self.assertEqual((decision['ranks'][second], decision['cycles'][second]['target']), (1, 100))

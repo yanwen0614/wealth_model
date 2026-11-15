@@ -5,9 +5,11 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
+from types import ModuleType
 
 from scripts.research.walkforward_folds_v2 import get_fold_v2_for_protocol
 
@@ -37,6 +39,13 @@ class InputBlocked(ValueError):
 def require(condition, message):
     if not condition:
         raise InputBlocked(message)
+
+
+def module_path(module: ModuleType) -> Path:
+    filename = module.__file__
+    if filename is None:
+        raise TypeError('module file path is required')
+    return Path(filename)
 
 
 def digest(value):
@@ -122,7 +131,7 @@ def validate_plan(plan):
     return plan
 
 
-def dates(values, label):
+def dates(values: Iterable[str], label: str) -> tuple[date, ...]:
     result = tuple(date.fromisoformat(value) for value in values)
     require(bool(result) and result == tuple(sorted(set(result))), label + ' must be nonempty sorted distinct dates')
     return result
@@ -160,8 +169,9 @@ def validate_prepared(spec, plan, node):
                'horizon': 10, 'features': 80, 'normalize': 'relative', 'dataset_end': '2026-09-30'}
     require(all(spec.get(key) == value for key, value in science.items()), 'prepared scientific identity')
     market = dates(spec['calendar'], 'market calendar')
-    main = tuple(day for day in market if fold['test_start'] <= day.isoformat() <= fold['test_end'])
-    require(len(main) >= 2 and list(map(date.isoformat, main)) == spec['main_dates'], 'main calendar coverage')
+    main: tuple[date, ...] = tuple(day for day in market if fold['test_start'] <= day.isoformat() <= fold['test_end'])
+    if len(main) < 2 or list(map(date.isoformat, main)) != spec['main_dates']:
+        raise InputBlocked('main calendar coverage')
     start, end = market.index(main[0]), market.index(main[-1])
     require(start >= 20 and len(market) > end + 3, 'missing trend history/anchor/buffer')
     history, buffer = market[start - 20:start], market[end + 1:end + 4]
@@ -623,7 +633,7 @@ def bootstrap_descriptor(value):
     require(not subprocess.check_output(['git', 'status', '--porcelain'], cwd=root).strip(), 'bootstrap requires frozen clean code')
     require(backtest_core.__version__ == '0.1.3', 'bootstrap core changed')
     recipe = read(checked(value['recipe']))
-    core = Path(backtest_core.__file__).resolve().parent
+    core = module_path(backtest_core).resolve().parent
     ref = lambda path: {'path': str(path.resolve()), 'sha256': sha(path)}
     fee = {'version': 'historical_T_buy_v1', 'commission': CostConfig(**UNIFIED_FEES).model_dump(mode='json')}
     return {'schema': 'dynamic_descriptor_v1', 'study_id': value['study_id'],

@@ -7,10 +7,27 @@ from dataclasses import fields, is_dataclass
 from datetime import UTC, date, datetime
 from enum import Enum
 from pathlib import Path
+from typing import TypedDict, cast
 
 from scripts.research.dynamic_position_study import benchmark_window, digest, require, sha
 
 SCHEMA = 'dynamic_account_artifacts_v1'
+
+
+class SnapshotPayload(TypedDict):
+    date: str
+    cash: float
+    positions: dict[str, object]
+    nav: float
+    receivables_value: float
+    unlisted_entitlements: dict[str, object]
+    available_cash: float
+    gross_receivables_value: float
+    withholding_payable_value: float
+    gross_cash_dividends_paid: float
+    withheld_cash_dividends_paid: float
+
+
 REQUIRED = ('account_returned.json', 'all_snapshots.jsonl', 'order_results.jsonl', 'nav_main.jsonl',
     'nav_buffer.jsonl', 'context.json', 'resolved_costs.jsonl', 'trades_raw.jsonl', 'ledger.jsonl',
     'decisions.jsonl', 'targets.jsonl', 'union.json', 'input_identity.json', 'run.json',
@@ -73,7 +90,8 @@ def finalize(out, outcome, strategy, spec, plan, node, curve, resolved):
     from backtest.cnn_adapter.execution_ledger import compare_trade_events, verify_ledger
     from scripts.research.c3_union_from_ledger import summarize_ledger
 
-    snapshots = [json_value(value) for value in outcome.result.account_snapshots]
+    # core AccountSnapshot 的全部 dataclass 字段由 json_value 原样递归输出。
+    snapshots = [cast(SnapshotPayload, json_value(value)) for value in outcome.result.account_snapshots]
     require([row['date'] for row in snapshots] == spec['execution_calendar'], 'core snapshot calendar differs')
     by_day = {row['date']: row for row in snapshots}
     main = [{'date': day, 'nav': by_day[day]['nav']} for day in spec['main_dates']]

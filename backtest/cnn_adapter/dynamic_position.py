@@ -239,7 +239,7 @@ class DynamicStrategyFactory:
         self.policy = DynamicPolicy() if policy is None else policy
         if type(self.policy) is not DynamicPolicy:
             raise TypeError("the frozen DynamicPolicy type is required")
-        self.strategy = None
+        self.strategy: DynamicPositionStrategy | None = None
 
     def __call__(self, request):
         from backtest.cnn_adapter.runner import StrategyBuildResult

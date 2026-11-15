@@ -83,7 +83,7 @@ def execute(spec, out, plan, node, reviewed_sha):
     from backtest.cnn_adapter.runner import run_cnn_backtest, write_cnn_result
 
     study.require(reviewed_sha == plan['descriptor']['execution_H'], 'reviewed H differs from plan')
-    core_root = Path(backtest_core.__file__).resolve().parent
+    core_root = study.module_path(backtest_core).resolve().parent
     identity = study.execution_identity(ROOT, plan, core_root, backtest_core.__version__)
     study.validate_prepared(spec, plan, node)
     inherited = study.check_source_inheritance(spec['inheritance'], spec['raw_market_path'], spec['raw_codes'])
@@ -139,7 +139,12 @@ def execute(spec, out, plan, node, reviewed_sha):
             raw_market_path=Path(spec['raw_market_path']), verified_execution_states=states,
             corporate_action_provider=actions, period_id=spec['fold'],
             execution_config=ExecutionConfig(execution_mode='t1_open', final_liquidation='mark'),
-            initial_capital=1_000_000.0, corporate_action_tax_policy='pretax', **UNIFIED_FEES,
+            initial_capital=1_000_000.0, corporate_action_tax_policy='pretax',
+            commission_rate_buy=UNIFIED_FEES['commission_rate_buy'],
+            commission_rate_sell=UNIFIED_FEES['commission_rate_sell'],
+            min_commission=UNIFIED_FEES['min_commission'],
+            stamp_tax_rate=UNIFIED_FEES['stamp_tax_rate'],
+            transfer_fee_rate=UNIFIED_FEES['transfer_fee_rate'],
             cost_config_resolver=resolver, strategy_factory=factory, extra_observers=(factory,),
             maintain_main_missing_signals=True, coordinated_terminal=True,
             ledger_path=out / 'ledger.jsonl', raw_trades_path=out / 'trades_raw.jsonl')
