@@ -187,4 +187,4 @@ full40由owner27456持有Popen child22472（actual24036），2026-11-14 23:41:16
 
 core0.1.3 Parquet只持久化15个经济字段；episode/order/fill/sequence四IDs在raw↔ledger另核，Parquet身份持久化仍 **NOT_PERSISTED**。40格归零敏感性均 **NOT_COMPUTED**，`parameter_stability_verified=false`、`cross_fold_carry_verified=false`、`formal_actual=false`；PIT和外部依赖完整复现未获证明。G-C为18格`OBSERVED_ONLY`、22格无观测声明，不代表所有市场条件覆盖。F8冻结账面已独立重算但归零敏感性未验，不借旧A敏感性替代新臂；不改变既有half_year原主档账面6/10、归零5/10的另一实验结论。
 
-[动态仓位管理与自适应执行](../agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍属独立候选，有限CODE审查与定向验证已通过，真实来源/context准备进行中；最终输入验收和收益研究未完成，尚未合主线。固定四政策与计划保持不变，原提案不改。
+[动态仓位管理与自适应执行](../agent/note/proposed/feature/2026-11-14-dynamic-position-management.md)仍属独立候选，真实来源/context及十折旧A对照的producer准备已完成，见[输入收尾证据](D:/code/cnn_evidence/dynamic_source_30f6297_20261115/resume_0007/TERMINAL_SUMMARY.json)；独立输入验收待通过，30节点均NOT_EXECUTED，收益未启动、当前无账户授权或运行，尚未合主线。准备产物不等于独立验收PASS；固定四政策与计划保持不变，原提案不改。
