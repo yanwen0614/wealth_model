@@ -182,6 +182,7 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 | `implemented/process/2026-11-11-grid1-stability-variant-selection.md` | 网格 1 变体选择与预算：F1 为何不可被失败折替代、模型扰动为何选 `dropout` 而非 `d_model`/`layers`、耗时为何按 76–135 min 区间估、判定为何改三标签计数分解 |
 | `implemented/process/2026-11-11-gate1-resource-gate.md` | 第一门资源门的决策理由：为何内存要连续 3 次采样取最小值、为何 GPU 判据不看 `utilization_pct`、为何未知一律 fail-closed（`--allow-unknown-gpu` 已删除）、为何连续采样不构成并发保护 |
 | [implemented/process/2026-11-13-halfyear-frozen-npz-cpu-contract.md](agent/note/implemented/process/2026-11-13-halfyear-frozen-npz-cpu-contract.md) | 固定 NPZ 的 CPU 回放资源契约与适用范围：F1/band10 真实退化门已 PASS，锁内消费限本次空 WAL；不覆盖 band100/其他折、正式 PIT 或税后预算，结果见 [F1 报告](research/halfyear_gate1_f1_20261113.md) |
+| [implemented/process/2026-11-15-qg-readonly-resource-budget.md](agent/note/implemented/process/2026-11-15-qg-readonly-resource-budget.md) | QG外部只读validator资源profile已封存实现，首次真实完整运行未执行；fake配置合同及默认NOT_EXECUTED检查不等于CODE、真实资源门或输入验收PASS。仅限QG，不适用于账户、训练、源复制或context生成 |
 | `implemented/feature/2026-11-10-batched-v2-orders-generator.md` | 分批 orders 生成器：状态机为何由成交回报驱动、幂等键如何设计、carry 持仓与 episode 生命周期如何收口 |
 | `implemented/bug-fix/2026-11-10-batched-order-id-cross-instance.md` | 分批 order_id 跨策略实例碰撞：为何 `_next_episode_id` 只查当前打开的 episode 不够、cycle_counter 如何进入身份原语 |
 | `implemented/bug-fix/2026-11-10-v2-tied-rank-spearman.md` | v2 判据 #8 改用平均秩 Spearman：`np.argsort` 序位秩把同值拆成互不相同的名次且依赖枚举顺序，为何改 `_average_rank` / `_spearman_average_rank` |
