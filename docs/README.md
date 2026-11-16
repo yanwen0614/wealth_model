@@ -19,6 +19,8 @@ normal70保留[R5原范围结果](/D:/code/cnn_evidence/integration_98d6a64_qa_r
 
 ## `docs/research/` — 研究结论
 
+新的模型能力方向见[学习股票选择与完整仓位动作提案](agent/note/proposed/feature/2026-11-16-learned-position-actions.md)：规划未实现，不把评分加人工仓位配置称为端到端；LGDW F3继续按既有授权作为规则基线推进。当前文档优先级见[NEXT](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)，本方向不新增LGDW输入/CODE门禁或运行授权。
+
 真实训练选行工具及其F1当前固定样本核查已获有限独立产物验收；源码、永久证据与范围见[选行决策与证据](agent/note/implemented/testing/2026-11-15-real-selection-audit.md)。training 511行/301窗口、validation 539行/329窗口均匹配；历史训练源绑定、十折完整选行、整体PIT与逐位重训仍未获认证。
 
 band10四臂的单折泛化、固定十折计划及只读40格汇总见[逐折执行决策](agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
