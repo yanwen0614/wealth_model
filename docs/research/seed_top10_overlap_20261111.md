@@ -22,10 +22,13 @@
 | 折 | seed | 路径 | 行数 | 交易日 |
 |---|---|---:|---:|---:|
 | F10 | 42 | `logs/walkforward_v2_fullcalendar/F10/preds.npz` | 641,985 | 126 |
-| F10 | 123 | `cnn_wt_grid1/logs/grid1/S10-123/infer/F10/preds.npz` | 641,985 | 126 |
-| F10 | 2024 | `cnn_wt_grid1/logs/grid1/S10-2024/infer/F10/preds.npz` | 641,985 | 126 |
+| F10 | 123 | [preds/S10-123__F10__preds.npz](grid1_stability_results_20261111.md#grid1-archive-files) | 641,985 | 126 |
+| F10 | 2024 | [preds/S10-2024__F10__preds.npz](grid1_stability_results_20261111.md#grid1-archive-files) | 641,985 | 126 |
 | F1 | 42 | `logs/walkforward_v2_fullcalendar/F1/preds.npz` | 451,050 | 118 |
-| F1 | 123 | `cnn_wt_grid1/logs/grid1/S01-123/infer/F1/preds.npz` | 451,050 | 118 |
+| F1 | 123 | [preds/S01-123__F1__preds.npz](grid1_stability_results_20261111.md#grid1-archive-files) | 451,050 | 118 |
+
+三个 grid1 变体的链接指向 main 文档中的永久位置表；归档采用扁平文件名，历史源路径与归档文件逐项对应。
+seed=42 的两份基线仍按表中原路径引用。
 
 五个文件的 `exp_ret` **无 NaN**、`(code, date)` **无重复**，故「双方 `exp_ret` 均有限的
 共同股票集」在本数据上等于「双方共同出现的 code 集合」，逐日两侧候选池完全相同，

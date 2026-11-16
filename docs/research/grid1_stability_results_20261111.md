@@ -2,7 +2,7 @@
 
 - 日期：2026-11-11
 - 预注册：`docs/research/grid1_stability_prereg_20261111.md`（冻结 commit `2aadb5d`，187 行）
-- 变体训练 worktree：`D:\code\cnn_wt_grid1`（分支 `feat/grid1-stability`，git head `401336b`）
+- 变体训练源身份：分支 `feat/grid1-stability`，git head `401336b1433c687c0e10cd13681f242964ca995a`；当前源码导航见 [walkforward_train.py](../../scripts/research/walkforward_train.py)，历史训练身份不随 main HEAD 改绑。
 - 基线：v2 冻结回测产物（不重跑）
 - 性质：**§6.2 完整覆盖（6 项）**，小样本稳定性描述；不是超参搜索，不是 v2 判据的一部分
 
@@ -13,7 +13,7 @@
 | 归档根 | `D:\code\cnn_evidence\grid1_20261111\` |
 | 校验清单 | `D:\code\cnn_evidence\grid1_20261111\SHA256SUMS.csv`（100 行，`sha256,bytes,relpath`） |
 | 归档说明 | `D:\code\cnn_evidence\grid1_20261111\MANIFEST.md` |
-| 源 worktree（保留，未清理） | `D:\code\cnn_wt_grid1\` |
+| 当前源码与说明入口 | [训练脚本](../../scripts/research/walkforward_train.py)、[冻结预注册](grid1_stability_prereg_20261111.md)；原始运行身份见 §4 |
 
 归档规模：**100 文件 / 470,528,999 字节（448.73 MiB）**，SHA256 双向复算 **mismatch = 0**。
 
@@ -31,9 +31,25 @@
 
 **未归档项：无。** 源侧 `logs/grid1/` + `tmp/` 下 100 个文件（不含 `tmp/__pycache__`）已全量复制。
 
-`preds/` 归档为扁平命名 `<variant>__<fold>__preds.npz`，与源路径
-`logs/grid1/<variant>/infer/<fold>/preds.npz` 一一对应；源 worktree 尚存，故
-`seed_top10_overlap_20261111.md` 所依赖的路径当前仍可直接定位。
+`preds/` 归档为扁平命名 `<variant>__<fold>__preds.npz`，与历史源路径
+`logs/grid1/<variant>/infer/<fold>/preds.npz` 一一对应。预测与分析脚本的当前位置见下表，
+[跨 seed 选股重合度报告](seed_top10_overlap_20261111.md)据此定位三个变体输入。
+
+<a id="grid1-archive-files"></a>
+
+### 0.1 预测与分析脚本的永久位置
+
+| 历史源相对路径（训练源身份同 §4） | 永久归档文件 |
+|---|---|
+| `logs/grid1/S10-123/infer/F10/preds.npz` | [preds/S10-123__F10__preds.npz](/D:/code/cnn_evidence/grid1_20261111/preds/S10-123__F10__preds.npz) |
+| `logs/grid1/S10-2024/infer/F10/preds.npz` | [preds/S10-2024__F10__preds.npz](/D:/code/cnn_evidence/grid1_20261111/preds/S10-2024__F10__preds.npz) |
+| `logs/grid1/S01-123/infer/F1/preds.npz` | [preds/S01-123__F1__preds.npz](/D:/code/cnn_evidence/grid1_20261111/preds/S01-123__F1__preds.npz) |
+| `tmp/grid1_analyze.py` | [scripts/grid1_analyze.py](/D:/code/cnn_evidence/grid1_20261111/scripts/grid1_analyze.py) |
+| `tmp/grid1_rule_selftest.py` | [scripts/grid1_rule_selftest.py](/D:/code/cnn_evidence/grid1_20261111/scripts/grid1_rule_selftest.py) |
+
+映射依据为归档 [MANIFEST.md](/D:/code/cnn_evidence/grid1_20261111/MANIFEST.md) §2.1、§2.3 与
+[SHA256SUMS.csv](/D:/code/cnn_evidence/grid1_20261111/SHA256SUMS.csv) 的同名条目。
+本表是现存归档的位置索引；归档清单记录原校验结果，不构成新的全量内容复验或 worktree 可退役证明。
 
 ## 1. 执行摘要
 
