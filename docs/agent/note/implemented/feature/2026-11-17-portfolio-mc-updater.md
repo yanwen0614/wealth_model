@@ -76,3 +76,21 @@ caller initialization/source/cutoff declarations. Fresh common synthetic A/B
 weights are supplied by the caller. This bounded optimizer has no half-year
 trajectory support, evaluation runner, economic/tax acceptance, or effective
 learning claim. The account shell and Trainer/training entry remain separate.
+
+## Referenced streaming computation
+
+The opt-in StreamingUpdater owns EpisodeRowStore references and light state bytes,
+with all four complete schedules registered before sampling. The legacy short
+tensor API remains unchanged. A referenced batch exposes its original private
+updater through a read-only owner property. Streaming consumption requires that
+private updater to be the consuming updater and its active batch to be this exact
+batch. A separate mutable owner alias cannot establish collection ownership:
+shared policy objects or equal action probabilities do not bind the critic,
+initialization declaration, RNG seed, optimizers or active collection lifecycle.
+Rollout and replay use fixed chunked no-grad latent
+encoding and original ActionTrace identities. A differentiates the complete latent
+actor graph, then routes its latent gradient through freshly gathered encoder
+chunks by the chain rule. Cached pre-action critic features remain detached.
+One encoder chunk graph is live at a time; latent/actor memory is O(Nd), and
+metadata grows with episode length. Read-only paired owners cannot update.
+No new real-data, initialization, account or economic qualification is implied.
