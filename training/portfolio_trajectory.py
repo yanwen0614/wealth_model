@@ -1,13 +1,19 @@
 """Raw policy transitions and log-NAV rewards for a short synthetic episode."""
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from math import isclose, isfinite, log
+from typing import TYPE_CHECKING
 
 import torch
-from backtest_core.contracts.execution_feedback import ExecutionUpdate
-from backtest_core.contracts.predecision import PredecisionSnapshot
 
-from backtest.cnn_adapter.portfolio_execution import Projection
 from models.portfolio_policy import ActionTrace, EncoderPolicy, Observation, RawIntent
+
+if TYPE_CHECKING:
+    from backtest_core.contracts.execution_feedback import ExecutionUpdate
+    from backtest_core.contracts.predecision import PredecisionSnapshot
+
+    from backtest.cnn_adapter.portfolio_execution import Projection
 
 
 def known_value(value: float | None) -> float:
@@ -26,6 +32,16 @@ class SamePointBinding:
     availability_status: str
 
 
+@dataclass(frozen=True)
+class SamplingStamp:
+    """Issued by a collection batch at sampling, never retrofitted at finish."""
+    batch_id: str
+    collection_id: str
+    episode_id: str
+    ordinal: int
+    token: str
+
+
 @dataclass
 class Transition:
     binding: SamePointBinding
@@ -39,6 +55,7 @@ class Transition:
     next_nav: float | None = None
     reward: float | None = None
     unresolved: tuple[object, ...] = ()
+    sampling_stamp: SamplingStamp | None = None
 
 
 class PortfolioTrajectory:
