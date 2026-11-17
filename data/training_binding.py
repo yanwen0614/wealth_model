@@ -12,13 +12,21 @@ mapping_source and eligibility_source are EvidenceRef or missing/None.
 
 Contributor metadata independently enumerates candidate_code_ids and local
 candidate_label_positions, with a valid mask, universe_source and validity_source.
-Every source-calendar code/day at a training label date must occur exactly once
+Every source-calendar code/day at a sample label date must occur exactly once
 in that candidate domain, including codes with no training windows. The valid
 subset must equal declared_code_ids/declared_label_dates. References describe
 only supplied synthetic evidence; verified is a caller assertion, never a source
 verification performed here. Only cap_policy='all', sort_policy='code,date' apply.
 Missing evidence produces UNKNOWN, contradictions FAIL, complete metadata PASS.
 Examples in attestations are capped at 16 per category; counts retain totals.
+
+BindingSpec/sample_binding_v1 remains training-only. BindingSpecV2 requires
+sample_binding_v2 plus immutable SplitBounds and an explicit consumer expected_role.
+train_start/end always identify the supervised training protocol; v2 label/endpoint
+audit uses split_bounds. Training bounds stay within that protocol, validation
+labels start after train_end, and endpoint_cutoff cannot exceed label_end. Context
+may precede the split as input but never supplies a sample label. label_end is an
+allowed upper bound, not a promise of tail-label coverage or future-row borrowing.
 """
 from __future__ import annotations
 
@@ -63,6 +71,19 @@ class BindingSpec:
     filter_ref: EvidenceRef | None
     sort_policy: str
     cap_policy: str
+
+
+@dataclass(frozen=True)
+class SplitBounds:
+    label_start: str
+    label_end: str
+    endpoint_cutoff: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class BindingSpecV2(BindingSpec):
+    """Explicit split scope; train_start/end retain supervised-protocol meaning."""
+    split_bounds: SplitBounds
 
 
 @dataclass(frozen=True)
@@ -125,6 +146,13 @@ class Manifest:
     contributor_digest: str
 
 
+@dataclass(frozen=True, kw_only=True)
+class ManifestV2(Manifest):
+    schema: str
+    role: str
+    split_bounds: SplitBounds
+
+
 @dataclass(frozen=True)
 class _ProducerAssociation:
     """Private capture retained across public product-field replacements.
@@ -179,6 +207,13 @@ class Receipt:
     meaning: str = "binding_established"
 
 
+@dataclass(frozen=True, kw_only=True)
+class ReceiptV2(Receipt):
+    schema: str
+    role: str
+    split_bounds: SplitBounds
+
+
 @dataclass(frozen=True)
 class BindingResult:
     bound: BoundConsumer | None
@@ -218,15 +253,16 @@ def _implicit(value: str) -> bool:
 
 
 def _validate_spec(spec: BindingSpec) -> None:
-    if type(spec) is not BindingSpec:
-        raise TypeError("spec must be BindingSpec")
+    if type(spec) not in (BindingSpec, BindingSpecV2):
+        raise TypeError("spec must be BindingSpec or BindingSpecV2")
     string_fields = ("schema", "run_id", "role", "config_digest", "generation_ref",
                      "generation_digest", "label_mode", "train_start", "train_end",
                      "sort_policy", "cap_policy")
     for name in string_fields:
         if type(getattr(spec, name)) is not str or not getattr(spec, name):
             raise TypeError(f"{name} must be a nonempty string")
-    if spec.schema != "sample_binding_v1":
+    expected_schema = "sample_binding_v2" if type(spec) is BindingSpecV2 else "sample_binding_v1"
+    if spec.schema != expected_schema:
         raise ValueError("unsupported binding schema")
     if type(spec.seq_len) is not int or type(spec.horizon) is not int:
         raise TypeError("sequence length and horizon must be Python integers")
@@ -254,6 +290,20 @@ def _validate_spec(spec: BindingSpec) -> None:
     _ref(spec.filter_ref)
     for ref in spec.dependencies:
         _ref(ref)
+    if type(spec) is BindingSpecV2:
+        if type(spec.split_bounds) is not SplitBounds:
+            raise TypeError("v2 split_bounds must be immutable SplitBounds")
+        for value in (spec.split_bounds.label_start, spec.split_bounds.label_end, spec.split_bounds.endpoint_cutoff):
+            if type(value) is not str:
+                raise TypeError("split bounds must be YYYY-MM-DD strings")
+            if date.fromisoformat(value).isoformat() != value:
+                raise ValueError("split bounds must use YYYY-MM-DD")
+
+
+def _bounds_for(spec: BindingSpec) -> SplitBounds:
+    if type(spec) is BindingSpecV2:
+        return spec.split_bounds
+    return SplitBounds(spec.train_start, spec.train_end, spec.train_end)
 
 
 def _freeze_metadata(metadata: Mapping[str, object], index: bool) -> FrozenMetadata:
@@ -336,6 +386,25 @@ def _aligned_lengths(*arrays: Array | None) -> bool:
     return len({len(value) for value in arrays if value is not None}) <= 1
 
 
+def _audit_spec_scope(spec: BindingSpec, audit: _Audit) -> None:
+    if type(spec) is BindingSpec:
+        if spec.role != "training":
+            audit.failures.append("role is not training")
+        return
+    bounds = _bounds_for(spec)
+    if spec.role not in ("training", "validation"):
+        audit.failures.append("v2 role must be training or validation")
+    if not bounds.label_start <= bounds.endpoint_cutoff <= bounds.label_end:
+        audit.failures.append("split label range/cutoff is inconsistent")
+    if spec.role == "training":
+        if not spec.train_start <= bounds.label_start <= bounds.label_end <= spec.train_end:
+            audit.failures.append("training split outside supervised training protocol")
+        if bounds.endpoint_cutoff > spec.train_end:
+            audit.failures.append("training endpoint cutoff beyond train_end")
+    elif spec.role == "validation" and bounds.label_start <= spec.train_end:
+        audit.failures.append("validation label range overlaps supervised training protocol")
+
+
 def _audit_index(bundle: FrozenSampleBundle, audit: _Audit) -> bool:
     meta = bundle.index
     arrays = {key: meta.get(key) for key in _INDEX_DTYPES}
@@ -412,6 +481,7 @@ def _audit_index(bundle: FrozenSampleBundle, audit: _Audit) -> bool:
 
 def _audit_windows(bundle: FrozenSampleBundle, audit: _Audit) -> bool:
     meta, spec = bundle.index, bundle.spec
+    bounds = _bounds_for(spec)
     codes, starts = meta.get("window_code_ids"), meta.get("window_starts")
     counts, offsets, dates = meta.get("n_per_code"), meta.get("offsets"), meta.get("dates")
     context, eligible = meta.get("context"), meta.get("eligible")
@@ -434,13 +504,14 @@ def _audit_windows(bundle: FrozenSampleBundle, audit: _Audit) -> bool:
         label, endpoint = str(dates[u]), str(dates[end])
         audit.labels.append(label)
         audit.endpoints.append(endpoint)
-        if not spec.train_start <= label <= spec.train_end:
-            audit.failures.append(f"window ({c},{s}): label outside training window")
+        if not bounds.label_start <= label <= bounds.label_end:
+            scope = "training window" if type(spec) is BindingSpec else f"{spec.role} split window"
+            audit.failures.append(f"window ({c},{s}): label outside {scope}")
         if context is not None and bool(context[u]):
             audit.failures.append(f"window ({c},{s}): context label")
         if eligible is not None and not bool(eligible[u]):
             audit.failures.append(f"window ({c},{s}): ineligible label")
-        if str(dates[base]) > spec.train_end or endpoint > spec.train_end:
+        if str(dates[base]) > bounds.endpoint_cutoff or endpoint > bounds.endpoint_cutoff:
             audit.failures.append(f"window ({c},{s}): endpoint beyond cutoff")
     return valid
 
@@ -478,6 +549,7 @@ def _ref_identity(ref: EvidenceRef | None) -> tuple[str, str, str] | None:
 def _audit_available_candidate_bounds(bundle: FrozenSampleBundle, audit: _Audit) -> None:
     """Audit each provable constraint without requiring the set-proof fields."""
     meta, index = bundle.contributors, bundle.index
+    bounds = _bounds_for(bundle.spec)
     ids, positions, valid = meta.get("candidate_code_ids"), meta.get("candidate_label_positions"), meta.get("valid")
     declared_ids, declared_dates = meta.get("declared_code_ids"), meta.get("declared_label_dates")
     for name, values in (("candidate", ids), ("declared", declared_ids)):
@@ -527,9 +599,12 @@ def _audit_available_candidate_bounds(bundle: FrozenSampleBundle, audit: _Audit)
         elif calendar_ready:
             assert partition is not None and dates is not None
             offset = partition[c]
+            label = str(dates[offset+u])
             endpoint = str(dates[offset+u+11])
             audit.endpoints.append(endpoint)
-            if str(dates[offset+u+1]) > bundle.spec.train_end or endpoint > bundle.spec.train_end:
+            if type(bundle.spec) is BindingSpecV2 and not bounds.label_start <= label <= bounds.label_end:
+                audit.failures.append(f"candidate ({c},{u}): label outside {bundle.spec.role} split window")
+            if str(dates[offset+u+1]) > bounds.endpoint_cutoff or endpoint > bounds.endpoint_cutoff:
                 audit.failures.append(f"candidate ({c},{u}): endpoint beyond cutoff")
 
 
@@ -626,10 +701,14 @@ def _manifest(bundle: FrozenSampleBundle, actual_digest: str) -> Manifest:
         codes is not None and starts is not None) else None
     rows = FrozenMetadata(meta.codes, tuple((k, v) for k, v in meta.arrays
                                           if k not in ("window_code_ids", "window_starts")), meta.refs)
-    return Manifest(actual_digest, _digest(asdict(bundle.spec)), bundle.spec.generation_digest,
-                    _digest(_metadata_payload(meta)),
-                    _digest({"rows": _metadata_payload(rows), "window_set": pairs}),
-                    _digest(_metadata_payload(bundle.contributors)))
+    manifest = Manifest(actual_digest, _digest(asdict(bundle.spec)), bundle.spec.generation_digest,
+                        _digest(_metadata_payload(meta)),
+                        _digest({"rows": _metadata_payload(rows), "window_set": pairs}),
+                        _digest(_metadata_payload(bundle.contributors)))
+    if type(bundle.spec) is BindingSpecV2:
+        return ManifestV2(**asdict(manifest), schema=bundle.spec.schema, role=bundle.spec.role,
+                          split_bounds=bundle.spec.split_bounds)
+    return manifest
 
 
 def prepare_binding(bundle: FrozenSampleBundle) -> ProductionResult:
@@ -642,8 +721,7 @@ def prepare_binding(bundle: FrozenSampleBundle) -> ProductionResult:
     if bundle.digest != actual_digest:
         audit.failures.append("bundle digest mismatch")
     else:
-        if bundle.spec.role != "training":
-            audit.failures.append("role is not training")
+        _audit_spec_scope(bundle.spec, audit)
         if bundle.spec.sort_policy != "code,date":
             audit.failures.append("unsupported sort policy")
         if bundle.spec.cap_policy != "all":
@@ -664,12 +742,17 @@ def prepare_binding(bundle: FrozenSampleBundle) -> ProductionResult:
 
 
 def bind_consumer(bundle: FrozenSampleBundle, production: ProductionResult,
-                  expected_spec: BindingSpec, expected_generation_digest: str) -> BindingResult:
+                  expected_spec: BindingSpec, expected_generation_digest: str, *,
+                  expected_role: str | None = None) -> BindingResult:
     """Recompute producer evidence and bind exactly that in-process bundle object."""
     if type(production) is not ProductionResult:
         raise TypeError("production must be ProductionResult")
     fresh = prepare_binding(bundle)
     reasons = []
+    if type(bundle.spec) is BindingSpecV2 and expected_role is None:
+        reasons.append("v2 consumer requires explicit expected_role")
+    if expected_role is not None and expected_role != bundle.spec.role:
+        reasons.append("expected role differs")
     if production.producer_bundle is not bundle:
         reasons.append("producer bundle object identity differs")
     if production._association.bundle is not bundle:
@@ -684,5 +767,8 @@ def bind_consumer(bundle: FrozenSampleBundle, production: ProductionResult,
         return BindingResult(None, None, "FAIL", tuple(reasons))
     if fresh.status != "PASS":
         return BindingResult(None, None, fresh.status, fresh.reasons)
-    return BindingResult(BoundConsumer(bundle), Receipt(bundle.digest, expected_generation_digest),
-                         "PASS", ())
+    receipt = Receipt(bundle.digest, expected_generation_digest)
+    if type(bundle.spec) is BindingSpecV2:
+        receipt = ReceiptV2(bundle.digest, expected_generation_digest, schema=bundle.spec.schema,
+                            role=bundle.spec.role, split_bounds=bundle.spec.split_bounds)
+    return BindingResult(BoundConsumer(bundle), receipt, "PASS", ())
