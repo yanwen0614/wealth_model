@@ -32,7 +32,8 @@ class CorporateActionContext:
                  reset_anchor: date, empty_reset: bool,
                  strict_tax: bool = True, tax_policy: TaxPolicy = "pretax",
                  delegate: UpdateDelegate | None = None,
-                 window_end: date | None = None, calendar_sha256: str | None = None) -> None:
+                 window_end: date | None = None, calendar_sha256: str | None = None,
+                 cash_tax_delegate: Any = None) -> None:
         if not period_id.strip() or type(reset_anchor) is not date:
             raise ValueError("period_id 和纯日期 reset_anchor 必须明确")
         if tax_policy not in ("pretax", "cash_dividend_20pct_stress"):
@@ -50,6 +51,21 @@ class CorporateActionContext:
         self.post_state: AccountState | None = None
         self.last_update: ExecutionUpdate | None = None
         self._issues: dict[str, set[str]] = {}
+        self.cash_tax_delegate = cash_tax_delegate
+        if cash_tax_delegate is not None:
+            from .tax_delegation import CashTaxDelegation
+            if type(cash_tax_delegate) is not CashTaxDelegation or delegate is not None:
+                raise ValueError("cash delegation requires exact delegate type and no observer subdelegate")
+            cash_tax_delegate.validate_context(self)
+
+    def guard_record_operation(self, item: ActionDescriptor) -> RecordPosition | None:
+        """Public constructor for the context's existing probe identity; no alternate ID scheme."""
+        if not any(candidate.event_id == item.event_id and candidate.instrument_id == item.instrument_id
+                   and candidate.file_sha256 == item.file_sha256 for candidate in self.snapshot.descriptors):
+            raise ValueError("probe descriptor is not in this context snapshot")
+        if item.record_date is None:
+            return None
+        return RecordPosition(self._record_id(item), item.event_id, item.instrument_id, item.record_date)
 
     def _prefix(self, item: ActionDescriptor) -> str:
         return f"{self.period_id}:{item.event_id}"
@@ -65,6 +81,11 @@ class CorporateActionContext:
     def _quantity(self, item: ActionDescriptor) -> float | None:
         if self.post_state is None:
             return None
+        if self.cash_tax_delegate is not None:
+            operation = self.cash_tax_delegate.record_operation(item)
+            if operation is None or operation.operation_id not in self.post_state.processed_action_operations:
+                return None
+            return self.post_state.record_positions.get(operation.operation_id)
         return self.post_state.record_positions.get(self._record_id(item))
 
     def _validate_positive(self, item: ActionDescriptor, quantity: float) -> None:
@@ -90,11 +111,20 @@ class CorporateActionContext:
             if exact.denominator != 1 or mechanical != exact.numerator:
                 self._issue(item, "noninteger_or_unrepresentable_share_quantity")
         if event.gross_cash_per_share or event.share_ratio:
+            if self.cash_tax_delegate is not None:
+                if self.last_update is None:
+                    self._issue(item, "cash_delegation_has_no_actual_update")
+                decision = self.cash_tax_delegate.decision(item, self.post_state, self.last_update)
+                if decision.status in ("DELEGATED_FULL_CASH", "ZERO_CASH"):
+                    return
+                self._issue(item, "cash_delegation_unresolved:" + ",".join(decision.reasons))
             self._issue(item, "tax_unknown", stop=self.strict_tax)
 
     def on_update(self, update: ExecutionUpdate) -> None:
         """先保存完整权威状态并透明转发，再暴露实际正登记的缺口。"""
         self.post_state, self.last_update = update.post_state, update
+        if self.cash_tax_delegate is not None:
+            self.cash_tax_delegate.observe_update(update)
         if self.delegate is not None:
             try:
                 self.delegate.on_update(update)
@@ -106,11 +136,15 @@ class CorporateActionContext:
             quantity = self._quantity(item)
             if quantity is not None and quantity > 0:
                 self._validate_positive(item, quantity)
+            elif self.cash_tax_delegate is not None and self.cash_tax_delegate.unresolved_position_exposure(item, update):
+                self._issue(item, "unresolved_positive_ca_exposure")
 
     def account_actions_for_day(self, day: date) -> tuple[CorporateActionOperation, ...]:
         """core 开盘前请求操作，登记由 core 在开盘订单后执行。"""
         if type(day) is not date or day < self.reset_anchor:
             raise ValueError("操作日期必须为不早于 reset anchor 的纯日期")
+        if self.cash_tax_delegate is not None:
+            return self.cash_tax_delegate.operations_for_day(self, day)
         operations: list[CorporateActionOperation] = []
         for item in self.snapshot.descriptors:
             if item.source_table == "right_issue":

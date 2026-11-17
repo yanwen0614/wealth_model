@@ -5,6 +5,7 @@ This module does not supply runner phases or promote FORMAL_ACTUAL.
 """
 
 import json
+import math
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
@@ -344,6 +345,24 @@ class TaxCashPlan:
         return self.shortfall_cents == 0 and not self.issues
 
 
+def receipt_amount_matches_entitlement(actual: Decimal, gross: Decimal, shares: int) -> bool:
+    """Exact source total or the single finite core binary64 product; never a tolerance band."""
+    if (type(actual) is not Decimal or type(gross) is not Decimal or type(shares) is not int or shares < 0
+            or not actual.is_finite() or not gross.is_finite() or actual < 0 or gross < 0):
+        return False
+    if actual == exact_tax(gross, shares, "1"):
+        return True
+    try:
+        quantity, per_share = float(shares), float(gross)
+    except (OverflowError, ValueError):
+        return False
+    if (not math.isfinite(quantity) or not math.isfinite(per_share) or int(quantity) != shares
+            or Decimal(str(per_share)) != gross):
+        return False
+    mechanical = quantity * per_share
+    return math.isfinite(mechanical) and actual == Decimal(str(mechanical))
+
+
 def receipt_entitlement_issues(snapshot: LedgerSnapshot) -> tuple[str, ...]:
     """Reconcile actual receipt amounts with registered entitlement, including sold lots."""
     issues = set()
@@ -356,8 +375,26 @@ def receipt_entitlement_issues(snapshot: LedgerSnapshot) -> tuple[str, ...]:
         else:
             expected = exact_sum([exact_tax(_known(item.gross_per_share), item.registered_shares, "1")
                                   for item in allocations])
-            if expected != receipt.actual_amount:
-                issues.add("receipt_entitlement_amount_mismatch")
+            if expected == receipt.actual_amount:
+                continue
+            events = [event for event in snapshot.dividends if (event.account_id, event.code, event.event_id) ==
+                      (receipt.account_id, receipt.code, receipt.event_id)]
+            event = events[0] if len(events) == 1 else None
+            registered = sum(item.registered_shares for item in allocations)
+            covers = [] if event is None else [item for close in snapshot.closes if close.settlement_date == event.record_date
+                                               for item in close.coverage if (item.account_id, item.code) == (receipt.account_id, receipt.code)]
+            coherent = (event is not None and event.gross_per_share is not None and event.source_id is not None
+                        and receipt.source_id is not None and len(covers) == 1
+                        and covers[0].source_id is not None and covers[0].observed_shares == registered
+                        and covers[0].quantity_facts_complete is True and covers[0].dividend_events_complete is True
+                        and all((item.record_date, item.gross_per_share, item.source_id, item.pay_date) ==
+                                (event.record_date, event.gross_per_share, event.source_id, event.pay_date) for item in allocations))
+            if coherent and event is not None and event.gross_per_share is not None:
+                if receipt_amount_matches_entitlement(Decimal(receipt.actual_amount), _known(event.gross_per_share), registered):
+                    continue
+            else:
+                issues.add("receipt_entitlement_reconciliation_unknown")
+            issues.add("receipt_entitlement_amount_mismatch")
     return tuple(sorted(issues))
 
 

@@ -1,0 +1,260 @@
+"""Frozen CA identity plan and bounded per-event cash-tax delegation."""
+import hashlib
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from datetime import date, datetime
+from decimal import Decimal
+from types import MappingProxyType
+
+from backtest_core.contracts.account import AccountState
+from backtest_core.contracts.account_actions import (
+    CashPayment,
+    CorporateActionOperation,
+    CreateCashReceivable,
+    RecordPosition,
+)
+from backtest_core.contracts.execution_feedback import ExecutionUpdate
+
+from ..tax_cash_policy import GuardRecordMapping, StatutoryTaxCashPolicy
+from ..tax_execution import receipt_amount_matches_entitlement
+from ..tax_ledger.contracts import text
+from .corporate_action_context import CorporateActionContext
+from .corporate_action_snapshot_loader import CorporateActionSnapshot, descriptor_from_row
+from .corporate_actions import CorporateActionEvent, CorporateActionProvider
+from .tax_binding import BindingScope, CashSourceFact, TaxBindingResult, bind_tax_declarations
+
+
+def execution_calendar_sha256(days: Sequence[date]) -> str:
+    return hashlib.sha256(json.dumps([day.isoformat() for day in days], separators=(",", ":")).encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class SourceCoverage:
+    scope: BindingScope
+    source_id: str
+    ca_events_complete: bool | None
+    quantity_facts_complete: bool | None
+
+    def __post_init__(self) -> None:
+        if type(self.scope) is not BindingScope:
+            raise TypeError("coverage requires exact frozen binding scope")
+        text(self.source_id, "source coverage assertion")
+        if any(value is not None and type(value) is not bool for value in (self.ca_events_complete, self.quantity_facts_complete)):
+            raise ValueError("coverage declarations are explicit bool/unknown caller claims")
+
+
+@dataclass(frozen=True, slots=True)
+class TaxDelegationPlan:
+    scope: BindingScope
+    binding: TaxBindingResult
+    operations: tuple[CorporateActionOperation, ...]
+    guard_records: tuple[GuardRecordMapping, ...]
+    facts: tuple[CashSourceFact, ...]
+    rows: tuple[tuple[str, str, str, tuple[str, ...]], ...]
+    events: tuple[CorporateActionEvent | None, ...]
+    files: tuple[tuple[str, str], ...]
+    manifest_sha256: str
+    metadata_json: str
+
+    @property
+    def snapshot(self) -> CorporateActionSnapshot:
+        descriptors = []
+        for (table, file_hash, row_json, unknown), event in zip(self.rows, self.events, strict=True):
+            item = descriptor_from_row(json.loads(row_json), table=table, file_sha256=file_hash)
+            descriptors.append(replace(item, event=None if event is None else replace(event), unknown=unknown))
+        return CorporateActionSnapshot(tuple(descriptors), MappingProxyType(dict(self.files)), self.manifest_sha256,
+                                       MappingProxyType(json.loads(self.metadata_json)))
+
+
+def build_tax_delegation_plan(
+    snapshot: CorporateActionSnapshot, *, scope: BindingScope, source_facts: Sequence[CashSourceFact],
+) -> TaxDelegationPlan:
+    if type(snapshot) is not CorporateActionSnapshot or type(scope) is not BindingScope:
+        raise TypeError("exact public snapshot and binding scope required")
+    source_facts = tuple(source_facts)
+    candidates = []
+    for item in snapshot.descriptors:
+        event = item.event
+        if event is None or event.kind != "cash_dividend" or event.record_date is None or event.pay_date is None:
+            continue
+        provider = CorporateActionProvider((event,))
+        for day in sorted({day for day in (event.record_date, event.ex_date, event.pay_date) if day is not None}):
+            if scope.window_start <= day <= scope.window_end:
+                candidates.extend(provider.account_operations_for_day(day, period_id=scope.period_id, tax_policy="pretax"))
+    from .tax_binding import ActionStream
+    binding = bind_tax_declarations(snapshot.descriptors, scope=scope, facts=source_facts,
+                                    stream=ActionStream(scope, tuple(candidates)))
+    prototype = CorporateActionContext(snapshot, period_id=scope.period_id, reset_anchor=scope.window_start, empty_reset=True)
+    operations = [op for op in candidates if op.event_id in binding.covered_event_ids]
+    guards = []
+    for item in snapshot.descriptors:
+        if item.event_id in binding.covered_event_ids:
+            continue
+        record = prototype.guard_record_operation(item)
+        if record is not None and not scope.window_start <= record.effective_date <= scope.window_end:
+            record = None
+        source = json.dumps({"file": item.file_sha256, "row": item.raw_row.get("_row_hash"), "period": scope.period_id}, sort_keys=True)
+        guards.append(GuardRecordMapping(scope.account_id, item.event_id, item.instrument_id, source, record))
+        if record is not None:
+            operations.append(record)
+    rows = tuple((item.source_table, item.file_sha256, json.dumps(dict(item.raw_row), sort_keys=True, ensure_ascii=False), tuple(item.unknown))
+                 for item in snapshot.descriptors)
+    return TaxDelegationPlan(scope, binding, tuple(operations), tuple(guards), tuple(source_facts), rows,
+                             tuple(None if item.event is None else replace(item.event) for item in snapshot.descriptors),
+                             tuple(sorted(snapshot.file_sha256.items())), snapshot.manifest_sha256,
+                             json.dumps(dict(snapshot.metadata), sort_keys=True))
+
+
+@dataclass(frozen=True, slots=True)
+class DelegationDecision:
+    status: str
+    reasons: tuple[str, ...] = ()
+
+
+class CashTaxDelegation:
+    """Binds one immutable plan to one attached policy and one execution context."""
+
+    def __init__(self, plan: TaxDelegationPlan, *, observer_cutoff: Callable[[ExecutionUpdate], datetime], clock_source: str):
+        if type(plan) is not TaxDelegationPlan:
+            raise TypeError("exact frozen delegation plan required")
+        text(clock_source, "observer phase clock source assertion")
+        self.plan, self.observer_cutoff, self.clock_source = plan, observer_cutoff, clock_source
+        self._policy: StatutoryTaxCashPolicy | None = None
+        self._context: CorporateActionContext | None = None
+        self._last_update: ExecutionUpdate | None = None
+        self._cutoff: datetime | None = None
+
+    def observe_update(self, update: ExecutionUpdate) -> None:
+        cutoff = self.observer_cutoff(update)
+        if type(cutoff) is not datetime or cutoff.tzinfo is None or cutoff.utcoffset() is None or cutoff.date() != update.trading_date:
+            raise ValueError("explicit actual observer cutoff required")
+        if update.trade is not None and cutoff != update.trade.execution_time:
+            raise ValueError("observer fill cutoff differs from actual public execution time")
+        self._last_update, self._cutoff = update, cutoff
+
+    def attach_policy(self, policy: StatutoryTaxCashPolicy) -> None:
+        if self._policy is not None or type(policy) is not StatutoryTaxCashPolicy:
+            raise ValueError("policy attachment is exact and single-use")
+        if policy.account_id != self.plan.scope.account_id or policy.declarations != self.plan.binding.declarations:
+            raise ValueError("attached policy declarations/account do not match binder")
+        if policy.guard_records != self.plan.guard_records:
+            raise ValueError("attached policy guard record/source mapping mismatch")
+        self._policy = policy
+
+    def validate_context(self, context: CorporateActionContext) -> None:
+        scope = self.plan.scope
+        if self._policy is None:
+            raise ValueError("attach the actual tax policy before its CA context")
+        if self._context is not None and self._context is not context:
+            raise ValueError("CA execution context already registered")
+        if (context.period_id, context.reset_anchor, context.window_end) != (scope.period_id, scope.window_start, scope.window_end):
+            raise ValueError("context window/period/reset does not match frozen plan")
+        if not context.empty_reset or not context.strict_tax or context.tax_policy != "pretax" or context.delegate is not None:
+            raise ValueError("delegation requires strict full-cash reset context without subdelegate")
+        if context.snapshot != self.plan.snapshot:
+            raise ValueError("context snapshot/row/source identity mismatch")
+        self._context = context
+
+    def record_operation(self, item) -> RecordPosition | None:
+        return next((operation for operation in self.plan.operations
+                     if isinstance(operation, RecordPosition) and operation.event_id == item.event_id), None)
+
+    def decision(self, item, account: AccountState, update: ExecutionUpdate) -> DelegationDecision:
+        if self._policy is None or self._policy.declarations != self.plan.binding.declarations or self._policy.guard_records != self.plan.guard_records:
+            return DelegationDecision("UNRESOLVED", ("policy_attachment_missing_or_changed",))
+        bound = next((event for event in self.plan.binding.events if event.event_id == item.event_id), None)
+        if bound is None or (item.instrument_id, item.file_sha256, item.raw_row.get("_row_hash")) != (
+            bound.instrument_id, bound.file_sha256, bound.row_sha256
+        ):
+            return DelegationDecision("UNRESOLVED", ("binding_source_identity_mismatch",))
+        if self._last_update is not update or self._cutoff is None:
+            return DelegationDecision("UNRESOLVED", ("actual_observer_cutoff_not_observed",))
+        cutoff = self._cutoff
+        fact = next((fact for fact in self.plan.facts if fact.event_id == item.event_id), None)
+        if fact is None or fact.known_asof is None or fact.known_asof > cutoff:
+            return DelegationDecision("UNRESOLVED", ("knowledge_not_available",))
+        if bound.status == "ZERO_CASH":
+            return DelegationDecision("ZERO_CASH")
+        operation = self.record_operation(item)
+        if not bound.full_event_covered or operation is None or account.record_positions.get(operation.operation_id) is None or operation.operation_id not in account.processed_action_operations:
+            return DelegationDecision("UNRESOLVED", bound.issues or ("actual_record_missing",))
+        return DelegationDecision("DELEGATED_FULL_CASH")
+
+    def unresolved_position_exposure(self, item, update: ExecutionUpdate) -> bool:
+        bound = next(event for event in self.plan.binding.events if event.event_id == item.event_id)
+        if bound.full_event_covered:
+            return False
+        operation = self.record_operation(item)
+        if operation is not None and operation.effective_date > update.trading_date:
+            return False
+        if operation is not None and operation.operation_id in update.post_state.processed_action_operations:
+            if update.post_state.record_positions.get(operation.operation_id) == 0:
+                return False
+        return update.post_state.positions.get(item.instrument_id, 0) > 0 or any(
+            entry.instrument_id == item.instrument_id and entry.shares > 0
+            for entry in update.post_state.unlisted_entitlements.values()
+        )
+
+    def _payment_has_receivable(self, context, item, payment: CashPayment, preceding, quantity: float) -> bool:
+        declaration = next((entry for entry in self.plan.binding.declarations
+                            if entry.cash_event_id == payment.event_id and entry.payment_operation_id == payment.operation_id), None)
+        account, event = context.post_state, item.event
+        if declaration is None or account is None or event is None or declaration.event.gross_per_share is None:
+            return False
+        record = self.record_operation(item)
+        if (record is None or record.operation_id != declaration.record_operation_id
+                or record.operation_id not in account.processed_action_operations
+                or account.record_positions.get(record.operation_id) != quantity or not float(quantity).is_integer()):
+            return False
+        if payment.effective_date != event.pay_date or declaration.event.code != item.instrument_id:
+            return False
+        if payment.operation_id in account.processed_action_operations:
+            return True
+        identifier = declaration.receivable_operation_id
+        if identifier is None:
+            return False
+        actual = account.cash_receivables.get(identifier)
+        if actual is not None and identifier in account.processed_action_operations:
+            if (actual.event_id == payment.event_id and actual.instrument_id == declaration.event.code
+                    and actual.pay_date == payment.effective_date and actual.withheld_amount == 0
+                    and actual.amount == actual.gross_amount
+                    and receipt_amount_matches_entitlement(Decimal(str(actual.amount)), Decimal(declaration.event.gross_per_share), int(quantity))):
+                return True
+        # A planned stage is not a receipt: core still executes and validates both operations.
+        return any(type(stage) is CreateCashReceivable
+                   and stage.operation_id == identifier and stage.event_id == payment.event_id
+                   and stage.instrument_id == declaration.event.code
+                   and stage.record_operation_id == declaration.record_operation_id
+                   and stage.effective_date == event.ex_date == payment.effective_date == stage.pay_date
+                   and stage.withheld_cash_per_share == 0
+                   and Decimal(str(stage.cash_per_share)) == declaration.event.gross_per_share
+                   for stage in preceding)
+
+    def operations_for_day(self, context: CorporateActionContext, day: date) -> tuple[CorporateActionOperation, ...]:
+        self.validate_context(context)
+        if self._policy is None or day > self.plan.scope.window_end:
+            raise ValueError("policy attachment or operation window missing")
+        operations = []
+        guard_ids = {guard.record.operation_id for guard in self.plan.guard_records if guard.record is not None}
+        for operation in self.plan.operations:
+            if operation.effective_date != day:
+                continue
+            if isinstance(operation, RecordPosition):
+                operations.append(operation)
+                continue
+            item = next(item for item in context.snapshot.descriptors if item.event_id == operation.event_id)
+            record = self.record_operation(item)
+            if record is None or record.operation_id in guard_ids:
+                raise ValueError("unsupported event has no executable cash stage")
+            quantity = context._quantity(item)
+            if quantity is None:
+                context._issue(item, "missing_actual_record_for_delegation")
+            assert quantity is not None
+            if quantity == 0:
+                continue
+            context._validate_positive(item, quantity)
+            if isinstance(operation, CashPayment) and not self._payment_has_receivable(context, item, operation, operations, quantity):
+                context._issue(item, "missing_cash_ex")
+            operations.append(operation)
+        return tuple(operations)
