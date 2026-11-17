@@ -18,8 +18,8 @@ from backtest_core.contracts.predecision import PredecisionSnapshot
 
 from backtest.cnn_adapter.portfolio_execution import occupied, project_intent
 from backtest.cnn_adapter.quantity_rules import QuantityRule
-from models.portfolio_policy import UNIT_SCHEMA, EncoderPolicy, FixedEquity, Observation
-from training.portfolio_trajectory import PortfolioTrajectory, SamePointBinding, Transition, known_value
+from models.portfolio_policy import UNIT_SCHEMA, ActionTrace, EncoderPolicy, FixedEquity, Observation, RawIntent
+from training.portfolio_trajectory import PortfolioTrajectory, SamePointBinding, SamplingStamp, Transition, known_value
 
 
 def tensor_identity(value: torch.Tensor) -> str:
@@ -119,8 +119,9 @@ def build_observation(snapshot: PredecisionSnapshot, point: FixturePoint,
 class PortfolioPilot:
     """One callback record is consumed only by the immediately following orders_for."""
     def __init__(self, policy: EncoderPolicy, inputs: Callable[[PredecisionSnapshot], FixturePoint],
-                 *, generator: torch.Generator, rules: dict[str, QuantityRule], costs: CostConfig,
-                 execution: ExecutionConfig, initial_nav: float):
+                  *, generator: torch.Generator, rules: dict[str, QuantityRule], costs: CostConfig,
+                  execution: ExecutionConfig, initial_nav: float,
+                  sampling_hook: Callable[..., tuple[RawIntent, ActionTrace, SamplingStamp]] | None = None):
         self.policy, self.inputs, self.generator = policy, inputs, generator
         self.rules, self.costs, self.execution = rules, costs, execution
         self.trajectory = PortfolioTrajectory(initial_nav)
@@ -129,6 +130,7 @@ class PortfolioPilot:
         self.updates: list[ExecutionUpdate] = []
         self.peak_union = 0
         self.synthetic_universe: frozenset[str] | None = None
+        self.sampling_hook = sampling_hook
 
     def predecision_callback(self, snapshot: PredecisionSnapshot) -> None:
         if self._ready is not None:
@@ -147,14 +149,19 @@ class PortfolioPilot:
                 raise ValueError('Synthetic eligibility must match static candidate admission')
         observation = build_observation(snapshot, point, self.policy, sum(self._commitments.values()))
         windows = point.windows.detach().clone()
-        raw, trace = self.policy.sample(windows, observation, generator=self.generator)
+        stamp = None
+        if self.sampling_hook is None:
+            raw, trace = self.policy.sample(windows, observation, generator=self.generator)
+        else:
+            raw, trace, stamp = self.sampling_hook((snapshot.run_id, snapshot.decision_ordinal), windows,
+                                                  observation, generator=self.generator)
         projection = project_intent(raw, observation, snapshot, bars=point.bars, rules=self.rules,
                                     costs=self.costs, execution=self.execution)
         binding = SamePointBinding(snapshot.run_id, snapshot.decision_ordinal, snapshot.info_cutoff.isoformat(),
                                    tensor_identity(windows), tensor_identity(observation.reference_mark),
                                    snapshot.availability_status)
         transition = Transition(binding, snapshot, windows, observation, raw, trace, projection,
-                                unresolved=tuple(snapshot.active_pending_orders))
+                                unresolved=tuple(snapshot.active_pending_orders), sampling_stamp=stamp)
         self._ready = snapshot, point, transition
 
     def orders_for(self, *, trading_date: date, signal_time: datetime, account, market):
