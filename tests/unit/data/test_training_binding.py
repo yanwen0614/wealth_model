@@ -494,5 +494,38 @@ class TestTrainingBinding(unittest.TestCase):
         self.assertEqual(self.produce(index=index)[1].status, "FAIL")
 
 
+    def test_physical_row_permutation_is_preserved_with_time_sorted_calendar(self):
+        spec, index, contrib = fixture()
+        physical = np.random.default_rng(19).permutation(index["source_rows"])
+        index["source_rows"] = physical.copy()
+        bundle, product = self.produce(spec, index, contrib)
+        self.assertEqual(product.status, "PASS", product.reasons)
+        result = binding.bind_consumer(bundle, product, spec, spec.generation_digest)
+        self.assertEqual(result.status, "PASS", result.reasons)
+        self.assertEqual(result.bound.sample(0).source_rows, tuple(int(x) for x in physical[:71]))
+        offset = int(index["offsets"][1])
+        self.assertEqual(result.bound.sample(1).source_rows,
+                         tuple(int(x) for x in physical[offset:offset+71]))
+        np.testing.assert_array_equal(index["source_rows"], physical)
+        np.testing.assert_array_equal(bundle.index.get("source_rows"), physical)
+
+    def test_permuted_physical_rows_retain_identity_and_date_guards(self):
+        for case, expected in (("duplicate_source", "FAIL"), ("negative_source", "UNKNOWN"),
+                               ("reversed_dates", "FAIL"), ("duplicate_dates", "FAIL")):
+            spec, index, contrib = fixture()
+            index["source_rows"] = np.random.default_rng(19).permutation(index["source_rows"])
+            if case == "duplicate_source":
+                index["source_rows"][0] = index["source_rows"][1]
+            elif case == "negative_source":
+                index["source_rows"][0] = -1
+            elif case == "reversed_dates":
+                n = int(index["n_per_code"][0])
+                index["dates"][:n] = index["dates"][:n][::-1]
+            else:
+                index["dates"][1] = index["dates"][0]
+            with self.subTest(case=case):
+                self.assertEqual(self.produce(spec, index, contrib)[1].status, expected)
+
+
 if __name__ == "__main__":
     unittest.main()
