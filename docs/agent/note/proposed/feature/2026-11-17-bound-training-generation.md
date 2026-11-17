@@ -11,15 +11,38 @@ excess 均值还只涵盖保留了模型窗口的股票，不能代表所有过�
 
 ## Decision
 
-`plan_source_build(explicit_source, cfg, limits)` 只读 parquet footer，生成不可变计划。
-source_ref 的 declared 级别只描述路径、大小与 mtime 的 metadata 身份；计划列出
-窄列位置 pass、宽列 pass 和源文件 SHA256 pass。即使只选择某 RG 的少量行，
-压缩读取预算仍计该 RG 的完整所选列块。峰值/产物估计按源总行数保守计算。
-计划不自动构建，generation_ref 在显式构建时才确定。
+`plan_source_inventory(explicit_source, cfg, InventoryLimits)` 只读 metadata，生成
+窄三列 `code/kline_time/is_trading` 的 InventoryPlan，不自动执行。显式
+`build_source_inventory(plan, inventory_ref=...)` 记录过滤后的 physical rows、dates、
+context、code offsets/counts、逐 RG 源/选中行数与 Arrow 解码载荷测量，返回 owned
+SourceInventory。没有模型窗口的股票同样保留。inventory 不含 features/y，不产生
+training receipt，也不是 PreparedGeneration。
+窄阶段预算包含实际规划 metadata read 与执行 read，二者分别报告。
+`metadata_io_limit` 可显式限制 metadata-only 规划本身；据 inventory 生成宽计划时也能
+用剩余窄阶段账本限制额外 metadata read，而不启动宽解码。超额立即停止，不扩预算。
+
+`load_source_inventory(inventory_ref, expected_digest, explicit_source=..., cfg=...)`
+只加载指定 snapshot，核验字段布局、源 parent/path、配置、日期、digest 与 payload。
+加载后 payload 属于新进程的不可变 bytes；文件后续变动不改变已加载对象。公开
+replace 的同内容 bytearray/只读 memoryview 会复制，形状、容器或内容矛盾会被拒绝。
+inventory 的跨工具加载不继承任何 producer/consumer 同 object 信用。
+
+`plan_source_build(..., inventory=..., full_source_sha256=False)` 据精确保留行数生成
+宽计划，分别列 narrow pass、宽列完整 RG chunks、metadata 预留和可选全文件 hash。
+单 RG 解码估计含完整块压缩/解压/Arrow buffers，绝不按选中行比例缩小。
+常驻、读取转换、截面 kernel、冻结/binding 各阶段的估计存活量显式列出，取阶段峰值；
+产物估计使用实际 retained rows。估计不能代替实际进程 RSS 或 OS IO 证明。
+缺 inventory 的兼容 mini 调用只先给窄计划，宽 cardinality/产物估计保持 pending，
+显式 build 在完成 inventory 后先收紧预算再宽读；没有 latest/cache fallback。
+generation_ref 在显式构建时确定。整个源 SHA256 只作可选加强证据，按完整文件大小
+单独计费；没有它时不声称整源内容认证。
 
 `build_private_training_generation(plan, generation_ref=...)` 要求新独占目录。
 窄列按股只保留区间内位置与最多 59 条 pre-start context；宽列只保留对应物理行。
-RG 解码前记录 `RG 起点 + 物理行号`，日期排序和过滤保留该列，绝不重编号。
+RG 过滤前记录 `RG 起点 + 物理行号`，日期排序和过滤保留该列，绝不重编号。
+宽 pass 每 RG take selected positions 后释放完整解码表，并核对 code/date/is_trading/row
+与 inventory 一致。读取前后核源 stat/schema/footer 身份；漂移拒绝发布 complete。
+selected decoded projection、inventory、配置及源 refs 纳入 generation 身份。
 cs/mkt 在同一时间/context 过滤后、分组跳股前对完整截面计算，市场 20 日状态
 由原全截面 kernel 一次处理。relative 特征与 canonical valid_starts 由 reader 原核生成。
 代码对 NaT、非午夜 daily 时间、重复 code/date 和 canonical 接受但完整标签有效性
@@ -55,8 +78,12 @@ shuffle=False、seed=0（含 seed digest）、drop_last=False、workers=0、pin_
 
 snapshot 只有该 generation 的 bytes、布局与报告；只有 PASS 写完成标记。
 磁盘文件不具备 resume 信用，当前进程的 owned bytes 才是权威。
-失败保留 FAIL 报告而不产生完成标记。预测 IO/RSS/产物预算超限在读取前拒绝，
-构建阶段另检查实际进程峰值 RSS；报告的 OS IO/import IO 保持 UNKNOWN。
+失败保留 FAIL 报告而不产生完成标记。预测 IO/RSS/产物预算超限在对应阶段读取前拒绝，
+构建阶段逐 RG 检查实际逻辑读与进程峰值 RSS。逻辑 IO 是返回的 read 字节，decoded
+bytes 是添加 synthetic locator 前的 Arrow Table.nbytes；OS IO/import IO 保持 UNKNOWN。
+InventoryLimits 默认窄阶段 128 MiB IO、1 GiB RSS、64 MiB 产物，宽阶段另由
+BuildLimits 明确约束。逻辑读上限在文件 read 前检查，RSS 观测仍不能预防每个 native
+分配的瞬时峰值；单 RG 预测超限也会在开始宽解码前拒绝。
 
 ## Alternatives considered
 
@@ -71,12 +98,16 @@ snapshot 只有该 generation 的 bytes、布局与报告；只有 PASS 写完�
 - 仅由正式 binder 检查摘要：public constructor/replace 仍能指向另一 store，故所有
   public consumer 构造共享检查。仅声明 FrozenArray.data 为 bytes 不能阻止实际传入
   可变 buffer，故构造时校验 schema 并把合法 buffer 复制为不可变 payload。
+- 全源行数乘通用常数估峰：源前史长度不能代表实际 retained rows，故先明确执行窄
+  inventory，再按精确 cardinality 与整 RG 解码代价规划宽读。全文件 SHA 的 IO 也不能
+  混作每次 selected projection 构建的不可替代门，故提供单独计费的显式选项。
 
 ## Consequences
 
 仅支持 training / relative / F80 / seq60 / H10 / excess；不支持 caps、max_codes、
 gate、sample_weight、其他 normalize 或 validation。supervised validation 需要角色扩展。
-源文件 hash 与当前过滤映射只证明本地字节和本次构建对应，不验证源 PIT、数据生成
+缺少全文件 hash 时，只验证 source metadata/inventory/实际选中 decoded projection
+与本次消费的一致性，不认证整源内容。可选全文件 hash 与过滤映射也不验证源 PIT、数据生成
 过程、文件系统防篡改或模型实际训练。foundation 中 verified 也是本地声明范围内的
 证据，不应转写为真实源数据的通用因果认证。唯一预期执行证据是显式 mini fixture；
 生产 source、旧 cache/index、模型、optimizer、GPU 和账户均不在本切片执行范围。

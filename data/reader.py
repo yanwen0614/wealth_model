@@ -92,9 +92,13 @@ def _timestamp_scalar(pf: pq.ParquetFile, value: Any) -> pa.Scalar | None:
 
 
 def _filter_row_group(pf: pq.ParquetFile, row_group: int, columns: list[str],
-                      predicate: pc.Expression | None, *, source_row_offset: int | None = None) -> pa.Table:
+                      predicate: pc.Expression | None, *, source_row_offset: int | None = None,
+                      decode_report: dict[str, int] | None = None) -> pa.Table:
     """读单个 row group 并按 arrow predicate 过滤（顺序保持文件物理顺序）。"""
     table = pf.read_row_group(row_group, columns=columns)
+    if decode_report is not None:
+        decode_report.update(row_group=row_group, decoded_bytes=table.nbytes,
+                             code_bytes=table.column("code").nbytes, rows=table.num_rows)
     if source_row_offset is not None:
         table = table.append_column("_source_row", pa.array(
             np.arange(source_row_offset, source_row_offset + table.num_rows, dtype=np.int64)))
@@ -116,28 +120,64 @@ def read_training_positions(cfg: Any, feature_cols: list[str], all_cols: list[st
 
 def _read_training_positions(pf: pq.ParquetFile, cfg: Any, feature_cols: list[str],
                              all_cols: list[str]) -> pd.DataFrame:
+    selected = read_training_calendar(pf, cfg)
+    return read_training_selected(pf, cfg, feature_cols, all_cols, selected)
+
+
+def _retain_training_context(frame: pd.DataFrame, cfg: Any, start: pd.Timestamp,
+                              pre: dict[str, pd.DataFrame], active: list[pd.DataFrame]) -> None:
+    """Own bounded prehistory buffers; RG-local group/sort references die on return."""
+    in_range = cast(pd.DataFrame, frame[frame["kline_time"] >= start])
+    if len(in_range):
+        active.append(in_range)
+    for code, part in cast(pd.DataFrame, frame[frame["kline_time"] < start]).groupby("code", sort=False):
+        key = str(code)
+        merged = pd.concat([pre[key], part]) if key in pre else part
+        tail = merged.sort_values("kline_time").tail(context_limit_for(cfg))
+        pre[key] = pd.DataFrame({"code": [key]*len(tail), "is_trading": True,
+                                 "kline_time": tail["kline_time"].to_numpy(copy=True),
+                                 "_source_row": tail["_source_row"].to_numpy(dtype=np.int64, copy=True)})
+
+
+def read_training_calendar(pf: pq.ParquetFile, cfg: Any, *,
+                           decode_reports: list[dict[str, int]] | None = None,
+                           stage_guard: Any = None) -> pd.DataFrame:
+    """Narrow calendar only; preserve physical locators and bounded prehistory."""
     start, end = pd.Timestamp(cfg.start_date), pd.Timestamp(cfg.end_date)
     pre: dict[str, pd.DataFrame] = {}
     active: list[pd.DataFrame] = []
     offset = 0
     for rg in range(pf.metadata.num_row_groups):
+        report: dict[str, int] | None = {} if decode_reports is not None else None
         table = _filter_row_group(pf, rg, ["code", "kline_time", "is_trading"],
-                                  pc.field("is_trading") == True, source_row_offset=offset)
+                                  pc.field("is_trading") == True, source_row_offset=offset, decode_report=report)
+        if decode_reports is not None and report is not None:
+            decode_reports.append(report)
         offset += pf.metadata.row_group(rg).num_rows
         frame = table.to_pandas()
+        del table
         if frame["kline_time"].isna().any() or frame["code"].isna().any():
             raise ValueError("NaT/null source calendar")
         frame = frame[frame["kline_time"] <= end]
-        active.append(frame[frame["kline_time"] >= start])
-        for code, part in frame[frame["kline_time"] < start].groupby("code", sort=False):
-            key = str(code)
-            merged = pd.concat([pre[key], part]) if key in pre else part
-            pre[key] = merged.sort_values("kline_time").tail(context_limit_for(cfg))
-    eligible = pd.concat(active, ignore_index=True)
+        _retain_training_context(frame, cfg, cast(pd.Timestamp, start), pre, active)
+        del frame
+        if stage_guard is not None:
+            stage_guard()
+    eligible = pd.concat(active, ignore_index=True) if active else pd.DataFrame(
+        {"code": pd.Series(dtype=str), "kline_time": pd.Series(dtype="datetime64[ns]"),
+         "is_trading": pd.Series(dtype=bool), "_source_row": pd.Series(dtype=np.int64)})
     live = set(eligible["code"])
     selected = pd.concat([*(v for k, v in pre.items() if k in live), eligible], ignore_index=True)
     selected = apply_excluded_codes_filter(cfg, selected)
     selected = apply_time_filter_with_context(selected, cfg)
+    return selected.sort_values(["code", "kline_time"])
+
+
+def read_training_selected(pf: pq.ParquetFile, cfg: Any, feature_cols: list[str],
+                           all_cols: list[str], selected: pd.DataFrame, *,
+                           decode_reports: list[dict[str, int]] | None = None,
+                           stage_guard: Any = None) -> pd.DataFrame:
+    """Decode complete selected RG chunks, take physical rows, release each RG."""
     positions = np.sort(selected["_source_row"].to_numpy(dtype=np.int64))
     pieces: list[pd.DataFrame] = []
     offset = 0
@@ -146,8 +186,16 @@ def _read_training_positions(pf: pq.ParquetFile, cfg: Any, feature_cols: list[st
         size = pf.metadata.row_group(rg).num_rows
         local = positions[(positions >= offset) & (positions < offset + size)] - offset
         if len(local):
-            table = _filter_row_group(pf, rg, read_cols, None, source_row_offset=offset)
-            pieces.append(table.take(pa.array(local)).to_pandas())
+            report: dict[str, int] | None = {} if decode_reports is not None else None
+            table = _filter_row_group(pf, rg, read_cols, None, source_row_offset=offset, decode_report=report)
+            taken = table.take(pa.array(local))
+            if decode_reports is not None and report is not None:
+                report["selected_decoded_bytes"] = taken.nbytes
+                decode_reports.append(report)
+            pieces.append(taken.to_pandas())
+            del taken, table
+            if stage_guard is not None:
+                stage_guard()
         offset += size
     if not pieces:
         raise ValueError("no filtered source rows")
