@@ -1,8 +1,10 @@
 """Synthetic leaf-module checks; no package facade or training integration."""
+import hashlib
 import importlib.util
+import json
 import sys
 import unittest
-from dataclasses import replace
+from dataclasses import asdict, fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -525,6 +527,274 @@ class TestTrainingBinding(unittest.TestCase):
                 index["dates"][1] = index["dates"][0]
             with self.subTest(case=case):
                 self.assertEqual(self.produce(spec, index, contrib)[1].status, expected)
+
+
+def split_fixture(role):
+    legacy, _, _ = fixture()
+    start, end = ("2020-10-01", "2021-03-31") if role == "training" else ("2021-04-01", "2021-09-30")
+    values = {item.name: getattr(legacy, item.name) for item in fields(legacy)}
+    values.update(schema="sample_binding_v2", role=role, run_id=f"synthetic-F3-{role}",
+                  train_start="2020-10-01", train_end="2021-03-31",
+                  generation_ref=f"synthetic/F3-{role}-001",
+                  generation_digest=("c" if role == "training" else "d")*64)
+    bounds = binding.SplitBounds(start, end, end)
+    spec = binding.BindingSpecV2(**values, split_bounds=bounds)
+    days = np.arange(np.datetime64(start)-np.timedelta64(59, "D"),
+                     np.datetime64(end)+np.timedelta64(1, "D"))
+    n = len(days)
+    dates = np.tile(days, 3)
+    index = {"codes": ("A", "B", "C"), "offsets": np.arange(4, dtype="int64")*n,
+             "n_per_code": np.full(3, n, dtype="int64"), "dates": dates,
+             "source_rows": np.arange(3*n, dtype="int64"),
+             "context": dates < np.datetime64(start), "eligible": np.ones(3*n, dtype="bool"),
+             "eligibility_source": legacy.source, "mapping_source": legacy.source,
+             "window_code_ids": np.array([0, 1], dtype="int64"),
+             "window_starts": np.array([0, 0], dtype="int64")}
+    contrib = {"candidate_code_ids": np.arange(3, dtype="int64"),
+               "candidate_label_positions": np.full(3, 59, dtype="int64"),
+               "valid": np.ones(3, dtype="bool"), "universe_source": legacy.source,
+               "validity_source": legacy.source, "declared_code_ids": np.arange(3, dtype="int64"),
+               "declared_label_dates": np.full(3, np.datetime64(start), dtype="datetime64[D]")}
+    return spec, index, contrib
+
+
+class TestSplitRoleBinding(unittest.TestCase):
+    def test_v1_canonical_outputs_remain_exactly_compatible(self):
+        vectors = {
+            "training": "faf19bc56d5cbf1f3a942f089a05218db6f5ee215d48718e9adafd6466d854bf",
+            "validation": "6464269937efa4f1c8dc844820354a72abe3483be32522ca1e8b993193f0d383",
+            "cutoff": "fe513b0b8235e676c6d82e5e9787f0a3ff6436b0ab52b93322b7847785947268",
+            "missing": "d20addd5bc9e93e8559a68fe3353bc970e4c4ea5e690cfaf5059c0be5c939fd8",
+        }
+        for case, expected in vectors.items():
+            spec, index, contributors = fixture()
+            if case == "validation":
+                spec = replace(spec, role="validation")
+            elif case == "cutoff":
+                spec = replace(spec, train_end="2020-03-10")
+            elif case == "missing":
+                contributors.pop("validity_source")
+            bundle = binding.freeze_bundle(spec, index, contributors)
+            product = binding.prepare_binding(bundle)
+            result = binding.bind_consumer(bundle, product, spec, spec.generation_digest)
+            value = {"spec": asdict(spec), "bundle_digest": bundle.digest,
+                     "manifest": asdict(product.manifest), "attestation": asdict(product.attestation),
+                     "status": product.status, "reasons": product.reasons,
+                     "binding_status": result.status, "binding_reasons": result.reasons,
+                     "receipt": asdict(result.receipt) if result.receipt else None,
+                     "sample": asdict(result.bound.sample(0)) if result.bound else None}
+            canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+            with self.subTest(case=case):
+                self.assertEqual(hashlib.sha256(canonical.encode()).hexdigest(), expected)
+                self.assertNotIn("split_bounds", asdict(spec))
+                self.assertNotIn("role", asdict(product.manifest))
+
+    def produce(self, role, update=None):
+        spec, index, contributors = split_fixture(role)
+        if update is not None:
+            spec, index, contributors = update(spec, index, contributors)
+        bundle = binding.freeze_bundle(spec, index, contributors)
+        return bundle, binding.prepare_binding(bundle)
+
+    def bind(self, bundle, product, **kwargs):
+        return binding.bind_consumer(bundle, product, bundle.spec, bundle.spec.generation_digest,
+                                     expected_role=kwargs.get("expected_role", bundle.spec.role))
+
+    def test_f3_training_and_validation_have_explicit_immutable_scope(self):
+        for role, start, end in (("training", "2020-10-01", "2021-03-31"),
+                                 ("validation", "2021-04-01", "2021-09-30")):
+            bundle, product = self.produce(role)
+            self.assertEqual(product.status, "PASS", product.reasons)
+            result = self.bind(bundle, product)
+            self.assertEqual(result.status, "PASS", result.reasons)
+            self.assertIs(result.bound.bundle, bundle)
+            self.assertEqual(result.bound.sample(0).label_date, start)
+            self.assertLessEqual(result.bound.sample(0).end_date, end)
+            self.assertTrue(bundle.index.get("context")[:59].all())
+            self.assertEqual(product.manifest.schema, "sample_binding_v2")
+            self.assertEqual(product.manifest.role, role)
+            self.assertEqual(product.manifest.split_bounds, bundle.spec.split_bounds)
+            self.assertEqual(result.receipt.role, role)
+            self.assertEqual(result.receipt.meaning, "binding_established")
+            with self.assertRaises((AttributeError, TypeError)):
+                bundle.spec.split_bounds.label_start = "1990-01-01"
+
+    def test_explicit_consumer_role_required_and_role_exchange_rejected(self):
+        train, train_product = self.produce("training")
+        val, val_product = self.produce("validation")
+        for bundle, product in ((train, train_product), (val, val_product)):
+            for expected_role in (None, "validation" if bundle is train else "training", "test", "train", "val"):
+                result = self.bind(bundle, product, expected_role=expected_role)
+                self.assertEqual(result.status, "FAIL")
+                self.assertIsNone(result.bound)
+                self.assertIsNone(result.receipt)
+            result = binding.bind_consumer(bundle, product, bundle.spec, bundle.spec.generation_digest)
+            self.assertEqual(result.status, "FAIL")
+        for bundle, product in ((train, val_product), (val, train_product)):
+            self.assertEqual(self.bind(bundle, product).status, "FAIL")
+        result = binding.bind_consumer(train, train_product, val.spec, train.spec.generation_digest,
+                                       expected_role="training")
+        self.assertEqual(result.status, "FAIL")
+        result = binding.bind_consumer(val, val_product, val.spec, "e"*64, expected_role="validation")
+        self.assertEqual(result.status, "FAIL")
+        altered = replace(train_product, producer_bundle=val)
+        self.assertEqual(self.bind(val, altered).status, "FAIL")
+        self.assertNotEqual(train.digest, val.digest)
+        self.assertNotEqual(train_product.manifest.spec_digest, val_product.manifest.spec_digest)
+
+    def test_role_disguise_and_split_boundary_conflicts_fail(self):
+        for role in ("training", "validation"):
+            spec, index, contributors = split_fixture(role)
+            variants = [replace(spec, role="validation" if role == "training" else "training"),
+                        replace(spec, role="test"), replace(spec, role="train"), replace(spec, role="val"),
+                        replace(spec, split_bounds=replace(spec.split_bounds, endpoint_cutoff="2022-03-31"))]
+            if role == "training":
+                variants += [replace(spec, split_bounds=binding.SplitBounds("2020-09-30", "2021-03-31", "2021-03-31")),
+                             replace(spec, split_bounds=binding.SplitBounds("2020-10-01", "2021-04-01", "2021-03-31"))]
+            else:
+                variants += [replace(spec, split_bounds=binding.SplitBounds("2021-03-31", "2021-09-30", "2021-09-30"))]
+            for changed in variants:
+                bundle = binding.freeze_bundle(changed, index, contributors)
+                product = binding.prepare_binding(bundle)
+                with self.subTest(role=role, spec=changed):
+                    self.assertEqual(product.status, "FAIL", product.reasons)
+                    self.assertIsNone(self.bind(bundle, product).bound)
+
+    def test_context_labels_and_nonwindow_contributors_obey_each_cutoff(self):
+        for role in ("training", "validation"):
+            spec, index, contrib = split_fixture(role)
+            index["context"][59] = True
+            bundle = binding.freeze_bundle(spec, index, contrib)
+            self.assertEqual(binding.prepare_binding(bundle).status, "FAIL")
+            spec, index, contrib = split_fixture(role)
+            n = int(index["n_per_code"][2])
+            first = np.datetime64(spec.split_bounds.endpoint_cutoff)+np.timedelta64(1, "D")
+            index["dates"][2*n+70:3*n] = first+np.arange(n-70).astype("timedelta64[D]")
+            self.assertNotIn(2, index["window_code_ids"])
+            bundle = binding.freeze_bundle(spec, index, contrib)
+            product = binding.prepare_binding(bundle)
+            with self.subTest(role=role):
+                self.assertEqual(product.status, "FAIL", product.reasons)
+                self.assertTrue(any("cutoff" in reason for reason in product.reasons))
+                self.assertIsNone(self.bind(bundle, product).receipt)
+            contrib.pop("declared_label_dates")
+            partial = binding.prepare_binding(binding.freeze_bundle(spec, index, contrib))
+            self.assertEqual(partial.status, "FAIL")
+            self.assertTrue(partial.attestation.missing)
+            self.assertTrue(any("cutoff" in reason for reason in partial.reasons))
+
+    def test_active_context_contributors_cannot_supply_split_labels(self):
+        for role in ("training", "validation"):
+            spec, index, contrib = split_fixture(role)
+            contrib["candidate_code_ids"] = np.tile(np.arange(3, dtype="int64"), 2)
+            contrib["candidate_label_positions"] = np.array([59]*3+[58]*3, dtype="int64")
+            contrib["valid"] = np.ones(6, dtype="bool")
+            contrib["declared_code_ids"] = contrib["candidate_code_ids"].copy()
+            start = np.datetime64(spec.split_bounds.label_start)
+            contrib["declared_label_dates"] = np.array([start]*3+[start-np.timedelta64(1, "D")]*3)
+            product = binding.prepare_binding(binding.freeze_bundle(spec, index, contrib))
+            self.assertEqual(product.status, "FAIL", product.reasons)
+            self.assertTrue(any("label outside" in reason for reason in product.reasons))
+
+    def test_last_eleven_rows_are_not_borrowed_from_next_split(self):
+        for role in ("training", "validation"):
+            spec, index, contrib = split_fixture(role)
+            n = int(index["n_per_code"][0])
+            starts = np.arange(n-70, dtype="int64")
+            index["window_code_ids"] = np.zeros(len(starts), dtype="int64")
+            index["window_starts"] = starts
+            contrib["candidate_code_ids"] = np.tile(np.arange(3, dtype="int64"), len(starts))
+            contrib["candidate_label_positions"] = np.repeat(starts+59, 3)
+            contrib["valid"] = np.ones(3*len(starts), dtype="bool")
+            contrib["declared_code_ids"] = contrib["candidate_code_ids"].copy()
+            contrib["declared_label_dates"] = np.repeat(index["dates"][starts+59], 3)
+            bundle = binding.freeze_bundle(spec, index, contrib)
+            product = binding.prepare_binding(bundle)
+            self.assertEqual(product.status, "PASS", product.reasons)
+            self.assertEqual(product.attestation.max_endpoint, spec.split_bounds.endpoint_cutoff)
+            last_label = np.datetime64(spec.split_bounds.label_end)-np.timedelta64(11, "D")
+            self.assertEqual(product.attestation.label_max, str(last_label))
+            index["window_starts"] = np.append(starts, np.int64(n-70))
+            index["window_code_ids"] = np.zeros(len(starts)+1, dtype="int64")
+            rejected = binding.prepare_binding(binding.freeze_bundle(spec, index, contrib))
+            self.assertEqual(rejected.status, "FAIL")
+
+    def test_missing_evidence_unknown_but_known_conflict_wins(self):
+        for role in ("training", "validation"):
+            for missing in ("validity_source", "declared_code_ids", "declared_label_dates"):
+                spec, index, contrib = split_fixture(role)
+                contrib.pop(missing)
+                bundle = binding.freeze_bundle(spec, index, contrib)
+                product = binding.prepare_binding(bundle)
+                self.assertEqual(product.status, "UNKNOWN", product.reasons)
+                self.assertIsNone(self.bind(bundle, product).bound)
+                index["eligible"][59] = False
+                bundle = binding.freeze_bundle(spec, index, contrib)
+                product = binding.prepare_binding(bundle)
+                self.assertEqual(product.status, "FAIL")
+                self.assertTrue(product.attestation.missing)
+
+    def test_future_calendar_rows_cannot_fill_split_tail(self):
+        for role in ("training", "validation"):
+            spec, index, contrib = split_fixture(role)
+            n = int(index["n_per_code"][0])
+            first = index["dates"][0]
+            days = first+np.arange(n+11).astype("timedelta64[D]")
+            m = len(days)
+            index.update(offsets=np.arange(4, dtype="int64")*m,
+                         n_per_code=np.full(3, m, dtype="int64"), dates=np.tile(days, 3),
+                         source_rows=np.arange(3*m, dtype="int64"),
+                         context=np.tile(days < np.datetime64(spec.split_bounds.label_start), 3),
+                         eligible=np.ones(3*m, dtype="bool"),
+                         window_code_ids=np.array([0], dtype="int64"),
+                         window_starts=np.array([n-60], dtype="int64"))
+            contrib["candidate_label_positions"][:] = n-1
+            contrib["declared_label_dates"][:] = np.datetime64(spec.split_bounds.label_end)
+            product = binding.prepare_binding(binding.freeze_bundle(spec, index, contrib))
+            with self.subTest(role=role):
+                self.assertEqual(product.status, "FAIL")
+                self.assertTrue(any("cutoff" in reason for reason in product.reasons))
+                self.assertFalse(any("out of bounds" in reason for reason in product.reasons))
+
+    def test_v2_digest_and_products_cover_role_and_split_bounds(self):
+        bundle, product = self.produce("training")
+        other_spec = replace(bundle.spec, split_bounds=replace(bundle.spec.split_bounds, endpoint_cutoff="2021-03-30"))
+        _, index, contrib = split_fixture("training")
+        other = binding.freeze_bundle(other_spec, index, contrib)
+        other_product = binding.prepare_binding(other)
+        self.assertEqual(other_product.status, "PASS")
+        self.assertNotEqual(bundle.digest, other.digest)
+        self.assertNotEqual(product.manifest.spec_digest, other_product.manifest.spec_digest)
+        self.assertEqual(self.bind(other, product).status, "FAIL")
+        altered = replace(product, manifest=replace(product.manifest, role="validation"))
+        self.assertEqual(self.bind(bundle, altered).status, "FAIL")
+        changed = binding.freeze_bundle(replace(bundle.spec, role="validation"), index, contrib)
+        self.assertNotEqual(changed.digest, bundle.digest)
+        self.assertNotEqual(binding.prepare_binding(changed).manifest.spec_digest, product.manifest.spec_digest)
+        result = self.bind(bundle, product)
+        self.assertEqual(result.receipt.schema, "sample_binding_v2")
+        self.assertEqual(result.receipt.split_bounds, bundle.spec.split_bounds)
+        with self.assertRaises((AttributeError, TypeError)):
+            result.receipt.split_bounds.endpoint_cutoff = "2099-01-01"
+
+    def test_schema_types_and_bounds_are_explicit(self):
+        legacy, index, contributors = fixture()
+        with self.assertRaises(ValueError):
+            binding.freeze_bundle(replace(legacy, schema="sample_binding_v2"), index, contributors)
+        spec, index, contributors = split_fixture("validation")
+        for changed in (replace(spec, schema="sample_binding_v1"),
+                        replace(spec, split_bounds={"label_start": "2021-04-01"}),
+                        replace(spec, split_bounds=binding.SplitBounds("20210401", "2021-09-30", "2021-09-30"))):
+            with self.assertRaises((ValueError, TypeError)):
+                binding.freeze_bundle(changed, index, contributors)
+        for bounds in (binding.SplitBounds("2021-10-01", "2021-09-30", "2021-09-30"),
+                       binding.SplitBounds("2021-04-01", "2021-09-30", "2021-03-31")):
+            bundle = binding.freeze_bundle(replace(spec, split_bounds=bounds), index, contributors)
+            self.assertEqual(binding.prepare_binding(bundle).status, "FAIL")
+        old_bundle = binding.freeze_bundle(legacy, *fixture()[1:])
+        old_product = binding.prepare_binding(old_bundle)
+        self.assertEqual(binding.bind_consumer(old_bundle, old_product, legacy, legacy.generation_digest,
+                                               expected_role="validation").status, "FAIL")
 
 
 if __name__ == "__main__":
