@@ -587,6 +587,30 @@ def load_and_prepare(dataset: Any, scaler_stats: dict | object | None) -> None:
         save_cache(dataset, key)
 
 
+def transform_relative_group(code: str, group: pd.DataFrame, feature_cols: list[str],
+                             scaler: RelativeScaler, cs_rank_cols: list[str],
+                             mkt_factor_cols: list[str]) -> np.ndarray:
+    """Transform one code in the supplied row order; caller supplies chronological rows.
+
+    CS/MKT columns must already describe the full cross-section. This is the
+    relative build_groups path without label/window eligibility or group removal.
+    """
+    feat = group[feature_cols].values.astype(np.float64)
+    close = group["close"].values.astype(np.float64)
+    feat = scaler.transform_code(code, feat, feature_cols, close)
+    if cs_rank_cols:
+        cs_feat = np.nan_to_num(group[cs_rank_cols].values.astype(np.float64),
+                                nan=CS_RANK_FILL, posinf=CS_RANK_FILL, neginf=CS_RANK_FILL)
+        feat = np.concatenate([feat, cs_feat], axis=1)
+    if mkt_factor_cols:
+        raw_mkt = group[mkt_factor_cols].values.astype(np.float64)
+        fills = np.array([MKT_FACTOR_NEUTRAL[column] for column in mkt_factor_cols], dtype=np.float64)
+        bad = ~np.isfinite(raw_mkt)
+        raw_mkt[bad] = np.take(fills, np.broadcast_to(np.arange(len(fills)), bad.shape)[bad])
+        feat = np.concatenate([feat, raw_mkt], axis=1)
+    return feat.astype(np.float32)
+
+
 def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[str],
                  *, capture_contributor: Any = None) -> None:
     """按 code 建分组特征与滑动窗口索引（原 _load_and_prepare 分组段逐行移动）。
@@ -622,14 +646,14 @@ def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[st
         open_arr = group["open"].values.astype(np.float64)
         # cs rank 提取为独立旁路矩阵：不进入 scaler/COLUMN_RULES，缺失填 neutral。
         cs_feat = None
-        if dataset.cs_rank_cols:
+        if dataset.cs_rank_cols and cfg.normalize != "relative":
             cs_feat = np.nan_to_num(
                 group[dataset.cs_rank_cols].values.astype(np.float64),
                 nan=CS_RANK_FILL, posinf=CS_RANK_FILL, neginf=CS_RANK_FILL,
             )
         # 市场因子提取为独立旁路矩阵：不进入 scaler，缺失按 MKT_FACTOR_NEUTRAL 逐列填充。
         mkt_feat = None
-        if dataset.mkt_factor_cols:
+        if dataset.mkt_factor_cols and cfg.normalize != "relative":
             raw_mkt = group[dataset.mkt_factor_cols].values.astype(np.float64)
             fills = np.array([MKT_FACTOR_NEUTRAL[column] for column in dataset.mkt_factor_cols],
                              dtype=np.float64)
@@ -645,7 +669,8 @@ def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[st
         elif cfg.normalize == "relative":
             if not isinstance(dataset.scaler_stats, RelativeScaler):
                 raise ValueError("relative 数据集缺少有效 preprocessing")
-            feat = dataset.scaler_stats.transform_code(code, feat, feature_cols, close)
+            feat = transform_relative_group(code, group, feature_cols, dataset.scaler_stats,
+                                             dataset.cs_rank_cols, dataset.mkt_factor_cols)
         elif cfg.normalize == "rolling":
             if not isinstance(dataset.scaler_stats, _RollingDatasetState):
                 raise ValueError("rolling 数据集缺少有效 preprocessing identity")
