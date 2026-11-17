@@ -17,7 +17,7 @@ from backtest_core.contracts.market import MarketBar
 from backtest_core.contracts.predecision import PredecisionSnapshot
 
 from backtest.cnn_adapter.portfolio_execution import occupied, project_intent
-from backtest.cnn_adapter.quantity_rules import QuantityRule
+from backtest.cnn_adapter.quantity_rules import QuantityRule, to_core_quantity_rule
 from models.portfolio_policy import UNIT_SCHEMA, ActionTrace, EncoderPolicy, FixedEquity, Observation, RawIntent
 from training.portfolio_trajectory import PortfolioTrajectory, SamePointBinding, SamplingStamp, Transition, known_value
 
@@ -120,8 +120,11 @@ class PortfolioPilot:
     """One callback record is consumed only by the immediately following orders_for."""
     def __init__(self, policy: EncoderPolicy, inputs: Callable[[PredecisionSnapshot], FixturePoint],
                   *, generator: torch.Generator, rules: dict[str, QuantityRule], costs: CostConfig,
-                  execution: ExecutionConfig, initial_nav: float,
-                  sampling_hook: Callable[..., tuple[RawIntent, ActionTrace, SamplingStamp]] | None = None):
+                   execution: ExecutionConfig, initial_nav: float,
+                   sampling_hook: Callable[..., tuple[RawIntent, ActionTrace, SamplingStamp]] | None = None,
+                   quantity_resolver: Callable[[date, str], QuantityRule] | None = None,
+                   prospective_execution_date: Callable[[date], date] | None = None,
+                   cost_resolver: Callable[[date, str], CostConfig] | None = None):
         self.policy, self.inputs, self.generator = policy, inputs, generator
         self.rules, self.costs, self.execution = rules, costs, execution
         self.trajectory = PortfolioTrajectory(initial_nav)
@@ -131,19 +134,32 @@ class PortfolioPilot:
         self.peak_union = 0
         self.synthetic_universe: frozenset[str] | None = None
         self.sampling_hook = sampling_hook
+        if (quantity_resolver is None) != (prospective_execution_date is None):
+            raise ValueError('Dated quantity resolver and prospective execution-date mapper are required together')
+        self.quantity_resolver = quantity_resolver
+        self.prospective_execution_date = prospective_execution_date
+        self.cost_resolver = cost_resolver
 
     def predecision_callback(self, snapshot: PredecisionSnapshot) -> None:
         if self._ready is not None:
             raise ValueError('Previous same-point callback was not consumed')
         point = self.inputs(snapshot)
+        quantity_resolver = self.quantity_resolver
+        execution_day = None if self.prospective_execution_date is None else self.prospective_execution_date(snapshot.trading_date)
+        if self.quantity_resolver is not None and (type(execution_day) is not date or execution_day <= snapshot.trading_date):
+            raise ValueError('Prospective execution date must follow the current snapshot')
         if self.synthetic_universe is not None:
             if set(point.universe) != self.synthetic_universe:
                 raise ValueError('Synthetic provider universe must be complete; no candidate filtering')
         for code, eligible in zip(point.codes, point.eligible, strict=True):
-            rule = self.rules.get(code)
-            if rule is None or (rule.minimum, rule.step) != (100, 100):
-                raise ValueError('Explicit static ordinary 100-share QuantityRule required')
-            rule.validate(Side.BUY, rule.minimum, snapshot.trading_date)
+            if quantity_resolver is not None and execution_day is not None:
+                rule = quantity_resolver(execution_day, code)
+                to_core_quantity_rule(rule, execution_day, Side.BUY)
+            else:
+                rule = self.rules.get(code)
+                if rule is None or (rule.minimum, rule.step) != (100, 100):
+                    raise ValueError('Explicit static ordinary 100-share QuantityRule required')
+                rule.validate(Side.BUY, rule.minimum, snapshot.trading_date)
             # Every candidate is statically admitted; occupancy-only codes are not new-buy candidates.
             if eligible != (code in point.universe):
                 raise ValueError('Synthetic eligibility must match static candidate admission')
@@ -156,7 +172,8 @@ class PortfolioPilot:
             raw, trace, stamp = self.sampling_hook((snapshot.run_id, snapshot.decision_ordinal), windows,
                                                   observation, generator=self.generator)
         projection = project_intent(raw, observation, snapshot, bars=point.bars, rules=self.rules,
-                                    costs=self.costs, execution=self.execution)
+                                    costs=self.costs, execution=self.execution, quantity_resolver=quantity_resolver,
+                                    execution_day=execution_day, cost_resolver=self.cost_resolver)
         binding = SamePointBinding(snapshot.run_id, snapshot.decision_ordinal, snapshot.info_cutoff.isoformat(),
                                    tensor_identity(windows), tensor_identity(observation.reference_mark),
                                    snapshot.availability_status)

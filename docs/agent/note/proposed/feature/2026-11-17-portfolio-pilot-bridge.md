@@ -10,6 +10,12 @@ portfolio, and execution constraints must not silently change its probability.
 
 ## Decision
 
+The legacy no-resolver100-lot support domain below remains separate from the
+[dated quantity and raw-order projection](../../implemented/feature/2026-11-17-dated-quantity-raw-order-projection.md).
+That note owns the sourced-grid extension and first-run projection decision;
+same-point account identity, raw-action probabilities and actual-state boundaries
+described here continue to apply. The old synthetic helper's0.2.1 guard remains.
+
 The bridge consumes core 0.2.1's public predecision callback and passes that exact
 snapshot account object to the immediately following orders_for. Run identity,
 ordinal, cutoff, ordered windows and reference marks bind every sampled trace.
