@@ -21,17 +21,21 @@ LGDW（亏损条件双弱退出）单F3已正式接收：技术PASS、机制PASS
 
 最终模型需求扩展到股票选择与每步仓位/交易动作的共同学习；K3、LGDW及固定分批继续作为规则baseline，评分加人工仓位配置不算完成该需求。详细学习范围、因果状态、执行边界、公平对照及分层验收以[学习型仓位动作提案](../agent/note/proposed/feature/2026-11-16-learned-position-actions.md#proposal)为单一规划入口；提案不是LGDW当前执行状态索引，当前状态以上述接收与停止决定为准。
 
-foundation与physical-row、actor单位归一0004、bridge及pilot0002均已合入main。[训练generation与消费绑定](../agent/note/proposed/feature/2026-11-17-bound-training-generation.md)仍限training-only、seed0顺序消费，尚无该链路的RankIC实际消费证据；不是真实训练已完成。
+foundation与physical-row、actor单位归一0004、bridge/pilot0002、Trainer opt-in及MC updater均已合入main。[训练generation与消费绑定](../agent/note/proposed/feature/2026-11-17-bound-training-generation.md)的Trainer限定工程覆盖真实CNN tuple、RankIC best与双receipt，不代表真实数据训练完成；v2实际DataLoader→Trainer集成已获独立有限工程验收；真实数据训练尚未执行。
 
-[合成portfolio pilot](../agent/note/proposed/feature/2026-11-17-portfolio-pilot-bridge.md)使用limit_price=None，信号日涨跌停不代替次日准入，观察真实T+1锁并按次日先解锁再卖的执行顺序规划。其限定CODE PASS只覆盖1–3决策合成支持域，不是updater或学习。学习目标仍须按动作来源、人工壳贡献、严格因果、真实经济目标、v2半年滚动至少8/10、稳定性及干净样本资格分层验证。
+[合成portfolio pilot](../agent/note/proposed/feature/2026-11-17-portfolio-pilot-bridge.md)使用limit_price=None，信号日涨跌停不代替次日准入，观察真实T+1锁并按次日先解锁再卖的执行顺序规划。其限定CODE PASS只覆盖1–3决策合成支持域，不自动覆盖updater或有效学习。学习目标仍须按动作来源、人工壳贡献、严格因果、真实经济目标、v2半年滚动至少8/10、稳定性及干净样本资格分层验证。
 
-独立core源码主仓0.2.2 cashpreflight已合入并获overlay0002包验main concurrence；CNN已合入0.2.2 wheel与pin/lock，隔离target 0.2.2已验，共享installed仍0.1.3、只读，未sync共享venv。source/隔离target信用不自动迁移到共享安装环境；税journal/policy仍未独审收口，formal_actual=false。
+已合MC覆盖短≤3决策、每owner最多两次更新机制，检查采样前Parameter/Buffer及optimizer identity。A/B各一次actor＋critic限定额度已用，不产生新额度，不证明有效学习或半年ready。
 
-SourceInventory、split-role v2、Trainer opt-in及MC updater正在各自活动分支做mini实现，不列为当前main已实现能力。后续按对应独立授权补齐这些接口与消费证据，不由已合的合成CODE外推真实学习成功。
+shared core已实际升级0.2.2，main已接受107/107回归及身份/native证据，[ENV_CORE022屏障已释放](/D:/code/cnn_full_20260905/cnn/tmp/core_actual_upgrade_20261117_0001/MAIN_BARRIER_RELEASE.json)，共享环境恢复只读；旧0.1.3和overlay报告保留原身份。税state/journal政策的收据mismatch/UNKNOWN修复已独验并合入main，formal_actual=false。
+
+真实Inventory phase0002已获有限PASS及main接收：687,003日历行、4,051个code，calendar、physical-row、per-code及row-group核对一致；范围仅三列inventory及metadatawide，不含wide、labels或PreparedGeneration，也不证明安全训练或PIT。原reviewer ledger的WinError5 UNKNOWN保留为历史。
+
+quantity源码已合Core、发布包待独验，尚无release、包验接受或实际依赖接入信用；installed0.2.2未含新resolver，当前市场绑定仍为commonlot限定。
 
 真实4col endpoint已获main接受683checks、PASS_WITH_SCOPE，覆盖407,764个prospective窗及完整贡献者说明；不是旧H525训练绑定、Dataset parity、整体PIT或实际Dataset消费信用。历史训练身份H525的training_binding仍UNKNOWN，唯一checkpoint候选保留；其关联五份metadata一致仅为声明一致，不是历史训练来源或逐位重训证明。未来preflight只为相应newrun建立信用，不回补H525历史binding，也不据此宣布已具备真实训练条件。
 
-该规划不改变LGDW停止决定或给其新增门禁，不重开固定四臂、旧网格或已否证择时。现工程实现与复审按各自授权推进；真实窄/宽source、监督/RL训练、GPU及新账户均未执行，学习运行仍NOT_RUN。限定CODE、endpoint和source/overlay接受不自动授权这些操作，后续仍须绑定对应独立范围与授权。
+该规划不改变LGDW停止决定或给其新增门禁，不重开固定四臂、旧网格或已否证择时。现工程实现与复审按各自授权推进；除GO3 Inventory窄读外，真实wide/labels/PreparedGeneration、真实数据监督/RL训练、GPU及新账户均未执行，正式学习运行仍NOT_RUN。限定CODE、endpoint及环境升级不自动授权这些操作，后续仍须绑定对应独立范围与授权。
 
 ## 1. 目标、边界与决策顺序
 
