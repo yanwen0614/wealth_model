@@ -55,17 +55,19 @@ def own_array(array: FrozenArray, dtype: str, shape: tuple[int, ...]) -> FrozenA
 
 def config_snapshot(cfg: Any) -> tuple[str, str]:
     values = asdict(cfg) if is_dataclass(cfg) and not isinstance(cfg, type) else dict(vars(cfg))
-    for key in ("loader", "excess_universe", "y_ret_clip", "excluded_codes_digest"):
+    for key in ("loader", "excess_universe", "y_ret_clip", "excluded_codes_digest",
+                "binding_schema", "supervised_train_bounds", "split_bounds"):
         values.pop(key, None)
     values["parquet_path"] = str(explicit(values["parquet_path"]))
     for key in ("start_date", "end_date"):
         value = values.get(key)
         if not isinstance(value, str) or pd.Timestamp(value).strftime("%Y-%m-%d") != value:
             raise ValueError("explicit daily training dates required")
-    required = {"role": "training", "seq_len": 60, "horizon": 10, "normalize": "relative",
+    required = {"seq_len": 60, "horizon": 10, "normalize": "relative",
                 "label_mode": "excess", "filter_is_trading": True, "max_codes": None,
                 "max_windows_per_code": None, "require_labels": True}
-    if any(values.get(k) != v for k, v in required.items()) or values["start_date"] > values["end_date"]:
+    if (values.get("role") not in ("training", "validation")
+            or any(values.get(k) != v for k, v in required.items()) or values["start_date"] > values["end_date"]):
         raise ValueError("unsupported inventory configuration")
     if values["exclude_codes"]:
         path = explicit(reader.resolve_excluded_codes_path(values["excluded_codes_path"]))
@@ -332,7 +334,7 @@ class SourceInventory:
         if not np.array_equal(selected, self.get("rg_selected")):
             raise ValueError("inventory RG selected counts differ")
         start, end = np.datetime64(cfg["start_date"], "D"), np.datetime64(cfg["end_date"], "D")
-        if cfg["role"] != "training" or np.isnat(start) or np.isnat(end) or start > end or (dates > end).any():
+        if cfg["role"] not in ("training", "validation") or np.isnat(start) or np.isnat(end) or start > end or (dates > end).any():
             raise ValueError("inventory role/date range invalid")
         if not np.array_equal(context, dates < start):
             raise ValueError("inventory context/date mismatch")

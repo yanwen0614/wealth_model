@@ -1,6 +1,7 @@
 """Explicit private training generations, using canonical reader/label kernels.
 
-Only training/relative/F80/seq60/H10/excess without caps is supported. Excess
+Only relative/F80/seq60/H10/excess without caps is supported. v1 is training-only;
+v2 requires explicit supervised training dates and training/validation SplitBounds. Excess
 universe is all_filtered_source_codes, including codes without model windows.
 Absolute returns use the canonical float64 kernel, round to float32, then use
 the canonical float64 cross-sectional mean. Excess storage is float32; classes
@@ -17,6 +18,7 @@ import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass, field, fields, replace
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +29,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 from data import reader
+from data.bound_loader import LoaderSpec
 from data.labels import _cross_sectional_excess
 from data.scaler import RelativeScaler
 from data.schema import APPROVED_RAW_FEATURES, DEFAULT_CS_RANK_FEATURES, DEFAULT_MKT_FACTOR_FEATURES
@@ -46,6 +49,7 @@ from data.source_inventory import (
 )
 from data.training_binding import (
     BindingSpec,
+    BindingSpecV2,
     BoundConsumer,
     EvidenceRef,
     FrozenArray,
@@ -53,6 +57,7 @@ from data.training_binding import (
     FrozenSampleBundle,
     ProductionResult,
     Receipt,
+    SplitBounds,
     bind_consumer,
     freeze_bundle,
     prepare_binding,
@@ -109,6 +114,9 @@ class BuildPlan:
     prior_io_bytes: int = 0
     metadata_planning_bytes: int = 0
     metadata_io_limit: int | None = None
+    supervised_train_bounds: tuple[str, str] | None = None
+    split_bounds: SplitBounds | None = None
+    loader_spec: LoaderSpec | None = None
 
     @property
     def cfg(self) -> SimpleNamespace:
@@ -120,8 +128,10 @@ def _freeze(array: np.ndarray) -> FrozenArray:
     return FrozenArray(arr.dtype.str, arr.shape, arr.tobytes())
 
 
-def _validate_cfg(cfg: Any, limits: BuildLimits) -> None:
-    required = {"role": "training", "normalize": "relative", "seq_len": 60,
+def _validate_cfg(cfg: Any, limits: BuildLimits, *, v2: bool = False) -> None:
+    if cfg.role != "training" and not (v2 and cfg.role == "validation"):
+        raise ValueError("unsupported role without explicit v2 supervision bounds")
+    required = {"normalize": "relative", "seq_len": 60,
                 "horizon": 10, "label_mode": "excess", "require_labels": True,
                 "filter_is_trading": True, "cs_rank": True, "mkt_factors": True,
                 "per_code_add_mask": True, "num_workers": 0, "gate_head": False,
@@ -146,9 +156,31 @@ def _validate_cfg(cfg: Any, limits: BuildLimits) -> None:
         raise ValueError("positive integer build limits required")
 
 
+def _validate_split(cfg: Any, training: tuple[str, str] | None, split: SplitBounds | None) -> bool:
+    if training is None and split is None:
+        return False
+    if type(training) is not tuple or len(training) != 2 or type(split) is not SplitBounds:
+        raise ValueError("v2 requires immutable training protocol and SplitBounds")
+    for value in (*training, split.label_start, split.label_end, split.endpoint_cutoff):
+        if type(value) is not str or date.fromisoformat(value).isoformat() != value:
+            raise ValueError("explicit canonical ISO supervision dates required")
+    if training[0] > training[1] or not split.label_start <= split.endpoint_cutoff <= split.label_end:
+        raise ValueError("invalid supervision date bounds")
+    if cfg.start_date != split.label_start or cfg.end_date != split.endpoint_cutoff:
+        raise ValueError("source filtering must use split label_start and endpoint_cutoff")
+    if cfg.role == "training":
+        if not training[0] <= split.label_start <= split.label_end <= training[1]:
+            raise ValueError("training split outside supervised protocol")
+    elif cfg.role != "validation" or split.label_start <= training[1]:
+        raise ValueError("validation must follow supervised training protocol")
+    return True
+
+
 def plan_source_build(explicit_source: str | Path, cfg: Any, limits: BuildLimits, *,
                        inventory: SourceInventory | None = None, full_source_sha256: bool = False,
-                       metadata_io_limit: int | None = None) -> BuildPlan:
+                       metadata_io_limit: int | None = None,
+                       supervised_train_bounds: tuple[str, str] | None = None,
+                       split_bounds: SplitBounds | None = None, loader_spec: LoaderSpec | None = None) -> BuildPlan:
     """Metadata-only proposal; exact wide budget requires an owned inventory.
 
     Without inventory, only the narrow phase is executable; artifact/retained-row
@@ -158,7 +190,14 @@ def plan_source_build(explicit_source: str | Path, cfg: Any, limits: BuildLimits
     source = _explicit(explicit_source)
     if _explicit(cfg.parquet_path) != source:
         raise ValueError("explicit source differs from configuration")
-    _validate_cfg(cfg, limits)
+    v2 = _validate_split(cfg, supervised_train_bounds, split_bounds)
+    _validate_cfg(cfg, limits, v2=v2)
+    if loader_spec is not None and (not v2 or type(loader_spec) is not LoaderSpec):
+        raise ValueError("explicit LoaderSpec requires v2 supervision")
+    if v2:
+        loader_spec = loader_spec or LoaderSpec(batch_size=cfg.batch_size)
+        if loader_spec.batch_size != cfg.batch_size:
+            raise ValueError("LoaderSpec batch_size differs from source configuration")
     if type(full_source_sha256) is not bool:
         raise TypeError("full_source_sha256 must be bool")
     narrow_limits = InventoryLimits(limits.max_compressed_bytes, limits.max_peak_bytes, limits.max_artifact_bytes)
@@ -210,6 +249,10 @@ def plan_source_build(explicit_source: str | Path, cfg: Any, limits: BuildLimits
                   loader={"sampler": "sequential", "shuffle": False, "seed": 0, "seed_digest": _digest(0),
                           "batch_size": cfg.batch_size, "drop_last": False,
                           "num_workers": 0, "pin_memory": False})
+    if v2:
+        assert loader_spec is not None and split_bounds is not None
+        config.update(binding_schema="sample_binding_v2", supervised_train_bounds=supervised_train_bounds,
+                      split_bounds=asdict(split_bounds), loader=loader_spec.to_config())
     if cfg.exclude_codes:
         path = reader.resolve_excluded_codes_path(cfg.excluded_codes_path)
         config["excluded_codes_path"] = str(Path(path).resolve())
@@ -221,7 +264,8 @@ def plan_source_build(explicit_source: str | Path, cfg: Any, limits: BuildLimits
                      tuple(passes), peak, artifact, limits, inventory=inventory, source_identity_json=identity,
                      inventory_plan=narrow, narrow_pass=narrow_pass, memory_components=components,
                      full_source_sha256=full_source_sha256, metadata_planning_bytes=planning_bytes,
-                     metadata_io_limit=metadata_io_limit)
+                     metadata_io_limit=metadata_io_limit, supervised_train_bounds=supervised_train_bounds,
+                     split_bounds=split_bounds, loader_spec=loader_spec)
 
 
 @dataclass(frozen=True)
@@ -249,7 +293,7 @@ def _immutable_binding(value: Any) -> None:
         for item in value:
             _immutable_binding(item)
         return
-    if type(value) in (BindingSpec, EvidenceRef, FrozenArray, FrozenMetadata, FrozenSampleBundle):
+    if type(value) in (BindingSpec, BindingSpecV2, SplitBounds, EvidenceRef, FrozenArray, FrozenMetadata, FrozenSampleBundle):
         for item in fields(value):
             _immutable_binding(getattr(value, item.name))
         return
@@ -329,7 +373,7 @@ def _dependencies() -> tuple[EvidenceRef, ...]:
                              "verified") for name in (
                                  "reader.py", "labels.py", "scaler.py", "transform_kernel.py",
                                  "schema.py", "cs_mkt.py", "training_binding.py", "training_preflight.py",
-                                 "source_inventory.py"))
+                                 "source_inventory.py", "bound_loader.py"))
 
 
 def _assemble(plan: BuildPlan) -> tuple[Any, dict[str, dict[str, np.ndarray]]]:
@@ -420,6 +464,12 @@ def _freeze_generation(plan: BuildPlan, generation: Path, source: EvidenceRef,
     spec = BindingSpec("sample_binding_v1", generation.name, "training", source, dependencies,
                        plan.config_digest, str(generation), generation_digest, 60, 10, "excess",
                        plan.cfg.start_date, plan.cfg.end_date, plan.output_cols, filter_ref, "code,date", "all")
+    if plan.split_bounds is not None:
+        assert plan.supervised_train_bounds is not None
+        values = {f.name: getattr(spec, f.name) for f in fields(BindingSpec)}
+        values.update(schema="sample_binding_v2", role=plan.cfg.role,
+                      train_start=plan.supervised_train_bounds[0], train_end=plan.supervised_train_bounds[1])
+        spec = BindingSpecV2(**values, split_bounds=plan.split_bounds)
     index.update(mapping_source=source, eligibility_source=filter_ref)
     label_days = {str(dates[int(offsets[ids[c]])+s+59]) for c, s in assembly.index}
     candidate_ids, candidate_positions, included = [], [], []
@@ -494,7 +544,9 @@ def build_private_training_generation(plan: BuildPlan, *, generation_ref: str | 
             prior_actual += json.loads(inventory.report_json)["logical_read_bytes"]
             prior_artifact_bytes = sum(p.stat().st_size for p in Path(inventory.inventory_ref).iterdir() if p.is_file())
             plan = plan_source_build(plan.source_ref.path, cfg, plan.limits, inventory=inventory,
-                                      full_source_sha256=plan.full_source_sha256)
+                                      full_source_sha256=plan.full_source_sha256,
+                                      supervised_train_bounds=plan.supervised_train_bounds,
+                                      split_bounds=plan.split_bounds, loader_spec=plan.loader_spec)
             if narrow_paid + sum(p.compressed_bytes for p in plan.passes) > plan.limits.max_compressed_bytes:
                 raise ValueError("combined narrow/wide IO exceeds build limits")
             plan = replace(plan, prior_io_bytes=prior_actual)
@@ -542,6 +594,7 @@ class BoundDataset(Dataset):
     bound: BoundConsumer
     prepared: PreparedGeneration
     batch_size: int
+    expected_role: str | None = None
     _receipt: Receipt = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -549,7 +602,7 @@ class BoundDataset(Dataset):
             raise TypeError("consumer requires PreparedGeneration and BoundConsumer")
         if self.bound.bundle is not self.prepared.bundle:
             raise ValueError("consumer and prepared bundle object differ")
-        prepared, _, receipt = _validated_prepared(self.prepared)
+        prepared, _, receipt = _validated_prepared(self.prepared, self.expected_role)
         config = json.loads(prepared.config_json)
         if type(self.batch_size) is not int or self.batch_size != config["loader"]["batch_size"]:
             raise ValueError("batch size differs from frozen policy")
@@ -560,6 +613,59 @@ class BoundDataset(Dataset):
         starts = self.bound.bundle.index.get("window_starts")
         assert starts is not None
         return len(starts)
+
+    @property
+    def num_features(self) -> int:
+        return len(self.bound.bundle.spec.feature_cols)
+
+    @property
+    def preprocessing_metadata(self) -> dict[str, Any]:
+        spec = self.bound.bundle.spec
+        cfg = json.loads(self.prepared.config_json)
+        kernels = tuple((ref.name, ref.digest) for ref in spec.dependencies if ref.name in (
+            "scaler.py", "transform_kernel.py", "schema.py", "cs_mkt.py", "labels.py", "reader.py",
+            "training_preflight.py", "source_inventory.py"))
+        return {"normalize": cfg["normalize"], "normalizer_class": RelativeScaler.__name__,
+                "feature_cols": spec.feature_cols, "seq_len": spec.seq_len, "horizon": spec.horizon,
+                "label_mode": spec.label_mode, "excess_universe": cfg["excess_universe"],
+                "bins": tuple(float(x) for x in dict(self.prepared.store)["bins"].view()),
+                "y_ret_clip": (-.5, .5), "kernels": kernels,
+                "filter_is_trading": cfg["filter_is_trading"], "exclude_codes": cfg["exclude_codes"],
+                "excluded_codes_digest": cfg.get("excluded_codes_digest"),
+                "cs_rank": cfg["cs_rank"], "mkt_factors": cfg["mkt_factors"]}
+
+    @property
+    def preprocessing_id(self) -> str:
+        return _digest(self.preprocessing_metadata)
+
+    def _label_rows(self, sample_ids: tuple[str, ...] | None) -> np.ndarray:
+        if sample_ids is None:
+            indices = np.arange(len(self), dtype=np.int64)
+        else:
+            if type(sample_ids) is not tuple:
+                raise TypeError("sample ids must be a canonical decimal string tuple")
+            values = []
+            for value in sample_ids:
+                if type(value) is not str:
+                    raise ValueError("sample id must be canonical decimal string")
+                index = int(value)
+                if value != str(index) or not 0 <= index < len(self):
+                    raise ValueError("sample id is noncanonical or outside bound dataset")
+                values.append(index)
+            indices = np.asarray(values, dtype=np.int64)
+        meta = self.bound.bundle.index
+        ids, offsets, starts = (meta.get(k) for k in ("window_code_ids", "offsets", "window_starts"))
+        assert ids is not None and offsets is not None and starts is not None
+        return offsets[ids[indices]] + starts[indices] + self.bound.bundle.spec.seq_len-1
+
+    def label_dates(self, sample_ids: tuple[str, ...] | None = None) -> tuple[str, ...]:
+        dates = self.bound.bundle.index.get("dates")
+        assert dates is not None
+        return tuple(str(day) for day in dates[self._label_rows(sample_ids)])
+
+    def label_returns(self, sample_ids: tuple[str, ...] | None = None) -> np.ndarray:
+        values = dict(self.prepared.store)["y_ret"].view()[self._label_rows(sample_ids)]
+        return np.clip(values, -.5, .5).astype(np.float32, copy=True)
 
     def __getitem__(self, i: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         sample = self.bound.sample(i)
@@ -584,13 +690,18 @@ class BoundDataset(Dataset):
         return [self[i] for i in indices]
 
     def dataloader(self) -> DataLoader:
-        """Frozen sequential policy, workers0/pinfalse/drop_lastfalse/seed0."""
+        """v1 fixed sequential loader; v2 uses the generation's frozen LoaderSpec."""
+        if type(self.prepared.spec) is BindingSpecV2:
+            from data.bound_loader import make_bound_loader
+
+            return make_bound_loader(self)
         generator = torch.Generator(device="cpu").manual_seed(0)
         return DataLoader(self, batch_size=self.batch_size, shuffle=False, drop_last=False,
                           num_workers=0, pin_memory=False, generator=generator)
 
 
-def _validated_prepared(prepared: PreparedGeneration) -> tuple[PreparedGeneration, BoundConsumer, Receipt]:
+def _validated_prepared(prepared: PreparedGeneration, expected_role: str | None = None
+                         ) -> tuple[PreparedGeneration, BoundConsumer, Receipt]:
     """One construction-time association check for every public consumer path."""
     if type(prepared) is not PreparedGeneration:
         raise TypeError("prepared must be PreparedGeneration")
@@ -604,6 +715,14 @@ def _validated_prepared(prepared: PreparedGeneration) -> tuple[PreparedGeneratio
         raise ValueError("store content digest differs")
     if _digest(json.loads(prepared.config_json)) != prepared.spec.config_digest:
         raise ValueError("config digest differs")
+    if type(prepared.spec) is BindingSpecV2:
+        config = json.loads(prepared.config_json)
+        spec = prepared.spec
+        if (expected_role is None or expected_role != spec.role or config.get("binding_schema") != spec.schema
+                or config.get("role") != spec.role or config.get("split_bounds") != asdict(spec.split_bounds)
+                or config.get("supervised_train_bounds") != [spec.train_start, spec.train_end]):
+            raise ValueError("v2 expected role/split/config differs")
+        LoaderSpec.from_config(config["loader"])
     if prepared.spec.source is None:
         raise ValueError("generation source missing")
     generation_digest = _digest({"store": prepared.store_digest, "config": prepared.spec.config_digest,
@@ -615,14 +734,16 @@ def _validated_prepared(prepared: PreparedGeneration) -> tuple[PreparedGeneratio
             or prepared.generation_digest != prepared.spec.generation_digest
             or prepared.spec != prepared.bundle.spec):
         raise ValueError("generation/spec/store association differs")
-    result = bind_consumer(prepared.bundle, prepared.production, prepared.spec, prepared.generation_digest)
+    result = bind_consumer(prepared.bundle, prepared.production, prepared.spec, prepared.generation_digest,
+                           expected_role=expected_role)
     if result.status != "PASS" or result.bound is None or result.receipt is None:
         raise ValueError(f"{result.status}: {'; '.join(result.reasons)}")
     return prepared, result.bound, result.receipt
 
 
 def bind_prepared_dataset(prepared: PreparedGeneration, expected_spec: BindingSpec,
-                          expected_generation_digest: str) -> tuple[BoundDataset, Receipt]:
+                          expected_generation_digest: str, *, expected_role: str | None = None
+                          ) -> tuple[BoundDataset, Receipt]:
     """Return a dataset and binding-only receipt iff the same frozen bundle passes."""
     if type(prepared) is not PreparedGeneration:
         raise TypeError("prepared must be PreparedGeneration")
@@ -635,5 +756,5 @@ def bind_prepared_dataset(prepared: PreparedGeneration, expected_spec: BindingSp
         batch_size = config["loader"]["batch_size"]
     except (TypeError, ValueError, KeyError) as exc:
         raise ValueError("invalid prepared loader configuration") from exc
-    dataset = BoundDataset(BoundConsumer(prepared.bundle), prepared, batch_size)
+    dataset = BoundDataset(BoundConsumer(prepared.bundle), prepared, batch_size, expected_role=expected_role)
     return dataset, dataset._receipt

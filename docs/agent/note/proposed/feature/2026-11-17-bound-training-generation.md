@@ -72,9 +72,29 @@ dtype、shape、字段次序和 payload 长度按精确布局作运行时校验�
 合法同内容 bytearray/memoryview 在构造时复制为 owned bytes，consumer 持有该不可变
 副本；bundle/spec 保留的元数据也须递归不可变。不可变 bytes alias 可复用。
 receipt 来自同次验证；构造完成后的 immutable 生命周期无需每次 getitem 全量重 hash。
-batch 不得超过冻结 batch_size；不会物化全部滑窗。DataLoader 固定 sequential、
-shuffle=False、seed=0（含 seed digest）、drop_last=False、workers=0、pin_memory=False，
-这些字段进入配置摘要。receipt 只表示 binding_established，不表示整 epoch 消费完成。
+batch 不得超过冻结 batch_size；不会物化全部滑窗。v1 DataLoader 保持 sequential、
+shuffle=False、seed=0、drop_last=False。v2 的 immutable LoaderSpec 将 sampler/shuffle/
+seed/batch_size/workers0/pinfalse/drop_last 与 seed digest 纳入配置摘要，工厂拒绝与
+generation 不同的参数。binding receipt 仍只表示 binding_established。
+
+v2 generation 显式接收 supervised_train_bounds 与 SplitBounds：训练 split 在训练协议
+内，validation 标签区间严格位于 train_end 后；过滤使用 label_start/endpoint_cutoff，
+context 可预热但不是标签，future endpoint 不超过 cutoff。SourceInventory 的两个角色
+都只提供 own calendar，不继承 producer/consumer 信用。每个 generation 重新创建同
+FrozenSampleBundle 的 producer/consumer，并要求显式 expected_role。
+
+BoundDataset 的 label_dates/label_returns 直接用同 bundle 的 code/start/offset/u 取值；
+日期是窗口末标签日而非 future endpoint，returns 是独立 float32 copy。preprocessing
+metadata 来自真实 relative normalizer、bins、输出列序、核代码摘要和过滤策略；不造
+index/scaler placeholder。角色/日期/loader 与 preprocessing family 分开绑定。
+
+make_bound_loader 返回真实 DataLoader。metadata adapter 强持原 bound_dataset，批次的
+ids/date/payload 同时取自实际被 sampler 索引的样本。一个实际 EpochSampler 只生成一次
+排列，计划记录这份排列，DataLoader 执行同一对象；drop_last 只计划实际会加载的前缀。
+epoch RNG 摘要来自实际 sampler/loader 两个 CPU generator；只有实际迭代耗尽后才有
+end。make_bound_supervision 直接 lazy import canonical training.bound_supervision 类，
+不复制类型，不通过另一 sampler 猜顺序。yielded metadata 仅表示送出，optimizer/forward
+确认及 completed receipt 由实际 Trainer 完成；UNKNOWN 起止不能成为 completed。
 
 snapshot 只有该 generation 的 bytes、布局与报告；只有 PASS 写完成标记。
 磁盘文件不具备 resume 信用，当前进程的 owned bytes 才是权威。
@@ -104,10 +124,12 @@ BuildLimits 明确约束。逻辑读上限在文件 read 前检查，RSS 观测�
 
 ## Consequences
 
-仅支持 training / relative / F80 / seq60 / H10 / excess；不支持 caps、max_codes、
-gate、sample_weight、其他 normalize 或 validation。supervised validation 需要角色扩展。
+仅支持 relative / F80 / seq60 / H10 / excess；v1 仅 training，v2 显式区分 training/
+validation。不支持 caps、max_codes、gate、sample_weight 或其他 normalize。
 缺少全文件 hash 时，只验证 source metadata/inventory/实际选中 decoded projection
 与本次消费的一致性，不认证整源内容。可选全文件 hash 与过滤映射也不验证源 PIT、数据生成
 过程、文件系统防篡改或模型实际训练。foundation 中 verified 也是本地声明范围内的
-证据，不应转写为真实源数据的通用因果认证。唯一预期执行证据是显式 mini fixture；
-生产 source、旧 cache/index、模型、optimizer、GPU 和账户均不在本切片执行范围。
+证据，不应转写为真实源数据的通用因果认证。有效执行证据仅来自显式 mini fixture；
+CPU 随机 tiny CNN 可用真实 loader 完成分类 optimizer step、validation RankIC 与
+receipt/checkpoint 核验，但不认证生产安全初始化、PIT 或策略经济成功。生产 source、
+旧 cache/index/weights、GPU 和账户不在这些 mini 验证的执行范围。
