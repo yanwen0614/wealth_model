@@ -1,6 +1,6 @@
 # Agent Note: Label-free episode row store
 
-Status: proposed — explicit-frame CPU contract awaiting independent CODE review
+Status: implemented — explicit-frame data layer and bounded synthetic CPU integration accepted
 
 ## Problem
 
@@ -10,9 +10,9 @@ also lack future labels. Dropping either category changes the RL observation dom
 Duplicating the relative transformation would allow supervised and episode inputs
 to drift, while materializing every window multiplies row memory by sixty.
 
-## Proposal
+## Decision
 
-Expose reader.transform_relative_group for the current raw→RelativeScaler→CS/MKT
+reader.transform_relative_group exposes the current raw→RelativeScaler→CS/MKT
 neutral-fill/concatenation→float32 operation, preserving supplied code row order.
 Its caller supplies already computed full-cross-section sidecars. The supervised
 relative branch delegates to it; other normalization branches retain their logic.
@@ -60,9 +60,12 @@ all windows. Output mutation cannot modify the store or retain an encoder graph.
 
 ## Consequences
 
-Pre-refactor synthetic build_groups F80 bytes are independent golden evidence.
+Synthetic build_groups F80 golden bytes provide an independent transformation check.
 Caller frames and returned views/tensors are untrusted mutable aliases, never backing
 storage. This API does not open parquet, establish market completeness/PIT, change
 training/validation require_labels, implement a market, rollout, reward or MC update,
-or certify actual encoder/training consumption. Real source production and combined
-entrypoint integration require their own explicit contract and verification.
+or certify real-source encoder/training consumption. The accepted bounded synthetic
+CPU integration checks actual DataLoader→Trainer consumption and episode F80 parity;
+it does not run an MC update. Its supervised allowance is used. Real source production,
+fresh production initialization, GPU execution, half-year learning, source PIT and
+economic success remain outside this acceptance.
