@@ -1,15 +1,15 @@
 # 后续策略研究：当前范围与原D0设计
 
-状态核对：**2026-11-17**。v2 expanding与half_year十折、固定四政策逐折结果及50项输入盘点已有实施；29d归档F1/full40金融proof及390候选70项定向组合回归均已验收通过，策略经济门未通过。动态K3首轮三格实际执行/独立消费及金融产物审查已完成，经济1 PASS、2 FAIL，到F3已暂停。本文保留原D0八折设计、参数及晋级规则，不能将其当作当前默认折集或待从零执行的清单。候选默认值仍须在首次运行前写入配置并锁定，不根据结果反复调整。
+状态核对：**2026-11-18**。v2 expanding与half_year十折、固定四政策逐折结果及50项输入盘点已有实施；29d归档F1/full40金融proof及390候选70项定向组合回归均已验收通过，策略经济门未通过。动态K3首轮三格实际执行/独立消费及金融产物审查已完成，经济1 PASS、2 FAIL，到F3已暂停。本文保留原D0八折设计、参数及晋级规则，不能将其当作当前默认折集或待从零执行的清单。候选默认值仍须在首次运行前写入配置并锁定，不根据结果反复调整。
 
 结论背景见 [实验总览](EXPERIMENTS_OVERVIEW.md)。[独立审查](walkforward_review_20261104.md) 和 [证据索引](walkforward_evidence_20261104.md) 是各自冻结窗口的记录；原 [滚动验证协议](walkforward_prereg_20261101.md) 保持冻结。后续实际范围如下，不覆盖旧协议或将旧实验改判为通过：
 
 - **训练与回测已实施**：[v2 expanding 十折](walkforward_v2_results_20261110.md)与[v2 half_year 十折](walkforward_v2_halfyear_results_20261112.md)均已完成，主档账面均6/10；half_year 原主档归零敏感性5/10。固定四政策[逐折40格结果与归档验收](halfyear_four_arm_band10_results_20261114.md)为A/B各6/10、C/D各5/10，均低于v2的8/10账面计数门。29d限定type/30tiny、真实F1与full40金融proof通过；独立金融产物审查PASS仅核产物/来源和原逐折独审关联，未独立重算40账户。
 - **盘点与候选证据**：已有50项输入盘点，不能继续要求从零生成；输入可用、身份登记与 fresh 全内容 SHA 分别核验，50项不等于全部覆盖通过。[旧A盘点](asset_inventory_20261105.md)是2026-11-05快照。原D0的[E组结果](e_group_results_20261107.md)、[fixed_nav结果](entry_budget_fixed_nav_20261108.md)已有报告；后续v2的[E1信号诊断](e1_defensive_filter_signal_diagnostic_20261111.md)与[E2信号诊断](e_residual_signal_diagnostic_20261111.md)不等于新账户矩阵已跑完。
 - **因果证据仅部分覆盖**：[9e52合成F80边界探针](causal_boundary_probe.md)获独立RUNTIME_PROBE PASS（9 unit、7 child），严格限于 `PASS_SYNTHETIC_DATASET_AND_SENSITIVITY_ONLY`；[当前固定source的F1六样本](../agent/note/implemented/testing/2026-11-15-real-selection-audit.md)已获有限独立产物验收PASS，不覆盖历史训练来源；历史十折运行时IO、完整源PIT、历史十折完整选行/窗口闭环、逐位可重训仍未关闭。
-- **税务仅foundation有限验收**：[税务账本](../../backtest/cnn_adapter/tax_ledger/README.md)原52636 namespace测试31项及限定basic类型检查通过；390候选70项定向组合回归已通过正常父包导入。生产runner/core cash/debit仍未接入，扣收/冻结时点、分钱舍入层级、特殊月末/闰年三项规则缺口仍开放，`formal_actual=false`。
+- **税务工程链有限验收**：[税务账本](../../backtest/cnn_adapter/tax_ledger/README.md)原52636 namespace测试31项及限定basic类型检查、390候选70项正常父包定向组合回归是各自原来源的foundation证据。当前core0.2.3、Calendar及CA delegation的限定合成/CPU工程链已接，详见下方当前优先级段；真实来源、完整PIT及实际税后全窗尚未验收，不据此宣称官方税务规则认证或真实现金闭环，`formal_actual=false`。
 
-原390候选的因果probe、税务foundation与archive reader通过70项正常父包定向组合回归；原9d的40项、9e52合成运行、52636独立测试及29d金融运行身份分别保留。默认关闭的动态研究开关及[独立研究接口](dynamic_position_study.md)已随d90合main，并获[有限工程验收](../agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md#consequences)：本次实际动态93＋公共22项；37文件静态、654选行55项为同源码信用，R5normal70保留原运行身份，不拼成当前全仓计数。未关闭边界包括真实源PIT/历史IO/source-context证据、生产税务及规则、行业与日内可得性、归零/稳定性和连续账户验收；固定四政策方向已停止推进，其中40格归零/稳定性/carry仅是未覆盖范围，不构成当前执行清单或追加运行授权。30f历史输入技术验收及K3:F1/F2/F3执行/独立消费和金融ARTIFACT审查均完成，经济分别PASS/FAIL/FAIL，详见[三格结果](halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。旧审批、plan和三格证据继续绑定30f；本版本不继承账户执行授权，当前仍暂停评估，不关闭PIT、正式税后或最高收益目标。
+原390候选的因果probe、税务foundation与archive reader通过70项正常父包定向组合回归；原9d的40项、9e52合成运行、52636独立测试及29d金融运行身份分别保留。默认关闭的动态研究开关及[独立研究接口](dynamic_position_study.md)已随d90合main，并获[有限工程验收](../agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md#consequences)：本次实际动态93＋公共22项；37文件静态、654选行55项为同源码信用，R5normal70保留原运行身份，不拼成当前全仓计数。未关闭边界包括真实源PIT/历史IO/source-context证据、真实税后来源及全窗验收、行业与日内可得性、归零/稳定性和连续账户验收；固定四政策方向已停止推进，其中40格归零/稳定性/carry仅是未覆盖范围，不构成当前执行清单或追加运行授权。30f历史输入技术验收及K3:F1/F2/F3执行/独立消费和金融ARTIFACT审查均完成，经济分别PASS/FAIL/FAIL，详见[三格结果](halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。旧审批、plan和三格证据继续绑定30f；本版本不继承账户执行授权，当前仍暂停评估，不关闭PIT、正式税后或最高收益目标。
 
 动态首轮范围保持canonical30严格前缀 **K3:F1→K3:F2→K3:F3**，已取得三格真实结果并在F3暂停，全部新账户停止，余27节点未授权。F3实际窗口为 **2021-10-08～2022-03-31，119日/118期**；研究年化为负，虽跑赢下跌基准仍经济FAIL。启动NO_CHILD或内门拒绝不属于经济FAIL，重试attempt不算新增折。原30节点计划、主档K3、邻域、参数及前驱契约不变。技术产物PASS不等于经济通过，三格是历史开发诊断，不是干净OOS，也不构成完整十折或30格验收；PIT、正式税后与稳定性缺口保留。
 
@@ -19,7 +19,7 @@ LGDW（亏损条件双弱退出）单F3已正式接收：技术PASS、机制PASS
 
 ## 当前优先级：学习型仓位动作规划
 
-工程状态核对基线：main `6375808cd9aedf131b2d94be971ffee11ef466b5`；以下验收均限各自声明范围。
+工程状态核对基线：main `12b117ac4ff08b5337a9a5dac6789e7a3ad905da`；以下验收均限各自声明范围。
 
 最终模型需求扩展到股票选择与每步仓位/交易动作的共同学习；K3、LGDW及固定分批继续作为规则baseline，评分加人工仓位配置不算完成该需求。详细学习范围、因果状态、执行边界、公平对照及分层验收以[学习型仓位动作提案](../agent/note/proposed/feature/2026-11-16-learned-position-actions.md#proposal)为单一规划入口；提案不是LGDW当前执行状态索引，当前状态以上述接收与停止决定为准。
 
@@ -29,15 +29,21 @@ foundation与physical-row、actor单位归一0004、bridge/pilot0002、Trainer o
 
 已合MC覆盖短≤3决策、每owner最多两次更新机制，检查采样前Parameter/Buffer及optimizer identity。A/B各一次actor＋critic限定额度已用，不产生新额度，不证明有效学习或半年ready。
 
-shared core实际升级0.2.3已关闭，107项CPU回归0F/0E/0S，共享环境恢复只读。税state/journal政策及[CA→税身份绑定器](../agent/note/implemented/feature/2026-11-17-ca-tax-identity-binding.md)已获限定工程验收并合入main；调用方来源声明、source coverage、CA context委托及现金闭环仍未关闭。税calendar0002聚焦QG已接受并合入main，两项P2关闭；原FAIL/UNKNOWN保留，formal_actual=false。
+shared core实际升级0.2.3已关闭，107项CPU回归0F/0E/0S，共享环境恢复只读。税state/journal政策及[CA→税身份绑定器](../agent/note/implemented/feature/2026-11-17-ca-tax-identity-binding.md)已获限定工程验收并合入main；真实运行的来源覆盖/PIT、CA委托消费及税款现金闭环仍未验证。税Calendar及CA同日除权/付款、金额binary64机械表示兼容已合main并获限定工程验收；这些合成验收不证明真实来源完整、PIT或税款现金闭环，formal_actual=false。
 
 真实Inventory phase0002已获有限PASS及main接收：687,003日历行、4,051个code，calendar、physical-row、per-code及row-group核对一致；范围仅三列inventory及metadatawide，不含wide、labels或PreparedGeneration，也不证明安全训练或PIT。原reviewer ledger的WinError5 UNKNOWN保留为历史。
 
-四臂market适配已获独立有限工程验收并合入main，通过core0.2.3公开入口及pilot验证，固定共享`raw_order_integer_target_dated_delta_v1`合同与dated quantity projection。[设备协议](../agent/note/implemented/feature/2026-11-17-bound-device-protocol.md)已获CPU/MOCK有限工程验收并合入main，仅支持显式run-spec的`device=cpu`或`cuda:N`；实际GPU profile仍NOT_RUN，无GPU容量信用。64codes、两epoch、四step的完整目标GPU profile仅为纸面方案及preflight准备，不是实际学习运行。
+四臂market适配已获独立有限工程验收并合入main，通过core0.2.3公开入口及pilot验证，固定共享`raw_order_integer_target_dated_delta_v1`合同与执行日数量规则。[设备协议](../agent/note/implemented/feature/2026-11-17-bound-device-protocol.md)仅支持显式run-spec的`device=cpu`或`cuda:N`。PhaseLedger报告发布对Windows replace拒绝作有界重试，限WinError 5/32、最多0.25秒且不超过既有deadline。
+
+合成GPU profile0003已获[main有限接收](/D:/code/cnn_evidence/synthetic_gpu_profile_20261117_0001/gpu_profile_0003/MAIN_ACCEPTANCE.json)：4次实际优化更新、4份completed receipt、checkpoint与best reload及1024样本零更新诊断完成；诊断前后RNG、receipt hash与globalstep一致。峰值allocated为1,162,265,600字节，观测最小free为6,027,214,848字节，真实源IO为0。此结果仅证明该合成范围的容量与运行闭环，不提供经济PASS或真实共同初始化信用。
+
+LEARN九path仍为未合main候选；作者合成mini完成5次更新，四个post-update窗口的A−B及A−C净收益差均为0。所有权边界及数学验收仍待独立闭合，不能宣称数学验收完成。collector仅静态接线、尚未验证；真实学习E1（F3开发窗）及共同初始化均NOT_RUN，此处E1区别于下文原D0矩阵的E1。共同初始化配置固定12 epoch、默认patience 10、RankIC max选轮，尚无该配置的真实训练结果。
+
+`past_only_v1`仍是候选因果修复，未发布为main能力，监督training/validation两split尚无独立验收信用。已实证的默认路径风险是以主窗出现的股票集合筛历史context，未来成员可能改变较早截面输入；不据此改写既定特征宇宙或其他业务约定。
 
 真实4col endpoint已获main接受683checks、PASS_WITH_SCOPE，覆盖407,764个prospective窗及完整贡献者说明；不是旧H525训练绑定、Dataset parity、整体PIT或实际Dataset消费信用。历史训练身份H525的training_binding仍UNKNOWN，唯一checkpoint候选保留；其关联五份metadata一致仅为声明一致，不是历史训练来源或逐位重训证明。未来preflight只为相应newrun建立信用，不回补H525历史binding，也不据此宣布已具备真实训练条件。
 
-该规划不改变LGDW停止决定或给其新增门禁，不重开固定四臂、旧网格或已否证择时。现工程实现与复审按各自授权推进；除GO3 Inventory窄读外，真实wide/labels/PreparedGeneration、fresh production初始化、真实数据监督/RL训练、GPU及新账户均未执行；半年学习及策略经济PASS尚无信用。限定CODE、合成mini、endpoint及环境升级不自动授权这些操作，后续仍须绑定对应独立范围与授权。
+该规划不改变LGDW停止决定或给其新增门禁，不重开固定四臂、旧网格或已否证择时。LGDW F3税后总收益为−10.5775%，该配置已停止。除已接收的窄源读取及合成GPU profile外，真实wide/labels/PreparedGeneration、fresh production共同初始化、真实数据监督/RL训练及学习型新账户均未执行；半年学习及策略经济PASS尚无信用。限定CODE、合成mini、endpoint及环境升级不自动授权这些操作，后续仍须绑定对应独立范围与授权。
 
 ## 1. 目标、边界与决策顺序
 
