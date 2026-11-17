@@ -1,6 +1,7 @@
 import csv
 import logging
 import os
+from collections.abc import Callable
 from typing import Any, cast
 
 import numpy as np
@@ -54,12 +55,16 @@ class Trainer:
     def __init__(self, model: nn.Module, config: dict,
                  train_loader: torch.utils.data.DataLoader, val_loader: torch.utils.data.DataLoader | None = None,
                  criterion: nn.Module | None = None, optimizer: optim.Optimizer | None = None, scheduler: optim.lr_scheduler.LRScheduler | None = None,
-                 *, bound_supervision: BoundSupervision | None = None):
+                 *, bound_supervision: BoundSupervision | None = None,
+                 bound_device_observer: Callable[[str], None] | None = None):
         self.model = model
         self.config = config
         self.train_loader = train_loader
         self.val_loader = val_loader
         self.bound_supervision = bound_supervision
+        if bound_device_observer is not None and bound_supervision is None:
+            raise ValueError("device observer requires explicit bound supervision")
+        self._bound_device_observer = bound_device_observer
         self.bound_receipts: list[dict] = []
         self.bound_rank_ics: list[dict] = []
         self.bound_completed = False
@@ -155,6 +160,10 @@ class Trainer:
         if any(not isinstance(d, int) or d < 1 for d in self._bound_shape):
             raise ValueError("bound supervision requires explicit CNNTransformerConfig featurenum/seq_len")
 
+    def _observe_bound_device(self, boundary: str):
+        if self._bound_device_observer is not None:
+            self._bound_device_observer(boundary)
+
     def _run_bound_epoch(self, role: str, epoch: int) -> dict:
         bound = self.bound_supervision
         assert bound is not None and self.optimizer is not None
@@ -183,7 +192,9 @@ class Trainer:
                         raise ValueError("bound loss must be a finite scalar")
                     if training:
                         loss.backward()
+                        self._observe_bound_device("backward")
                         self.optimizer.step()
+                        self._observe_bound_device("adam_step")
                         self.global_step += 1
                         receipt.confirm(batch, batch_index, self.global_step)
                     preds = logits.argmax(dim=1)
@@ -196,6 +207,7 @@ class Trainer:
                         scores.extend(batch_scores.tolist())
                         targets.extend(y_ret.detach().cpu().double().tolist())
                         dates.extend(batch.label_dates)
+                        self._observe_bound_device("validation")
                         receipt.confirm(batch, batch_index, self.global_step)
             rank = {} if training else daily_rank_ic(scores, targets, tuple(dates))
             receipt.finish(bound.rng_end_provider(role, epoch))
@@ -239,14 +251,20 @@ class Trainer:
             }
             selected = self.early_stopping.best_score is None or metric >= self.early_stopping.best_score
             # EarlyStopping minimizes; negation preserves all finite negative RankIC values.
+            self._observe_bound_device("before_checkpoint_save")
             self.early_stopping(-metric, self.model, optimizer=self.optimizer,
-                                scheduler=self.scheduler, epoch=epoch, config=checkpoint_config)
+                                 scheduler=self.scheduler, epoch=epoch, config=checkpoint_config)
+            self._observe_bound_device("after_checkpoint_save")
             if selected:
                 self.best_selected_epoch = epoch
             if self.early_stopping.early_stop:
                 break
             self.update_scheduler_epoch()
-        meta = load_model_state(self.early_stopping.path, self.model, map_location=self.device)
+        self._observe_bound_device("before_best_reload")
+        cpu_payload = self._bound_device_observer is not None and str(self.device).startswith("cuda:")
+        meta = load_model_state(self.early_stopping.path, self.model,
+                                map_location="cpu" if cpu_payload else self.device)
+        self._observe_bound_device("after_best_reload")
         if meta["epoch"] != self.best_selected_epoch:
             raise ValueError("bound checkpoint selected epoch mismatch")
         self.bound_completed = True

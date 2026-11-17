@@ -1,12 +1,16 @@
 """Explicit fresh initialization owns both live roles through actual training."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import tempfile
 import unittest
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -20,9 +24,11 @@ from data.bound_loader import MetadataSamples
 from data.schema import APPROVED_RAW_FEATURES
 from training.bound_initialization import (
     BoundRunSpec,
+    DeviceObserver,
     InitializationBudget,
     PhaseLedger,
     execute_bound_initialization,
+    validate_execution_device,
 )
 
 
@@ -61,6 +67,111 @@ class BoundInitializationContractTests(unittest.TestCase):
             logging.root.removeHandler(handler)
             handler.close()
 
+    def cuda_spec(self):
+        spec = mini_spec(self.root)
+        return replace(spec,device="cuda:1",cublas_workspace_config=":4096:8",
+            budget=replace(spec.budget,gpu_max_reserved_peak_bytes=4096,gpu_min_free_bytes=1024))
+
+    def test_unavailable_cuda_fails_before_any_build_without_fallback(self):
+        spec = self.cuda_spec()
+        with patch.dict(os.environ,{"CUBLAS_WORKSPACE_CONFIG":":4096:8"}), \
+                patch("torch.cuda.is_initialized",return_value=False), \
+                patch("torch.cuda.is_available",return_value=False), \
+                patch("training.bound_initialization._build_role") as build:
+            with self.assertRaisesRegex(ValueError,"unavailable"):
+                execute_bound_initialization(spec)
+        build.assert_not_called()
+        self.assertEqual(self.failure_report(spec)["logical_io_bytes"],0)
+
+    def test_bad_ordinal_or_existing_context_never_selects_another_device(self):
+        spec = self.cuda_spec()
+        with patch.dict(os.environ,{"CUBLAS_WORKSPACE_CONFIG":":4096:8"}), \
+                patch("torch.cuda.is_initialized",return_value=False), \
+                patch("torch.cuda.is_available",return_value=True), \
+                patch("torch.cuda.device_count",return_value=1), \
+                patch("torch.cuda.set_device") as select:
+            with self.assertRaisesRegex(ValueError,"ordinal"):
+                validate_execution_device(spec)
+            select.assert_not_called()
+        with patch("torch.cuda.is_initialized",return_value=True),patch("torch.cuda.is_available") as available:
+            with self.assertRaisesRegex(ValueError,"fresh CUDA"):
+                validate_execution_device(spec)
+            available.assert_not_called()
+
+    def test_workspace_conflict_rejects_before_context_or_availability(self):
+        spec = self.cuda_spec()
+        with patch.dict(os.environ,{"CUBLAS_WORKSPACE_CONFIG":":16:8"}), \
+                patch("torch.cuda.is_initialized",return_value=False), \
+                patch("torch.cuda.is_available") as available:
+            with self.assertRaisesRegex(ValueError,"CUBLAS"):
+                validate_execution_device(spec)
+            available.assert_not_called()
+
+    def test_mocked_cuda_observation_records_distinct_metrics_and_enforces_limits(self):
+        spec = self.cuda_spec()
+        ledger = PhaseLedger(spec,str(self.root))
+        observer = DeviceObserver(ledger,{"device":"cuda:1","ordinal":1})
+        with patch("torch.cuda.synchronize") as sync,patch("torch.cuda.mem_get_info",return_value=(2048,8192)), \
+                patch("torch.cuda.memory_allocated",return_value=100),patch("torch.cuda.memory_reserved",return_value=300), \
+                patch("torch.cuda.max_memory_allocated",return_value=200),patch("torch.cuda.max_memory_reserved",return_value=400):
+            observer.observe("mock_boundary")
+            record = ledger.report["device_observations"][-1]
+            self.assertEqual([record[k] for k in ("allocated_bytes","reserved_bytes","peak_allocated_bytes","peak_reserved_bytes")],
+                             [100,300,200,400])
+            sync.assert_called_once_with(1)
+            with patch("torch.cuda.max_memory_reserved",return_value=5000):
+                with self.assertRaisesRegex(ValueError,"GPU reserved"):
+                    observer.observe("mock_budget_exceeded")
+            with patch("torch.cuda.mem_get_info",return_value=(512,8192)):
+                with self.assertRaisesRegex(ValueError,"GPU reserved"):
+                    observer.observe("mock_free_below_minimum")
+        self.assertFalse(ledger.report["completed"])
+        self.assertEqual(ledger.report["device_observations"][-1]["status"],"partial")
+
+    def test_mocked_sync_failure_retains_unknown_metrics_and_partial_phase(self):
+        spec = self.cuda_spec()
+        ledger = PhaseLedger(spec,str(self.root))
+        ledger.device_observer = DeviceObserver(ledger,{"device":"cuda:1","ordinal":1})
+        with patch("torch.cuda.synchronize",side_effect=RuntimeError("injected sync error")):
+            with self.assertRaisesRegex(RuntimeError,"injected sync error"),ledger.phase("closure"):
+                pass
+        observation = ledger.report["device_observations"][-1]
+        self.assertEqual(observation["status"],"partial")
+        self.assertEqual(observation["allocated_bytes"],"UNKNOWN")
+        self.assertEqual(ledger.report["phases"][-1]["status"],"partial")
+        self.assertFalse(ledger.report["completed"])
+
+    def test_mocked_cuda_initialization_sets_strict_policy_before_context(self):
+        spec = self.cuda_spec()
+        ledger = PhaseLedger(spec,str(self.root))
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ,{"CUBLAS_WORKSPACE_CONFIG":":4096:8"}))
+            for backend,key in ((torch.backends.cudnn,"benchmark"),(torch.backends.cudnn,"deterministic"),
+                                (torch.backends.cudnn,"allow_tf32"),(torch.backends.cuda.matmul,"allow_tf32")):
+                stack.callback(setattr,backend,key,getattr(backend,key))
+            algorithms = stack.enter_context(patch("torch.use_deterministic_algorithms"))
+            stack.enter_context(patch("torch.cuda.is_initialized",return_value=False))
+            stack.enter_context(patch("torch.cuda.is_available",return_value=True))
+            stack.enter_context(patch("torch.cuda.device_count",return_value=2))
+            def context(index):
+                self.assertEqual(index,1)
+                self.assertEqual(os.environ["CUBLAS_WORKSPACE_CONFIG"],":4096:8")
+                self.assertFalse(torch.backends.cudnn.benchmark)
+                self.assertTrue(torch.backends.cudnn.deterministic)
+                self.assertFalse(torch.backends.cuda.matmul.allow_tf32)
+                algorithms.assert_called_once_with(True,warn_only=False)
+            selected = stack.enter_context(patch("torch.cuda.set_device",side_effect=context))
+            stack.enter_context(patch("torch.cuda.get_device_properties",return_value=SimpleNamespace(name="MOCK",total_memory=8192)))
+            seed = stack.enter_context(patch("torch.cuda.manual_seed"))
+            stack.enter_context(patch("torch.cuda.reset_peak_memory_stats"))
+            stack.enter_context(patch("torch.cuda.get_rng_state",return_value=torch.tensor([1,2],dtype=torch.uint8)))
+            observer = DeviceObserver(ledger,validate_execution_device(spec))
+            with patch.object(observer,"observe"):
+                observer.initialize()
+            selected.assert_called_once_with(1)
+            seed.assert_called_once_with(42)
+            self.assertEqual(set(observer.metadata["rng_at_context"]),{"cpu","cuda:1"})
+
     def test_directory_restore_and_unknown_role_input_rejected(self):
         budget = InitializationBudget(64*1024**2,1024**3,64*1024**2)
         with self.assertRaisesRegex(ValueError,"source file"):
@@ -92,6 +203,12 @@ class BoundInitializationContractTests(unittest.TestCase):
         self.assertTrue(report["completed"])
         self.assertEqual(report["native_exit"],"UNKNOWN: external held supervisor only")
         self.assertTrue(all(p["native_exit"]=="UNKNOWN" for p in report["phases"]))
+        self.assertEqual(calls[0]["DEVICE"],"cpu")
+        self.assertEqual(report["device"],{"device":"cpu","cuda_initialized_by_entry":False})
+        self.assertEqual(report["device_observations"],[])
+        model_phase, = (p for p in report["phases"] if p["name"] == "model")
+        reference = torch.Generator(device="cpu").manual_seed(42).get_state().numpy().tobytes()
+        self.assertEqual(model_phase["rng_before_model"]["cpu"],hashlib.sha256(reference).hexdigest())
 
     def test_build_only_never_initializes_model_or_optimizer(self):
         with patch("training.bound_initialization.build_model",side_effect=AssertionError("model forbidden")):
@@ -153,6 +270,24 @@ class BoundInitializationContractTests(unittest.TestCase):
                     self.fail("budget failed to reject before body")
                 self.assertFalse(ledger.report["completed"])
                 self.assertEqual(ledger.report["phases"][-1]["status"],"partial")
+
+    def test_explicit_device_syntax_and_cuda_budget_are_required_without_probe(self):
+        spec = mini_spec(self.root)
+        self.assertEqual(spec.device,"cpu")
+        with patch("torch.cuda.is_available",side_effect=AssertionError("probe forbidden")):
+            for device in ("auto","cuda","cuda:-1","cuda:00","CPU",None):
+                with self.subTest(device=device),self.assertRaises(ValueError):
+                    replace(spec,device=device)
+            with self.assertRaisesRegex(ValueError,"GPU budgets"):
+                replace(spec,device="cuda:0",cublas_workspace_config=":4096:8")
+
+    def test_cpu_device_validation_does_not_touch_cuda(self):
+        from training.bound_initialization import validate_execution_device
+        spec = mini_spec(self.root)
+        with patch("torch.cuda.is_available",side_effect=AssertionError("CUDA availability forbidden")), \
+                patch("torch.cuda.is_initialized",side_effect=AssertionError("CUDA state forbidden")), \
+                patch("torch.cuda.init",side_effect=AssertionError("CUDA init forbidden")):
+            self.assertEqual(validate_execution_device(spec),{"device":"cpu","cuda_initialized_by_entry":False})
 
 
 if __name__ == "__main__":
