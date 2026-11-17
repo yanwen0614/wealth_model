@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
+import re
 import sys
 import time
 from contextlib import contextmanager
@@ -46,9 +48,15 @@ class InitializationBudget:
     training_reserve_bytes: int = 128*1024**2
     checkpoint_reserve_bytes: int = 1024**2
     max_seconds: int = 120
+    gpu_max_reserved_peak_bytes: int | None = None
+    gpu_min_free_bytes: int | None = None
 
     def __post_init__(self):
-        if any(type(value) is not int or value <= 0 for value in asdict(self).values()):
+        values = asdict(self)
+        for key in ("gpu_max_reserved_peak_bytes","gpu_min_free_bytes"):
+            if values[key] is None:
+                values.pop(key)
+        if any(type(value) is not int or value <= 0 for value in values.values()):
             raise ValueError("explicit positive initialization budgets required")
 
 
@@ -67,10 +75,21 @@ class BoundRunSpec:
     learning_rate: float = 1.2e-3
     build_only: bool = False
     model: tuple[tuple[str, Any], ...] = ()
+    device: str = "cpu"
+    cublas_workspace_config: str | None = None
 
     def __post_init__(self):
         if type(self.source) is not str or type(self.output_root) is not str or type(self.budget) is not InitializationBudget:
             raise TypeError("explicit source/output/budget required")
+        if type(self.device) is not str or (self.device != "cpu" and re.fullmatch(r"cuda:(0|[1-9][0-9]*)",self.device) is None):
+            raise ValueError("explicit device must be cpu or canonical cuda:N")
+        if self.device != "cpu":
+            if self.budget.gpu_max_reserved_peak_bytes is None or self.budget.gpu_min_free_bytes is None:
+                raise ValueError("explicit GPU budgets required for cuda")
+            if self.cublas_workspace_config not in (":4096:8",":16:8"):
+                raise ValueError("explicit supported CUBLAS workspace configuration required")
+        elif self.cublas_workspace_config is not None:
+            raise ValueError("CUBLAS workspace configuration requires explicit cuda device")
         source, output = explicit(self.source), explicit(self.output_root)
         if source.is_dir():
             raise ValueError("source file required; no generation directory restore")
@@ -121,14 +140,39 @@ def read_run_spec(path: str | Path) -> BoundRunSpec:
     return BoundRunSpec.from_mapping(json.loads(path.read_text(encoding="utf-8")))
 
 
+def validate_execution_device(spec: BoundRunSpec) -> dict[str, Any]:
+    """Validate explicit selection before builds; CPU never inspects CUDA state."""
+    if spec.device == "cpu":
+        return {"device":"cpu","cuda_initialized_by_entry":False}
+    if torch.cuda.is_initialized():
+        raise ValueError("fresh CUDA protocol requires an uninitialized CUDA context")
+    workspace = spec.cublas_workspace_config
+    assert workspace is not None
+    if os.environ.get("CUBLAS_WORKSPACE_CONFIG",workspace) != workspace:
+        raise ValueError("CUBLAS workspace environment conflicts with explicit protocol")
+    if any(os.environ.get(key) == "1" for key in
+           ("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE","NVIDIA_TF32_OVERRIDE")):
+        raise ValueError("TF32 environment override conflicts with explicit protocol")
+    os.environ["CUBLAS_WORKSPACE_CONFIG"] = workspace
+    if not torch.cuda.is_available():
+        raise ValueError("requested CUDA unavailable; CPU fallback forbidden")
+    ordinal = int(spec.device.split(":")[1])
+    if ordinal >= torch.cuda.device_count():
+        raise ValueError("requested CUDA ordinal unavailable; fallback forbidden")
+    return {"device":spec.device,"ordinal":ordinal,"cublas_workspace_config":workspace,
+            "cuda_initialized_by_entry":False}
+
+
 class PhaseLedger:
     """Business states and measured public counters; native exit belongs outside."""
     def __init__(self, spec: BoundRunSpec, run_dir: str):
         self.spec, self.root = spec, Path(run_dir)
         self.started = time.monotonic()
         self.logical_io = 0
+        self.device_observer: DeviceObserver | None = None
         self.report: dict[str, Any] = {"status":"preparing","completed":False,"phases":[],
-               "native_exit":"UNKNOWN: external held supervisor only","os_io":"UNKNOWN","import_io":"UNKNOWN"}
+               "native_exit":"UNKNOWN: external held supervisor only","os_io":"UNKNOWN","import_io":"UNKNOWN",
+               "requested_device":spec.device}
         core = distribution("backtest-core")
         self.report["runtime"] = {"python_executable":sys.executable,"python_prefix":sys.prefix,
             "torch_version":torch.__version__,"torch_origin":torch.__file__,
@@ -174,6 +218,8 @@ class PhaseLedger:
         try:
             self.check()
             yield record
+            if self.device_observer is not None:
+                self.device_observer.observe("phase_closure:"+name)
             self.check()
             record["status"] = "succeeded"
         except BaseException as exc:
@@ -184,6 +230,70 @@ class PhaseLedger:
         finally:
             record.update(seconds=time.monotonic()-start,process_peak_rss_bytes=peak_rss())
             self.save()
+
+
+class DeviceObserver:
+    """Synchronized sampled guards, not allocation limits or exclusive ownership."""
+    def __init__(self, ledger: PhaseLedger, metadata: dict[str, Any]):
+        self.ledger, self.spec, self.metadata = ledger, ledger.spec, metadata
+        self.ordinal = metadata.get("ordinal")
+        ledger.report.update(device=metadata,device_observations=[])
+
+    def initialize(self):
+        if self.spec.device == "cpu":
+            return
+        torch.backends.cudnn.benchmark = False
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.allow_tf32 = False
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.use_deterministic_algorithms(True,warn_only=False)
+        self.metadata["backend_policy"] = {"seed":42,"cudnn_benchmark":False,"cudnn_deterministic":True,
+            "cudnn_allow_tf32":False,"matmul_allow_tf32":False,"deterministic_algorithms":True,
+            "deterministic_warn_only":False,"cublas_workspace_config":self.spec.cublas_workspace_config}
+        torch.cuda.set_device(self.ordinal)
+        self.metadata["cuda_initialized_by_entry"] = True
+        properties = torch.cuda.get_device_properties(self.ordinal)
+        self.metadata.update(name=properties.name,total_memory_bytes=properties.total_memory)
+        torch.cuda.manual_seed(self.spec.seed)
+        torch.cuda.reset_peak_memory_stats(self.ordinal)
+        self.observe("context")
+        self.metadata["rng_at_context"] = self.rng_digests()
+
+    def rng_digests(self) -> dict[str, str]:
+        result = {"cpu":hashlib.sha256(torch.get_rng_state().numpy().tobytes()).hexdigest()}
+        if self.spec.device != "cpu":
+            result[self.spec.device] = hashlib.sha256(torch.cuda.get_rng_state(self.spec.device).numpy().tobytes()).hexdigest()
+        return result
+
+    def observe(self, boundary: str):
+        self.ledger.check()
+        if self.spec.device == "cpu":
+            return
+        record: dict[str, Any] = {"boundary":boundary,"device":self.spec.device,"status":"running",
+            "native_exit":"UNKNOWN","free_scope":"whole selected device; not exclusive process ownership"}
+        record.update({key:"UNKNOWN" for key in ("allocated_bytes","reserved_bytes","peak_allocated_bytes",
+                                                "peak_reserved_bytes","free_bytes","total_bytes")})
+        self.ledger.report["device_observations"].append(record)
+        try:
+            torch.cuda.synchronize(self.ordinal)
+            free,total = torch.cuda.mem_get_info(self.ordinal)
+            record.update(allocated_bytes=torch.cuda.memory_allocated(self.ordinal),
+                reserved_bytes=torch.cuda.memory_reserved(self.ordinal),
+                peak_allocated_bytes=torch.cuda.max_memory_allocated(self.ordinal),
+                peak_reserved_bytes=torch.cuda.max_memory_reserved(self.ordinal),free_bytes=free,total_bytes=total)
+            b = self.spec.budget
+            assert b.gpu_max_reserved_peak_bytes is not None and b.gpu_min_free_bytes is not None
+            if record["peak_reserved_bytes"] > b.gpu_max_reserved_peak_bytes or free < b.gpu_min_free_bytes:
+                raise ValueError("GPU reserved peak/free budget exceeded")
+            self.ledger.check()
+            record["status"] = "succeeded"
+        except BaseException as exc:
+            record.update(status="partial",error=type(exc).__name__,detail=str(exc))
+            self.ledger.report.update(status="partial",completed=False)
+            raise
+        finally:
+            record.update(elapsed_seconds=time.monotonic()-self.ledger.started,process_peak_rss_bytes=peak_rss())
+            self.ledger.save()
 
 
 @dataclass(frozen=True)
@@ -266,6 +376,12 @@ def prepare_bound_initialization(run_spec: BoundRunSpec) -> PreparedInitializati
     manager = LoggerManager(log_dir=run_spec.output_root)
     ledger = PhaseLedger(run_spec,manager.run_log_dir)
     try:
+        with ledger.phase("device") as phase:
+            metadata = validate_execution_device(run_spec)
+            observer = DeviceObserver(ledger,metadata)
+            ledger.device_observer = observer
+            observer.initialize()
+            phase.update(selection=metadata)
         training = _build_role(run_spec,ledger,"training")
         validation = _build_role(run_spec,ledger,"validation")
         with ledger.phase("bind") as phase:
@@ -294,7 +410,7 @@ def _final_config(held: PreparedInitialization) -> dict[str, Any]:
     if train_ds.num_features != 80 or val_ds.num_features != 80 or train_ds.preprocessing_id != val_ds.preprocessing_id:
         raise ValueError("observed F80/preprocessing family differs")
     cfg = make_default_config()
-    cfg.update(run_log_dir=held.logger_manager.run_log_dir,MODEL="cnn_transformer",DEVICE="cpu",
+    cfg.update(run_log_dir=held.logger_manager.run_log_dir,MODEL="cnn_transformer",DEVICE=spec.device,
         SEED=spec.seed,EPOCHS=spec.epochs,LEARNING_RATE=spec.learning_rate,WEIGHT_DECAY=1e-5,
         BATCH_SIZE=spec.batch_size,NUM_WORKERS=0,SEQ_LEN=60,HORIZON=10,num_classes=52,
         NORMALIZE="relative",LABEL_MODE="excess",scheduler="CosineWarmup",WARMUP_EPOCHS=3,
@@ -307,6 +423,7 @@ def _final_config(held: PreparedInitialization) -> dict[str, Any]:
     model.update(featurenum=train_ds.num_features,seq_len=60,num_classes=52,gate_head=False)
     cfg["CNNTransformerConfig"] = model
     cfg["bound_initialization"] = {"run_spec":asdict(spec),"test_evaluated":False,
+        "device":held.ledger.report["device"],
         "preprocessing":train_ds.preprocessing_metadata,
         "roles":{role:{"spec":asdict(gen.spec),"identity":asdict(loader.identity),
                  "loader_spec":json.loads(gen.config_json)["loader"]}
@@ -341,8 +458,11 @@ def execute_bound_initialization(run_spec: BoundRunSpec) -> InitializationResult
                          reserve_artifact=spec.budget.checkpoint_reserve_bytes)
             random.seed(spec.seed)
             np.random.seed(spec.seed)
-            torch.manual_seed(spec.seed)
+            torch.set_rng_state(torch.Generator(device="cpu").manual_seed(spec.seed).get_state())
             torch.set_num_threads(1)
+            observer = ledger.device_observer
+            assert observer is not None
+            phase["rng_before_model"] = observer.rng_digests()
             model,_model_cfg = build_model(cfg,actual_featurenum=held.train_dataset.num_features)
             parameter_bytes = sum(p.numel()*p.element_size() for p in model.parameters())
             buffer_bytes = sum(p.numel()*p.element_size() for p in model.buffers())
@@ -354,7 +474,9 @@ def execute_bound_initialization(run_spec: BoundRunSpec) -> InitializationResult
             criterion = build_criterion(cfg)
             optimizer,scheduler = build_optimizer_scheduler(model,cfg)
             trainer = Trainer(model,cfg,held.train_loader,held.val_loader,criterion,optimizer,scheduler,
-                              bound_supervision=held.supervision)
+                               bound_supervision=held.supervision,bound_device_observer=observer.observe)
+            observer.observe("model_and_criterion")
+            phase["rng_after_model"] = observer.rng_digests()
         with ledger.phase("training") as phase:
             handles = [model.register_forward_pre_hook(lambda *_:ledger.check()),
                        model.register_forward_hook(lambda *_:ledger.check()),
@@ -374,7 +496,9 @@ def execute_bound_initialization(run_spec: BoundRunSpec) -> InitializationResult
             checkpoint = Path(held.logger_manager.run_log_dir)/"best_model.pth"
             phase.update(selected_epoch=trainer.best_selected_epoch,checkpoint_bytes=checkpoint.stat().st_size,
                          checkpoint_sha256=hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
-                         already_loaded_by="Trainer; no entrypoint reload",test_evaluated=False)
+                          already_loaded_by="Trainer; no entrypoint reload",test_evaluated=False)
+            assert ledger.device_observer is not None
+            phase["rng_after_consumption"] = ledger.device_observer.rng_digests()
         ledger.report.update(status="completed",completed=True)
         ledger.save()
         return InitializationResult(held,trainer,"completed")
