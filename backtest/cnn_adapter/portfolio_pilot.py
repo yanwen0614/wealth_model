@@ -43,7 +43,24 @@ class FixturePoint:
     unit_schema: str = UNIT_SCHEMA
 
 
-def build_observation(snapshot: PredecisionSnapshot, point: FixturePoint,
+@dataclass(frozen=True)
+class ObservationPoint:
+    """Same-point observation metadata; window values are supplied by owned refs."""
+    run_id: str
+    decision_ordinal: int
+    info_cutoff: datetime
+    codes: tuple[str, ...]
+    universe: tuple[str, ...]
+    windows_known_at: datetime
+    bars: dict[str, MarketBar]
+    quote_known_at: dict[str, datetime]
+    eligible: tuple[bool, ...]
+    unit_schema: str = UNIT_SCHEMA
+    window_dtype: torch.dtype = torch.float32
+    window_device: str = 'cpu'
+
+
+def build_observation(snapshot: PredecisionSnapshot, point: FixturePoint | ObservationPoint,
                       policy: EncoderPolicy, commitments: float = 0.) -> Observation:
     if ((point.run_id, point.decision_ordinal, point.info_cutoff)
             != (snapshot.run_id, snapshot.decision_ordinal, snapshot.info_cutoff)):
@@ -66,7 +83,9 @@ def build_observation(snapshot: PredecisionSnapshot, point: FixturePoint,
     if any(p.cash_amount is not None or p.shares is None for p in snapshot.active_pending_orders):
         raise ValueError('Pending cash_amount quantity is unsupported')
     parameter = next(policy.parameters())
-    if parameter.device.type != 'cpu' or point.windows.device.type != 'cpu' or point.windows.dtype != parameter.dtype:
+    dtype = point.windows.dtype if isinstance(point, FixturePoint) else point.window_dtype
+    device = point.windows.device.type if isinstance(point, FixturePoint) else point.window_device
+    if parameter.device.type != 'cpu' or device != 'cpu' or dtype != parameter.dtype:
         raise ValueError('Pilot requires CPU and matching policy dtype')
     marks, rows, eligibility = [], [], []
     for i, code in enumerate(point.codes):

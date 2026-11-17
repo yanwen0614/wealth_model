@@ -7,7 +7,7 @@ import hashlib
 import math
 from copy import deepcopy
 from dataclasses import dataclass, fields, is_dataclass, replace
-from typing import cast
+from typing import Protocol, cast
 
 import torch
 from torch import nn
@@ -97,6 +97,17 @@ class RecordedDecision:
     rng_after: torch.Tensor
 
 
+class LearningRecord(Protocol):
+    @property
+    def stamp(self) -> SamplingStamp: ...
+
+    @property
+    def baseline(self) -> float: ...
+
+    @property
+    def critic_features(self) -> torch.Tensor: ...
+
+
 @dataclass(frozen=True)
 class FrozenEpisode:
     episode_id: str
@@ -183,6 +194,10 @@ class CollectionBatch:
         self._episodes: dict[str, FrozenEpisode] = {}
         self._episode_ids: dict[str, str] = {}
         self.phase = 'collecting'
+
+    @property
+    def episode_ids(self) -> tuple[str, ...]:
+        return tuple(self._episodes)
 
     def _check(self) -> None:
         updater = self._updater
@@ -377,7 +392,7 @@ class MonteCarloUpdater:
         self._batch_names.add(batch_id)
         return batch
 
-    def preflight(self, batch: CollectionBatch) -> tuple[tuple[RecordedDecision, float], ...]:
+    def preflight(self, batch: CollectionBatch) -> tuple[tuple[LearningRecord, float], ...]:
         if batch._updater is not self:
             raise ValueError('Foreign collection batch')
         steps = batch._steps()
@@ -398,6 +413,7 @@ class MonteCarloUpdater:
         self.actor_optimizer.zero_grad(set_to_none=True)
         loss_value, any_path = 0., False
         for record, target in steps:
+            record = cast(RecordedDecision, record)
             replay = self.policy.evaluate_actions(record.windows, record.observation, record.trace)
             loss = -replay.joint * (target - record.baseline) / 4
             if not torch.isfinite(loss):
@@ -412,7 +428,7 @@ class MonteCarloUpdater:
         any_path = any_path and any(p.grad is not None for group in self.actor_optimizer.param_groups for p in group['params'])
         return loss_value, any_path
 
-    def _fit_critic(self, steps: tuple[tuple[RecordedDecision, float], ...]) -> float:
+    def _fit_critic(self, steps: tuple[tuple[LearningRecord, float], ...]) -> float:
         self.critic_optimizer.zero_grad(set_to_none=True)
         features = torch.stack([record.critic_features.detach() for record, _ in steps])
         targets = features.new_tensor([target for _, target in steps])
@@ -442,7 +458,7 @@ class MonteCarloUpdater:
                            for g in self.actor_optimizer.param_groups)
             groups += (('critic', 3e-4, 0.),)
             return UpdateReceipt(batch.batch_id, batch.collection_id, self.policy.arm, self.init_identity, status,
-                                 tuple(batch._episodes), tuple(r.stamp.token for r, _ in steps), targets, baselines,
+                                 batch.episode_ids, tuple(r.stamp.token for r, _ in steps), targets, baselines,
                                  tuple(g - b for g, b in zip(targets, baselines, strict=True)), actor_loss, critic_loss,
                                  norm, clipped, actor_steps, critic_steps, policy_before, module_identity(self.policy),
                                  critic_before, module_identity(self.critic), groups)
