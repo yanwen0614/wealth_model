@@ -4,7 +4,6 @@ Declaration availability and settlement mapping remain explicit caller assertion
 calendar and cent rounding follow the declared model, without FORMAL_ACTUAL promotion.
 """
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time
@@ -24,13 +23,14 @@ from backtest_core.engine.cash import apply_cash_operation
 
 from .tax_execution import (
     OWNER,
-    PROFILE,
     RESERVATION,
     TaxExecutionState,
     advance_tax,
+    calendar_binding_for,
     ceil_cents,
     receipt_entitlement_issues,
     reconcile_tax_cash_journal,
+    tax_cash_source,
 )
 from .tax_ledger.contracts import (
     DayClose,
@@ -116,7 +116,9 @@ def _exposure(
             issues.add("opening_lot_history_unknown")
             unknown = True
     for coverage in state.ledger.coverage:
-        gaps = set(coverage.issues) - {"special_calendar_unconfirmed"}
+        gaps = set(coverage.issues)
+        if calendar_binding_for(state) is None:
+            gaps.discard("special_calendar_unconfirmed")
         issues.update(gaps)
         unknown |= bool(gaps)
     allocated = set()
@@ -182,7 +184,8 @@ def plan_policy_cash(
     The caller binds known_asof to the actual T1_OPEN phase clock. Actual fills and
     actual CA cash receipts belong to post-execution feedback, never this registry.
     """
-    if state.profile != PROFILE or context.trading_date < state.as_of:
+    calendar_binding_for(state)
+    if context.trading_date < state.as_of:
         raise ValueError("unsupported profile or reverse cash planning date")
     preflight = context.phase in (CashPhase.BEFORE_OPEN_ORDERS, CashPhase.BEFORE_DECISION, CashPhase.BEFORE_BUY_COMMIT)
     if preflight and state.ledger.closes and state.ledger.closes[-1].settlement_date >= context.trading_date:
@@ -205,6 +208,8 @@ def plan_policy_cash(
     for record in state.cash_records:
         if candidate.cash_book.ledger.get(cash_key(OWNER, record.operation.operation_id)) != record:
             raise ValueError("committed tax journal does not match actual core account")
+    if calendar_binding_for(state) is not None:
+        state = reconcile_tax_cash_journal(state, candidate, as_of=context.trading_date, reserve_upper_cents=None)
     potential, issues, unknown = _exposure(state, context, declarations, known_asof)
     operations: list[CashOperation] = []
     failures: set[str] = set()
@@ -212,12 +217,12 @@ def plan_policy_cash(
 
     def emit(kind: CashOperationKind, amount: float, group: str | None = None) -> None:
         nonlocal candidate
-        identifier = stable_id("tax_policy_cash", PROFILE, account_id, group or RESERVATION, context.phase.value,
+        identifier = stable_id("tax_policy_cash", state.profile, account_id, group or RESERVATION, context.phase.value,
                                context.phase_event_id or context.trading_date.isoformat(), str(attempt + len(operations)))
         reservation = RESERVATION if kind in (CashOperationKind.RESERVE, CashOperationKind.RELEASE) or (
             kind == CashOperationKind.DEBIT and amount > 0
         ) else None
-        source = json.dumps([PROFILE, account_id], ensure_ascii=True, separators=(",", ":"))
+        source = tax_cash_source(state)
         operation = CashOperation(OWNER, identifier, kind, amount, "statutory tax model cash protection", source,
                                   reservation, group)
         candidate, record = apply_cash_operation(candidate, operation, owner=OWNER,
@@ -308,6 +313,7 @@ class StatutoryTaxCashPolicy:
         settlement_day: Callable[[TradeEvent], date], settlement_source: str,
         next_execution_day: Callable[[date], date],
     ) -> None:
+        calendar_binding_for(state)
         if {opening.account_id for opening in state.ledger.openings} != {account_id}:
             raise ValueError("policy must bind exactly one declared securities account")
         text(account_id, "account_id")
@@ -510,7 +516,10 @@ def run_tax_account_backtest(
         group.status == "UNRESOLVED" for group in policy.tax_state.groups
     ) or "core_liability_precision_mismatch" in issues
     status = "UNRESOLVED" if unresolved else "UNDERFUNDED" if shortfall else "FUNDED"
-    return replace(result, provenance={**result.provenance, "tax_account_id": policy.account_id,
-                                      "tax_execution_profile": PROFILE, "source_pit": "caller_asserted",
-                                      "tax_calendar_scope": "ordinary_days_1_28", "formal_actual": "false",
+    binding = calendar_binding_for(policy.tax_state)
+    calendar_provenance = {} if binding is None else {"tax_calendar_binding": binding.digest}
+    return replace(result, provenance={**result.provenance, **calendar_provenance, "tax_account_id": policy.account_id,
+                                      "tax_execution_profile": policy.tax_state.profile, "source_pit": "caller_asserted",
+                                      "tax_calendar_scope": "ordinary_days_1_28" if binding is None else binding.profile,
+                                      "formal_actual": "false",
                                       "tax_cash_status": status, "tax_cash_issues": ",".join(issues) or "none"})

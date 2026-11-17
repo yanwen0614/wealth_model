@@ -14,11 +14,13 @@ from backtest_core.contracts.cash import CashOperation, CashOperationKind, CashO
 from backtest_core.engine.cash import apply_cash_operation
 
 from .tax_ledger.contracts import (
+    CalendarBinding,
     DayClose,
     DividendEvent,
     DividendReceipt,
     FillFact,
     LedgerSnapshot,
+    LedgerSnapshotV2,
     OpeningPosition,
     TaxObligation,
     canonical,
@@ -108,15 +110,22 @@ class TaxExecutionState:
     pending_facts: tuple[KnownTaxFact, ...] = ()
 
     @classmethod
-    def open(cls, as_of: date, openings: tuple[OpeningPosition, ...]) -> "TaxExecutionState":
+    def open(cls, as_of: date, openings: tuple[OpeningPosition, ...], *,
+             calendar_binding: CalendarBinding | None = None) -> "TaxExecutionState":
         if not openings:
             raise ValueError("declare the complete allowed code opening scope")
         if len({opening.account_id for opening in openings}) != 1:
             raise ValueError("one TaxExecutionState must bind one core cash account")
-        ledger = HoldingTaxLedger(as_of)
+        ledger = HoldingTaxLedger(as_of, calendar_binding=calendar_binding)
         for opening in openings:
             ledger.seed_opening(opening)
+        if calendar_binding is not None:
+            return TaxExecutionStateV2(_snapshot_profile(ledger.snapshot()), ledger.snapshot(), as_of)
         return cls(PROFILE, ledger.snapshot(), as_of)
+
+    def __post_init__(self) -> None:
+        if type(self) is TaxExecutionState and (self.profile != PROFILE or type(self.ledger) is not LedgerSnapshot):
+            raise ValueError("v1 tax state cannot carry a candidate calendar")
 
     @property
     def seen_fact_ids(self) -> tuple[str, ...]:
@@ -125,6 +134,70 @@ class TaxExecutionState:
     @property
     def attempt_count(self) -> int:
         return len(self.cash_records)
+
+
+def _snapshot_profile(snapshot: LedgerSnapshot) -> str:
+    if type(snapshot) is LedgerSnapshotV2:
+        return f"{PROFILE}:{snapshot.calendar_binding.digest}"
+    return PROFILE
+
+
+def calendar_binding_for(state: TaxExecutionState) -> CalendarBinding | None:
+    if state.profile != _snapshot_profile(state.ledger):
+        raise ValueError("tax profile/calendar mismatch")
+    if type(state.ledger) is LedgerSnapshotV2:
+        if type(state) is not TaxExecutionStateV2:
+            raise ValueError("candidate calendar requires V2 execution state")
+        return state.ledger.calendar_binding
+    if type(state) is not TaxExecutionState or type(state.ledger) is not LedgerSnapshot:
+        raise ValueError("unsupported tax state version")
+    return None
+
+
+@dataclass(frozen=True)
+class TaxExecutionStateV2(TaxExecutionState):
+    def __post_init__(self) -> None:
+        from .tax_ledger.serialization import validated_snapshot_v2
+        if type(self.ledger) is not LedgerSnapshotV2:
+            raise ValueError("V2 execution state requires bound V2 ledger")
+        binding = calendar_binding_for(self)
+        assert binding is not None
+        validated_snapshot_v2(self.ledger, expected_calendar_binding=binding)
+        if len({group.group_id for group in self.groups}) != len(self.groups):
+            raise ValueError("duplicate candidate tax group")
+        for group in self.groups:
+            if type(group.payment_day) is not date or group.payment_day <= group.disposal_day:
+                raise ValueError("candidate payment day must strictly follow disposal day")
+            derived = next((item for item in _groups(self.ledger, (), group.payment_day)
+                            if item.group_id == group.group_id), None)
+            if derived is None or replace(group, status=derived.status) != derived:
+                raise ValueError("candidate tax group identity/derivation mismatch")
+            if group.status == "PAID":
+                accepted = {record.operation.operation_id: record.operation for record in self.cash_records
+                            if record.accepted and record.operation.owner == OWNER
+                            and record.operation.liability_id == group.group_id}
+                debits = [operation for operation in accepted.values() if operation.kind == CashOperationKind.DEBIT]
+                recognized = [operation for operation in accepted.values()
+                              if operation.kind == CashOperationKind.RECOGNIZE_LIABILITY]
+                if (group.payable_cents is None or not debits or len(recognized) != 1
+                        or _payment_cents(recognized[0].amount) != group.payable_cents
+                        or sum(_payment_cents(operation.amount) for operation in debits) != group.payable_cents):
+                    raise ValueError("candidate PAID requires accepted complete debit and recognition journal")
+        if {identifier for group in self.groups for identifier in group.obligation_ids} != {
+                item.obligation_id for item in self.ledger.obligations}:
+            raise ValueError("candidate tax groups must cover exactly ledger obligations")
+        if any(record.operation.source not in (self.profile, tax_cash_source(self)) for record in self.cash_records):
+            raise ValueError("candidate tax journal calendar source mismatch")
+        if any(operation.source not in (self.profile, tax_cash_source(self)) for operation in self.pending_cash_operations):
+            raise ValueError("candidate pending operation calendar source mismatch")
+
+
+def tax_cash_source(state: TaxExecutionState) -> str:
+    calendar_binding_for(state)
+    accounts = {opening.account_id for opening in state.ledger.openings}
+    if len(accounts) != 1:
+        raise ValueError("tax cash source requires one account")
+    return json.dumps([state.profile, next(iter(accounts))], ensure_ascii=True, separators=(",", ":"))
 
 
 def _fact_identity(fact: FillFact | DividendEvent | DividendReceipt) -> tuple[str, str, str, str]:
@@ -149,7 +222,7 @@ def _groups(snapshot: LedgerSnapshot, previous: tuple[TaxGroup, ...], payment_da
     result = []
     for (account, code, event, on, rate, issues), members in buckets.items():
         ids = tuple(sorted(item.obligation_id for item in members))
-        identifier = stable_id("tax_group", PROFILE, account, code, event, on.isoformat(), str(rate), *ids)
+        identifier = stable_id("tax_group", _snapshot_profile(snapshot), account, code, event, on.isoformat(), str(rate), *ids)
         if identifier in old:
             result.append(old[identifier])
             continue
@@ -176,10 +249,12 @@ def _advance_committed(
     *, next_execution_day: date | None = None,
 ) -> TaxExecutionState:
     """Commit explicit facts on a private ledger; orders and cash deltas are not facts."""
-    if state.profile != PROFILE:
-        raise ValueError("unsupported tax profile")
-    ledger = HoldingTaxLedger(state.ledger.as_of_date)
-    ledger.restore(state.ledger)
+    binding = calendar_binding_for(state)
+    ledger = HoldingTaxLedger(state.ledger.as_of_date, calendar_binding=binding)
+    if binding is None:
+        ledger.restore(state.ledger)
+    else:
+        ledger.restore_v2(state.ledger, expected_calendar_binding=binding)
     if isinstance(fact, (FillFact, DividendReceipt)) and fact.source_id is None:
         raise ValueError("real fill/receipt requires an event-level source")
     if isinstance(fact, (FillFact, DividendReceipt)):
@@ -301,7 +376,8 @@ def _potential(state: TaxExecutionState) -> tuple[int, tuple[str, ...]]:
         ))
     # A day's date uncertainty is bounded only for its own identified obligations.
     for coverage in state.ledger.coverage:
-        issues.update(issue for issue in coverage.issues if issue != "special_calendar_unconfirmed")
+        issues.update(issue for issue in coverage.issues
+                      if issue != "special_calendar_unconfirmed" or calendar_binding_for(state) is not None)
     for opening in state.ledger.openings:
         if not opening.quantity_complete or opening.tax_history_clean is not True or opening.source_id is None:
             issues.add("opening_coverage_unknown")
@@ -330,7 +406,8 @@ def _operation(state: TaxExecutionState, kind: CashOperationKind, amount: float,
 
 def prepare_tax_plan(state: TaxExecutionState, account: AccountState, on: date) -> TaxCashPlan:
     """Pure simulation against public core cash primitives; publishes no tax state."""
-    if state.profile != PROFILE or type(on) is not date:
+    calendar_binding_for(state)
+    if type(on) is not date:
         raise ValueError("unsupported profile or execution day")
     if on < state.as_of:
         raise ValueError("execution day precedes actual fact cutoff")
@@ -346,6 +423,8 @@ def prepare_tax_plan(state: TaxExecutionState, account: AccountState, on: date) 
     if any(record.operation.owner == OWNER and record.operation.operation_id not in committed_ids
            for record in account.cash_book.ledger.values()):
         raise ValueError("cash account contains uncommitted tax owner operations")
+    if calendar_binding_for(state) is not None:
+        reconcile_tax_cash_journal(state, account, as_of=on, reserve_upper_cents=None)
     potential, gaps = _potential(state)
     candidate = account
     operations: list[CashOperation] = []
@@ -472,7 +551,8 @@ def reconcile_tax_cash_journal(
     Cash cutoff does not advance the fact clock. Source account provenance is caller
     asserted; no lots, facts, account balances or observed receipts are synthesized.
     """
-    if state.profile != PROFILE or type(as_of) is not date or as_of < state.as_of:
+    calendar_binding_for(state)
+    if type(as_of) is not date or as_of < state.as_of:
         raise ValueError("invalid journal profile or reverse cutoff")
     if reserve_upper_cents is not None and (type(reserve_upper_cents) is not int or reserve_upper_cents < 0):
         raise ValueError("reserve upper must be nonnegative integer cents or unknown")
@@ -480,7 +560,7 @@ def reconcile_tax_cash_journal(
     accounts = {opening.account_id for opening in state.ledger.openings}
     if len(accounts) != 1 or any(group.account_id not in accounts for group in state.groups):
         raise ValueError("tax journal requires one explicitly bound securities account")
-    expected_source = json.dumps([PROFILE, next(iter(accounts))], ensure_ascii=True, separators=(",", ":"))
+    expected_source = tax_cash_source(state)
     owned: dict[str, CashOperationRecord] = {}
     paid: dict[str, int] = {}
     debited: set[str] = set()
@@ -492,7 +572,7 @@ def reconcile_tax_cash_journal(
         operation = record.operation
         if operation.owner != OWNER:
             continue
-        legacy_source = operation.source == PROFILE and record.phase == MODEL_PHASE
+        legacy_source = operation.source == state.profile and record.phase == MODEL_PHASE
         if key != cash_key(OWNER, operation.operation_id) or (operation.source != expected_source and not legacy_source):
             raise ValueError("invalid tax cash journal identity/source")
         if date.fromisoformat(record.trading_date) > as_of or record.phase not in phases:

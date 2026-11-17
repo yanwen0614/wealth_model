@@ -9,6 +9,14 @@ from hashlib import sha256
 
 SCHEMA_VERSION = "tax_ledger_v1"
 FORMAL_ACTUAL = False
+CALENDAR_PROFILE = "gregorian_corresponding_day_clamp_v1"
+CALENDAR_INTERPRETATION = (
+    "Candidate model interpretation, not an exact CSDC oracle; direct original-date +1/+12 months "
+    "with target-month-end clamp (including leap days) is a research model convention."
+)
+CALENDAR_REFERENCES = ("财税〔2012〕85号：自然年（月）持股期限条款",
+                       "财税〔2015〕101号：股息红利差别化个人所得税",
+                       "民法典第二百零二条：年月期间一般对应日解释")
 MAX_DIGITS = 128
 MAX_EXPONENT = 128
 
@@ -360,7 +368,7 @@ class LedgerSnapshot:
 
     def __post_init__(self) -> None:
         day(self.as_of_date, "as_of_date")
-        if self.schema != SCHEMA_VERSION or self.formal_actual is not False:
+        if (type(self) is LedgerSnapshot and self.schema != SCHEMA_VERSION) or self.formal_actual is not False:
             raise ValueError("unsupported schema or formal_actual")
         kinds = (OpeningPosition, FillFact, DividendEvent, DividendReceipt, DayClose,
                  TaxLot, Disposal, DividendAllocation, TaxObligation, CoverageResult)
@@ -372,7 +380,7 @@ class LedgerSnapshot:
 
 type LedgerRecord = (
     TaxLot | OpeningPosition | FillFact | DividendEvent | DividendReceipt | PositionCoverage
-    | DayClose | Disposal | DividendAllocation | TaxObligation | CoverageResult | LedgerSnapshot
+    | DayClose | Disposal | DividendAllocation | TaxObligation | CoverageResult | LedgerSnapshot | CalendarBinding
 )
 
 
@@ -401,3 +409,41 @@ def wire(value: object) -> object:
 
 def canonical(value: object) -> str:
     return json.dumps(wire(value), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+@dataclass(frozen=True, slots=True)
+class CalendarBinding:
+    profile: str = CALENDAR_PROFILE
+    version: str = "1"
+    source_references: tuple[str, ...] = CALENDAR_REFERENCES
+    interpretation: str = CALENDAR_INTERPRETATION
+
+    def __post_init__(self) -> None:
+        if self.profile != CALENDAR_PROFILE or self.version != "1" or self.interpretation != CALENDAR_INTERPRETATION:
+            raise ValueError("unsupported calendar profile/version/interpretation")
+        if type(self.source_references) is not tuple or not self.source_references:
+            raise ValueError("calendar source references must be a nonempty immutable tuple")
+        for reference in self.source_references:
+            text(reference, "calendar source reference")
+
+    @property
+    def digest(self) -> str:
+        return stable_id("calendar_binding", canonical(self))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LedgerSnapshotV2(LedgerSnapshot):
+    calendar_binding: CalendarBinding
+    calendar_digest: str
+    schema: str = "tax_ledger_v2_calendar"
+
+    def __post_init__(self) -> None:
+        if type(self.calendar_binding) is not CalendarBinding:
+            raise ValueError("V2 requires explicit CalendarBinding")
+        self.calendar_binding.__post_init__()
+        if self.calendar_digest != self.calendar_binding.digest or self.schema != "tax_ledger_v2_calendar":
+            raise ValueError("V2 calendar binding commitment mismatch")
+        LedgerSnapshot.__post_init__(self)
+
+
+RECORD_TYPES.update(CalendarBinding=CalendarBinding, LedgerSnapshotV2=LedgerSnapshotV2)

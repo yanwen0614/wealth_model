@@ -3,8 +3,9 @@
 from dataclasses import replace
 from datetime import date
 
-from .calendar import POLICY_RECORD_START, classify_holding
+from .calendar import POLICY_RECORD_START, classify_holding, classify_holding_for
 from .contracts import (
+    CalendarBinding,
     CoverageResult,
     DayClose,
     Disposal,
@@ -13,6 +14,7 @@ from .contracts import (
     DividendReceipt,
     FillFact,
     LedgerSnapshot,
+    LedgerSnapshotV2,
     OpeningPosition,
     TaxLot,
     TaxObligation,
@@ -24,16 +26,27 @@ from .contracts import (
 
 
 class HoldingTaxLedger:
-    def __init__(self, as_of_date: date):
-        self._state = LedgerSnapshot(as_of_date)
+    def __init__(self, as_of_date: date, *, calendar_binding: CalendarBinding | None = None):
+        if calendar_binding is not None and type(calendar_binding) is not CalendarBinding:
+            raise ValueError("explicit CalendarBinding required")
+        self._state = LedgerSnapshot(as_of_date) if calendar_binding is None else LedgerSnapshotV2(
+            as_of_date, calendar_binding=calendar_binding, calendar_digest=calendar_binding.digest)
 
     def snapshot(self) -> LedgerSnapshot:
         return self._state
 
     def restore(self, payload: object) -> None:
         from .serialization import validated_snapshot
+        if type(self._state) is LedgerSnapshotV2:
+            raise ValueError("candidate ledger requires restore_v2 with expected_calendar_binding")
         candidate = validated_snapshot(payload)
         self._state = candidate
+
+    def restore_v2(self, payload: object, *, expected_calendar_binding: CalendarBinding) -> None:
+        from .serialization import validated_snapshot_v2
+        if type(self._state) is not LedgerSnapshotV2 or self._state.calendar_binding != expected_calendar_binding:
+            raise ValueError("restore cannot change ledger calendar binding")
+        self._state = validated_snapshot_v2(payload, expected_calendar_binding=expected_calendar_binding)
 
     def seed_opening(self, opening: OpeningPosition) -> None:
         if type(opening) is not OpeningPosition:
@@ -154,8 +167,9 @@ def _initial_coverage(opening: OpeningPosition, on: date) -> CoverageResult:
 
 
 def _obligation(lot: TaxLot, allocation: DividendAllocation, disposal: Disposal,
-                coverage: CoverageResult) -> TaxObligation:
-    rate, problems = classify_holding(allocation.record_date, lot.acquired_settlement_date, disposal.settlement_date)
+                coverage: CoverageResult, binding: CalendarBinding | None = None) -> TaxObligation:
+    dates = allocation.record_date, lot.acquired_settlement_date, disposal.settlement_date
+    rate, problems = classify_holding(*dates) if binding is None else classify_holding_for(binding, *dates)
     issues = set(problems)
     if not coverage.tax_detail_complete:
         issues.add("tax_history_or_event_coverage_incomplete")
@@ -166,7 +180,10 @@ def _obligation(lot: TaxLot, allocation: DividendAllocation, disposal: Disposal,
     amount = None
     if not issues and allocation.gross_per_share is not None and rate is not None:
         amount = exact_tax(allocation.gross_per_share, disposal.shares, rate)
-    return TaxObligation(*key(lot), stable_id("tax", disposal.disposal_id, allocation.allocation_id),
+    parts = (disposal.disposal_id, allocation.allocation_id)
+    if binding is not None:
+        parts = (binding.digest, *parts)
+    return TaxObligation(*key(lot), stable_id("tax", *parts),
                          disposal.disposal_id, allocation.allocation_id, disposal.shares,
                          lot.acquired_settlement_date, disposal.settlement_date, rate, amount,
                          "UNRESOLVED" if issues else "DETAIL", tuple(sorted(issues)))
@@ -174,7 +191,8 @@ def _obligation(lot: TaxLot, allocation: DividendAllocation, disposal: Disposal,
 
 def _dispose(lots: dict[str, TaxLot], allocations: dict[str, DividendAllocation],
              scope: tuple[str, str], amount: int, on: date, coverage: CoverageResult,
-             disposals: list[Disposal], obligations: list[TaxObligation]) -> None:
+             disposals: list[Disposal], obligations: list[TaxObligation],
+             binding: CalendarBinding | None = None) -> None:
     ordered = sorted((lot for lot in lots.values() if key(lot) == scope and lot.remaining_shares),
                      key=lambda lot: (lot.acquired_settlement_date or date.min, lot.lot_id))
     # Unknown acquisition dates make FIFO attribution itself unverifiable, not just the tax rate.
@@ -198,7 +216,7 @@ def _dispose(lots: dict[str, TaxLot], allocations: dict[str, DividendAllocation]
                 allocation, disposed_shares=allocation.disposed_shares + take,
                 remaining_shares=allocation.remaining_shares - take,
             )
-            obligations.append(_obligation(lot, allocation, disposal, coverage))
+            obligations.append(_obligation(lot, allocation, disposal, coverage, binding))
         remaining -= take
     if remaining:
         raise ValueError("insufficient verified tax lots")
@@ -256,7 +274,8 @@ def _close(s: LedgerSnapshot, closing: DayClose) -> LedgerSnapshot:
             lots[identifier] = TaxLot(*scope, identifier, on, net, net, source)
         elif quantity_ok and net < 0:
             start = len(obligations)
-            _dispose(lots, allocations, scope, -net, on, result, disposals, obligations)
+            binding = s.calendar_binding if type(s) is LedgerSnapshotV2 else None
+            _dispose(lots, allocations, scope, -net, on, result, disposals, obligations, binding)
             for item in obligations[start:]:
                 issues.update(item.issues)
         if quantity_ok:
