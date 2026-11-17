@@ -11,7 +11,7 @@ from decimal import Decimal
 from typing import Any
 
 from backtest_core.contracts.account import AccountState
-from backtest_core.contracts.account_actions import CashReceivable
+from backtest_core.contracts.account_actions import CashReceivable, RecordPosition
 from backtest_core.contracts.cash import CashOperation, CashOperationKind, cash_key
 from backtest_core.contracts.cash_policy import CashPhase, CashPolicyContext
 from backtest_core.contracts.config import ExecutionConfig, PortfolioConfig
@@ -28,6 +28,7 @@ from .tax_execution import (
     advance_tax,
     calendar_binding_for,
     ceil_cents,
+    receipt_amount_matches_entitlement,
     receipt_entitlement_issues,
     reconcile_tax_cash_journal,
     tax_cash_source,
@@ -85,6 +86,43 @@ class PolicyCashPlan:
         return self.unreserved_cents == 0 and not self.failures
 
 
+@dataclass(frozen=True, slots=True)
+class GuardRecordMapping:
+    account_id: str
+    event_id: str
+    instrument_id: str
+    source_id: str
+    record: RecordPosition | None
+
+    def __post_init__(self) -> None:
+        for value in (self.account_id, self.event_id, self.instrument_id, self.source_id):
+            text(value, "guard record/source identity")
+        if self.record is not None:
+            if type(self.record) is not RecordPosition or (self.record.event_id, self.record.instrument_id) != (self.event_id, self.instrument_id):
+                raise ValueError("guard mapping requires matching public record operation")
+            object.__setattr__(self, "record", replace(self.record))
+
+    def zero_proven(self, account: AccountState) -> bool:
+        return self.record is not None and self.record.operation_id in account.processed_action_operations and (
+            account.record_positions.get(self.record.operation_id) == 0
+        )
+
+
+def known_guard_actions(
+    account: AccountState, guards: tuple[GuardRecordMapping, ...], day: date,
+) -> tuple[set[str], set[str]]:
+    known, issues = set(), set()
+    for guard in guards:
+        if guard.record is not None and guard.record.effective_date > day:
+            continue
+        if guard.zero_proven(account):
+            assert guard.record is not None
+            known.add(guard.record.operation_id)
+        else:
+            issues.add(f"unresolved_guard_exposure:{guard.event_id}")
+    return known, issues
+
+
 def _floor_cents(value: float) -> int:
     numerator, denominator = Decimal(str(value)).as_integer_ratio()
     return numerator * 100 // denominator
@@ -93,6 +131,7 @@ def _floor_cents(value: float) -> int:
 def _exposure(
     state: TaxExecutionState, context: CashPolicyContext,
     declarations: tuple[DividendDeclaration, ...], known_asof: datetime,
+    guard_records: tuple[GuardRecordMapping, ...] = (), source_coverage_complete: bool | None = None,
 ) -> tuple[int, set[str], bool]:
     amounts: dict[tuple[str, str, str], int] = {}
     issues = set(receipt_entitlement_issues(state.ledger))
@@ -103,6 +142,13 @@ def _exposure(
     known_actions = {identifier for item in visible
                      for identifier in (item.record_operation_id, item.receivable_operation_id, item.payment_operation_id)
                      if identifier is not None}
+    guard_actions, guard_issues = known_guard_actions(context.state, guard_records, context.trading_date)
+    known_actions.update(guard_actions)
+    issues.update(guard_issues)
+    unknown |= bool(guard_issues)
+    if source_coverage_complete is False:
+        issues.add("caller_ca_source_coverage_unknown")
+        unknown = True
     if context.state.unlisted_entitlements or set(context.state.processed_action_operations) - known_actions:
         issues.add("corporate_action_origin_or_coverage_unknown")
         unknown = True
@@ -178,6 +224,7 @@ def _exposure(
 def plan_policy_cash(
     state: TaxExecutionState, context: CashPolicyContext, *,
     declarations: tuple[DividendDeclaration, ...] = (), known_asof: datetime,
+    guard_records: tuple[GuardRecordMapping, ...] = (), source_coverage_complete: bool | None = None,
 ) -> PolicyCashPlan:
     """Plan without advancing facts or processed IDs; source availability is caller asserted.
 
@@ -210,7 +257,9 @@ def plan_policy_cash(
             raise ValueError("committed tax journal does not match actual core account")
     if calendar_binding_for(state) is not None:
         state = reconcile_tax_cash_journal(state, candidate, as_of=context.trading_date, reserve_upper_cents=None)
-    potential, issues, unknown = _exposure(state, context, declarations, known_asof)
+    if any(type(guard) is not GuardRecordMapping or guard.account_id != account_id for guard in guard_records):
+        raise ValueError("guard record outside explicitly bound account")
+    potential, issues, unknown = _exposure(state, context, declarations, known_asof, guard_records, source_coverage_complete)
     operations: list[CashOperation] = []
     failures: set[str] = set()
     attempt = sum(record.operation.owner == OWNER for record in candidate.cash_book.ledger.values())
@@ -312,6 +361,8 @@ class StatutoryTaxCashPolicy:
         phase_clock: Callable[[CashPolicyContext], datetime],
         settlement_day: Callable[[TradeEvent], date], settlement_source: str,
         next_execution_day: Callable[[date], date],
+        guard_records: tuple[GuardRecordMapping, ...] = (), source_coverage_id: str | None = None,
+        ca_source_complete: bool | None = None, quantity_source_complete: bool | None = None,
     ) -> None:
         calendar_binding_for(state)
         if {opening.account_id for opening in state.ledger.openings} != {account_id}:
@@ -344,6 +395,18 @@ class StatutoryTaxCashPolicy:
         self.settlement_day = settlement_day
         self.settlement_source = settlement_source
         self.next_execution_day = next_execution_day
+        if source_coverage_id is not None:
+            text(source_coverage_id, "source coverage claim")
+        guards = tuple(guard_records)
+        if any(type(item) is not GuardRecordMapping or item.account_id != account_id or item.instrument_id not in codes for item in guards):
+            raise ValueError("guard mapping must bind the actual policy account")
+        guard_ids = [item.record.operation_id for item in guards if item.record is not None]
+        if len(guard_ids) != len(set(guard_ids)) or set(guard_ids) & set(identifiers):
+            raise ValueError("duplicate guard/declaration operation registration")
+        self.guard_records = guards
+        self.source_coverage_id = source_coverage_id
+        self.ca_source_complete = ca_source_complete
+        self.quantity_source_complete = quantity_source_complete
         self._receivables: dict[str, CashReceivable] = {}
         self._observer_active = False
         self._pending_close: date | None = None
@@ -374,10 +437,13 @@ class StatutoryTaxCashPolicy:
 
     def _local_view(self, state: TaxExecutionState, context: CashPolicyContext) -> tuple[TaxExecutionState, PolicyCashPlan]:
         clock = self._phase_cutoff(context)
-        plan = plan_policy_cash(state, context, declarations=self.declarations, known_asof=clock)
+        complete = None if self.source_coverage_id is None else (self.ca_source_complete is True and self.quantity_source_complete is True)
+        options: dict[str, Any] = {"declarations": self.declarations, "known_asof": clock, "guard_records": self.guard_records,
+                                   "source_coverage_complete": complete}
+        plan = plan_policy_cash(state, context, **options)
         view = reconcile_tax_cash_journal(state, context.state, as_of=context.trading_date,
                                           reserve_upper_cents=plan.reserve_upper_cents, issues=plan.issues)
-        return view, plan_policy_cash(view, context, declarations=self.declarations, known_asof=clock)
+        return view, plan_policy_cash(view, context, **options)
 
     def on_update(self, update: ExecutionUpdate) -> None:
         """Observe actual core snapshots; only the final close snapshot publishes journal state."""
@@ -424,8 +490,8 @@ class StatutoryTaxCashPolicy:
             if (shares is None or not float(shares).is_integer() or event.gross_per_share is None
                     or declaration.record_operation_id not in context.state.processed_action_operations):
                 raise ValueError("cash receipt entitlement/gross evidence incomplete")
-            expected = exact_tax(event.gross_per_share, int(shares), "1")
-            if Decimal(str(receivable.amount)) != expected or context.state.pending_cash[payment_id] != receivable.amount:
+            if (not receipt_amount_matches_entitlement(Decimal(str(receivable.amount)), Decimal(event.gross_per_share), int(shares))
+                    or context.state.pending_cash[payment_id] != receivable.amount):
                 raise ValueError("cash receipt amount conflicts with authoritative entitlement/payment")
             fact = DividendReceipt(self.account_id, event.code, payment_id, event.event_id, context.trading_date,
                                    str(receivable.gross_amount), f"core-payment:{payment_id};receivable:{receivable_id}")
@@ -465,16 +531,21 @@ class StatutoryTaxCashPolicy:
             visible_actions = {identifier for item in self.declarations if item.known_asof <= self._phase_cutoff(context)
                                for identifier in (item.record_operation_id, item.receivable_operation_id, item.payment_operation_id)
                                if identifier is not None}
+            guard_actions, guard_issues = known_guard_actions(context.state, self.guard_records, context.trading_date)
+            visible_actions.update(guard_actions)
             ca_complete = not context.state.unlisted_entitlements and not (
                 set(context.state.processed_action_operations) - visible_actions
-            )
+            ) and not guard_issues
+            if self.source_coverage_id is not None:
+                ca_complete = ca_complete and self.ca_source_complete is True
             coverage = []
             for opening in candidate.ledger.openings:
                 shares = context.state.positions.get(opening.code, 0)
                 if not float(shares).is_integer():
                     raise ValueError("fractional share close is outside ordinary A-share support")
-                coverage.append(PositionCoverage(self.account_id, opening.code, int(shares), True,
-                                                 f"core-close:{context.trading_date.isoformat()}", ca_complete))
+                quantity_complete = self.source_coverage_id is None or self.quantity_source_complete is True
+                coverage.append(PositionCoverage(self.account_id, opening.code, int(shares), ca_complete,
+                                                  f"core-close:{context.trading_date.isoformat()}", quantity_complete))
             closing = DayClose(stable_id("tax_close", self.account_id, context.trading_date.isoformat()),
                                context.trading_date, tuple(coverage))
             candidate = advance_tax(candidate, closing, as_of=context.trading_date,
@@ -488,7 +559,7 @@ class StatutoryTaxCashPolicy:
 
 def run_tax_account_backtest(
     *, policy: StatutoryTaxCashPolicy, execution_config: ExecutionConfig,
-    portfolio_config: PortfolioConfig, **kwargs: Any,
+    portfolio_config: PortfolioConfig, observer_fanout: object | None = None, **kwargs: Any,
 ):
     """Explicit opt-in wrapper binding one logical account to the supported core runner."""
     if execution_config.execution_mode != ExecutionMode.T1_OPEN or execution_config.final_liquidation != "mark":
@@ -506,8 +577,19 @@ def run_tax_account_backtest(
         raise ValueError("explicit execution calendar must start after the committed fact cutoff")
     if kwargs.get("signal_time_of_day", time(15)) != time(15):
         raise ValueError("supported close decision clock is explicitly 15:00")
+    observer: Any = policy
+    if observer_fanout is not None:
+        from .execution_ledger import CompositeObserver
+        if type(observer_fanout) is not CompositeObserver or not observer_fanout.observers or observer_fanout.observers[0] is not policy:
+            raise ValueError("controlled fanout must start with the actual tax policy")
+        members = observer_fanout.observers
+        if len({id(item) for item in members}) != len(members) or any(
+            isinstance(item, CompositeObserver) or getattr(item, "delegate", None) is not None for item in members
+        ):
+            raise ValueError("duplicate/nested observer or subdelegation")
+        observer = observer_fanout
     result = run_account_backtest_from_orders(
-        cash_policy=policy, cash_policy_preflight=True, observer=policy,
+        cash_policy=policy, cash_policy_preflight=True, observer=observer,
         execution_config=execution_config, portfolio_config=portfolio_config, **kwargs,
     )
     issues = policy.tax_state.cash_issues
