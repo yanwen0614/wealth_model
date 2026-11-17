@@ -2,9 +2,21 @@
 
 from dataclasses import fields
 from datetime import date
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
-from .contracts import RECORD_TYPES, LedgerRecord, LedgerSnapshot, canonical, decimal_value, wire
+from .contracts import (
+    RECORD_TYPES,
+    CalendarBinding,
+    LedgerRecord,
+    LedgerSnapshot,
+    LedgerSnapshotV2,
+    canonical,
+    decimal_value,
+    wire,
+)
+
+if TYPE_CHECKING:
+    from .ledger import HoldingTaxLedger
 
 
 class _RecordConstructor(Protocol):
@@ -53,6 +65,10 @@ def validated_snapshot(payload: object) -> LedgerSnapshot:
     if type(candidate) is not LedgerSnapshot:
         raise ValueError("checkpoint root must be LedgerSnapshot")
     rebuilt = HoldingTaxLedger(candidate.as_of_date)
+    return _replay(candidate, rebuilt)
+
+
+def _replay(candidate: LedgerSnapshot, rebuilt: "HoldingTaxLedger") -> LedgerSnapshot:
     for opening in candidate.openings:
         rebuilt.seed_opening(opening)
     for event in candidate.dividends:
@@ -80,3 +96,25 @@ def validated_snapshot(payload: object) -> LedgerSnapshot:
     if canonical(actual) != canonical(candidate):
         raise ValueError("checkpoint references, conservation, coverage or derived state is inconsistent")
     return actual
+
+
+def validated_snapshot_v2(payload: object, *, expected_calendar_binding: CalendarBinding) -> LedgerSnapshotV2:
+    """Restore only this explicitly expected candidate, re-deriving all facts and coverage."""
+    from .ledger import HoldingTaxLedger
+    if type(expected_calendar_binding) is not CalendarBinding:
+        raise ValueError("explicit expected_calendar_binding required")
+    expected_calendar_binding.__post_init__()
+    candidate = _decode(wire(payload) if type(payload) is LedgerSnapshotV2 else payload)
+    if type(candidate) is not LedgerSnapshotV2 or candidate.calendar_binding != expected_calendar_binding:
+        raise ValueError("V2 root or expected calendar binding mismatch")
+    rebuilt = HoldingTaxLedger(candidate.as_of_date, calendar_binding=expected_calendar_binding)
+    actual = _replay(candidate, rebuilt)
+    assert type(actual) is LedgerSnapshotV2
+    return actual
+
+
+def checkpoint_v2(snapshot: LedgerSnapshot, *, expected_calendar_binding: CalendarBinding) -> dict:
+    candidate = validated_snapshot_v2(snapshot, expected_calendar_binding=expected_calendar_binding)
+    encoded = wire(candidate)
+    assert type(encoded) is dict
+    return encoded
