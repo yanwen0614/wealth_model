@@ -1,0 +1,516 @@
+"""Opt-in T1_OPEN tax cash planning with actual fill/CA feedback and journal publication.
+
+Declaration availability and settlement mapping remain explicit caller assertions;
+calendar and cent rounding follow the declared model, without FORMAL_ACTUAL promotion.
+"""
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import date, datetime, time
+from decimal import Decimal
+from typing import Any
+
+from backtest_core.contracts.account import AccountState
+from backtest_core.contracts.account_actions import CashReceivable
+from backtest_core.contracts.cash import CashOperation, CashOperationKind, cash_key
+from backtest_core.contracts.cash_policy import CashPhase, CashPolicyContext
+from backtest_core.contracts.config import ExecutionConfig, PortfolioConfig
+from backtest_core.contracts.enums import EventStatus, ExecutionMode
+from backtest_core.contracts.events import TradeEvent
+from backtest_core.contracts.execution_feedback import ExecutionUpdate
+from backtest_core.engine import run_account_backtest_from_orders
+from backtest_core.engine.cash import apply_cash_operation
+
+from .tax_execution import (
+    OWNER,
+    PROFILE,
+    RESERVATION,
+    TaxExecutionState,
+    advance_tax,
+    ceil_cents,
+    receipt_entitlement_issues,
+    reconcile_tax_cash_journal,
+)
+from .tax_ledger.contracts import (
+    DayClose,
+    DividendEvent,
+    DividendReceipt,
+    FillFact,
+    PositionCoverage,
+    exact_tax,
+    stable_id,
+    text,
+)
+
+
+@dataclass(frozen=True)
+class DividendDeclaration:
+    event: DividendEvent
+    record_operation_id: str
+    known_asof: datetime
+    availability_source: str
+    receivable_operation_id: str | None = None
+    payment_operation_id: str | None = None
+    core_event_id: str | None = None
+
+    def __post_init__(self) -> None:
+        text(self.record_operation_id, "record_operation_id")
+        text(self.availability_source, "availability_source caller assertion")
+        if self.known_asof.tzinfo is None or self.known_asof.utcoffset() is None:
+            raise ValueError("declaration knowledge requires a timezone-aware fixture/source clock")
+        if (self.receivable_operation_id is None) != (self.payment_operation_id is None):
+            raise ValueError("receipt mapping requires both receivable and payment operation IDs")
+        for identifier in (self.receivable_operation_id, self.payment_operation_id):
+            if identifier is not None:
+                text(identifier, "CA operation ID")
+        if self.core_event_id is not None:
+            text(self.core_event_id, "core_event_id")
+
+    @property
+    def cash_event_id(self) -> str:
+        return self.core_event_id or self.event.event_id
+
+
+@dataclass(frozen=True)
+class PolicyCashPlan:
+    operations: tuple[CashOperation, ...]
+    reserve_upper_cents: int | None
+    unreserved_cents: int | None
+    issues: tuple[str, ...]
+    failures: tuple[str, ...]
+
+    @property
+    def cash_funded(self) -> bool:
+        return self.unreserved_cents == 0 and not self.failures
+
+
+def _floor_cents(value: float) -> int:
+    numerator, denominator = Decimal(str(value)).as_integer_ratio()
+    return numerator * 100 // denominator
+
+
+def _exposure(
+    state: TaxExecutionState, context: CashPolicyContext,
+    declarations: tuple[DividendDeclaration, ...], known_asof: datetime,
+) -> tuple[int, set[str], bool]:
+    amounts: dict[tuple[str, str, str], int] = {}
+    issues = set(receipt_entitlement_issues(state.ledger))
+    unknown = bool(issues)
+    accounts = {opening.account_id for opening in state.ledger.openings}
+    codes = {opening.code for opening in state.ledger.openings}
+    visible = tuple(item for item in declarations if item.known_asof <= known_asof)
+    known_actions = {identifier for item in visible
+                     for identifier in (item.record_operation_id, item.receivable_operation_id, item.payment_operation_id)
+                     if identifier is not None}
+    if context.state.unlisted_entitlements or set(context.state.processed_action_operations) - known_actions:
+        issues.add("corporate_action_origin_or_coverage_unknown")
+        unknown = True
+    if any(code not in codes and shares for code, shares in context.state.positions.items()):
+        raise ValueError("actual position outside explicitly bound opening scope")
+    for opening in state.ledger.openings:
+        if not opening.quantity_complete or opening.tax_history_clean is not True or opening.source_id is None:
+            issues.add("opening_coverage_unknown")
+            unknown = True
+        if any(lot.acquired_settlement_date is None or lot.source_id is None for lot in opening.lots):
+            issues.add("opening_lot_history_unknown")
+            unknown = True
+    for coverage in state.ledger.coverage:
+        gaps = set(coverage.issues) - {"special_calendar_unconfirmed"}
+        issues.update(gaps)
+        unknown |= bool(gaps)
+    allocated = set()
+    for allocation in state.ledger.allocations:
+        key = allocation.account_id, allocation.code, allocation.event_id
+        allocated.add(key)
+        if allocation.gross_per_share is None or allocation.source_id is None:
+            issues.add("entitlement_amount_or_source_unknown")
+            unknown = True
+            continue
+        amounts[key] = amounts.get(key, 0) + allocation.remaining_shares * ceil_cents(
+            exact_tax(allocation.gross_per_share, 1, "0.2"),
+        )
+    registered: dict[tuple[str, str, str], DividendDeclaration] = {}
+    for declaration in declarations:
+        if declaration.known_asof > known_asof:
+            continue
+        event = declaration.event
+        key = event.account_id, event.code, event.event_id
+        previous = registered.get(key)
+        if previous is not None and previous != declaration:
+            raise ValueError("declaration payload/knowledge conflict")
+        registered[key] = declaration
+        if event.account_id not in accounts or event.code not in codes:
+            raise ValueError("declaration requires an explicit allowed opening scope")
+        prior = next((item for item in state.ledger.dividends
+                      if (item.account_id, item.code, item.event_id) == key), None)
+        if prior is not None and prior != event:
+            raise ValueError("declaration conflicts with committed dividend fact")
+        if event.record_date > context.trading_date or key in allocated:
+            continue
+        record_id = declaration.record_operation_id
+        if record_id in context.state.record_positions:
+            if record_id not in context.state.processed_action_operations:
+                raise ValueError("record position lacks an applied core CA operation")
+            shares = context.state.record_positions[record_id]
+        elif event.record_date == context.trading_date:
+            shares = context.state.positions.get(event.code, 0)
+            preview = context.buy_preview
+            if preview is not None and preview.order.instrument_id == event.code:
+                shares += preview.shares
+        else:
+            issues.add("past_record_position_unknown")
+            unknown = True
+            continue
+        if not float(shares).is_integer() or shares < 0:
+            raise ValueError("ordinary A-share record quantity must be nonnegative integer shares")
+        if event.gross_per_share is None or event.source_id is None:
+            if shares:
+                issues.add("declared_cash_dividend_amount_or_source_unknown")
+                unknown = True
+            continue
+        amounts[key] = int(shares) * ceil_cents(exact_tax(event.gross_per_share, 1, "0.2"))
+    return sum(amounts.values()), issues, unknown
+
+
+def plan_policy_cash(
+    state: TaxExecutionState, context: CashPolicyContext, *,
+    declarations: tuple[DividendDeclaration, ...] = (), known_asof: datetime,
+) -> PolicyCashPlan:
+    """Plan without advancing facts or processed IDs; source availability is caller asserted.
+
+    The caller binds known_asof to the actual T1_OPEN phase clock. Actual fills and
+    actual CA cash receipts belong to post-execution feedback, never this registry.
+    """
+    if state.profile != PROFILE or context.trading_date < state.as_of:
+        raise ValueError("unsupported profile or reverse cash planning date")
+    preflight = context.phase in (CashPhase.BEFORE_OPEN_ORDERS, CashPhase.BEFORE_DECISION, CashPhase.BEFORE_BUY_COMMIT)
+    if preflight and state.ledger.closes and state.ledger.closes[-1].settlement_date >= context.trading_date:
+        raise ValueError("closed-day facts cannot be replayed into an earlier intraday phase")
+    accounts = {opening.account_id for opening in state.ledger.openings}
+    if len(accounts) != 1 or any(group.account_id not in accounts for group in state.groups):
+        raise ValueError("cash planning requires one explicitly bound securities account")
+    account_id = next(iter(accounts))
+    if known_asof.tzinfo is None or known_asof.utcoffset() is None or known_asof.date() != context.trading_date:
+        raise ValueError("explicit timezone-aware phase cutoff on trading date required")
+    if context.phase == CashPhase.BEFORE_OPEN_ORDERS and known_asof.time().replace(tzinfo=None) > time(9, 30):
+        raise ValueError("open phase cannot claim a later close cutoff")
+    if context.phase == CashPhase.BEFORE_DECISION and known_asof.time().replace(tzinfo=None) > time(15):
+        raise ValueError("decision phase cannot claim a later close cutoff")
+    if context.phase == CashPhase.BEFORE_BUY_COMMIT and context.buy_preview is None:
+        raise ValueError("buy commit planning requires the actual conditional preview")
+    if context.buy_preview is not None and known_asof > context.buy_preview.execution_time:
+        raise ValueError("knowledge cutoff cannot follow conditional buy execution")
+    candidate = context.state
+    for record in state.cash_records:
+        if candidate.cash_book.ledger.get(cash_key(OWNER, record.operation.operation_id)) != record:
+            raise ValueError("committed tax journal does not match actual core account")
+    potential, issues, unknown = _exposure(state, context, declarations, known_asof)
+    operations: list[CashOperation] = []
+    failures: set[str] = set()
+    attempt = sum(record.operation.owner == OWNER for record in candidate.cash_book.ledger.values())
+
+    def emit(kind: CashOperationKind, amount: float, group: str | None = None) -> None:
+        nonlocal candidate
+        identifier = stable_id("tax_policy_cash", PROFILE, account_id, group or RESERVATION, context.phase.value,
+                               context.phase_event_id or context.trading_date.isoformat(), str(attempt + len(operations)))
+        reservation = RESERVATION if kind in (CashOperationKind.RESERVE, CashOperationKind.RELEASE) or (
+            kind == CashOperationKind.DEBIT and amount > 0
+        ) else None
+        source = json.dumps([PROFILE, account_id], ensure_ascii=True, separators=(",", ":"))
+        operation = CashOperation(OWNER, identifier, kind, amount, "statutory tax model cash protection", source,
+                                  reservation, group)
+        candidate, record = apply_cash_operation(candidate, operation, owner=OWNER,
+                                                  trading_date=context.trading_date, phase=context.phase)
+        operations.append(operation)
+        if not record.accepted:
+            failures.add(record.reason)
+
+    for group in state.groups:
+        issues.update(group.issues)
+        if group.payable_cents is None:
+            unknown |= group.upper_cents is None
+        elif group.status != "PAID" and cash_key(OWNER, group.group_id) not in candidate.cash_book.liabilities:
+            emit(CashOperationKind.RECOGNIZE_LIABILITY, group.payable_cents / 100, group.group_id)
+
+    def outstanding(group) -> int:
+        paid = sum(ceil_cents(Decimal(str(record.operation.amount)))
+                   for record in candidate.cash_book.ledger.values()
+                   if record.accepted and record.operation.owner == OWNER
+                   and record.operation.kind == CashOperationKind.DEBIT and record.operation.liability_id == group.group_id)
+        return max(0, group.payable_cents - paid)
+
+    def requirement() -> int:
+        total = potential
+        for group in state.groups:
+            if group.payable_cents is None:
+                total += group.upper_cents or 0
+            elif group.status != "PAID":
+                total += outstanding(group)
+        return total
+
+    def adjust_reserve() -> None:
+        held = candidate.cash_book.reservations.get(cash_key(OWNER, RESERVATION), 0.0)
+        if unknown:
+            if context.phase == CashPhase.BEFORE_BUY_COMMIT:
+                raise ValueError("unbounded tax coverage blocks conditional buy commit")
+            if candidate.available_cash:
+                emit(CashOperationKind.RESERVE, candidate.available_cash)
+            return
+        target = requirement() / 100
+        if target > held:
+            amount = target - held
+            if context.phase != CashPhase.BEFORE_BUY_COMMIT:
+                amount = min(amount, candidate.available_cash)
+            if amount:
+                emit(CashOperationKind.RESERVE, amount)
+        elif held > target:
+            emit(CashOperationKind.RELEASE, held - target)
+
+    adjust_reserve()
+    if context.phase == CashPhase.BEFORE_OPEN_ORDERS:
+        for group in state.groups:
+            if group.payable_cents is None or group.status == "PAID" or context.trading_date < group.payment_day:
+                continue
+            owed = candidate.cash_book.liabilities.get(cash_key(OWNER, group.group_id))
+            if owed == 0 and any(record.accepted and record.operation.kind == CashOperationKind.DEBIT
+                                 and record.operation.liability_id == group.group_id
+                                 for record in candidate.cash_book.ledger.values()):
+                continue
+            amount = outstanding(group) / 100
+            held = candidate.cash_book.reservations.get(cash_key(OWNER, RESERVATION), 0.0)
+            if amount <= candidate.available_cash + held:
+                emit(CashOperationKind.DEBIT, amount, group.group_id)
+            else:
+                issues.add("payment_waiting_for_own_cash")
+    if any(operation.kind == CashOperationKind.DEBIT for operation in operations):
+        adjust_reserve()
+    target = None if unknown else requirement()
+    held = candidate.cash_book.reservations.get(cash_key(OWNER, RESERVATION), 0.0)
+    missing = None if target is None else max(0, target - _floor_cents(held))
+    return PolicyCashPlan(tuple(operations), target, missing, tuple(sorted(issues)), tuple(sorted(failures)))
+
+
+class StatutoryTaxCashPolicy:
+    """One securities account, T1_OPEN/final-mark; pass as both policy and observer.
+
+    Phase clocks, settlement dates and declaration availability are explicit caller
+    assertions. The policy does not attest source-data PIT or broker reconciliation.
+    """
+
+    preflight_pure = True
+    owner = OWNER
+
+    def __init__(
+        self, state: TaxExecutionState, *, account_id: str,
+        declarations: tuple[DividendDeclaration, ...],
+        phase_clock: Callable[[CashPolicyContext], datetime],
+        settlement_day: Callable[[TradeEvent], date], settlement_source: str,
+        next_execution_day: Callable[[date], date],
+    ) -> None:
+        if {opening.account_id for opening in state.ledger.openings} != {account_id}:
+            raise ValueError("policy must bind exactly one declared securities account")
+        text(account_id, "account_id")
+        text(settlement_source, "settlement source caller assertion")
+        if state.pending_facts:
+            raise ValueError("policy cannot preload future actual facts or date-only CA; use clock-bound declarations")
+        codes = {opening.code for opening in state.ledger.openings}
+        identifiers: dict[str, tuple[str, str]] = {}
+        facts = {}
+        for declaration in declarations:
+            event = declaration.event
+            if event.account_id != account_id or event.code not in codes:
+                raise ValueError("CA declaration outside bound account/code scope")
+            key = event.code, event.event_id
+            if key in facts and facts[key] != declaration:
+                raise ValueError("CA declaration payload/knowledge conflict")
+            facts[key] = declaration
+            for identifier in (declaration.record_operation_id, declaration.receivable_operation_id,
+                               declaration.payment_operation_id):
+                if identifier is not None and identifier in identifiers and identifiers[identifier] != key:
+                    raise ValueError("ambiguous core action mapping across tax facts")
+                if identifier is not None:
+                    identifiers[identifier] = key
+        self._state = state
+        self.account_id = account_id
+        self.declarations = declarations
+        self.phase_clock = phase_clock
+        self.settlement_day = settlement_day
+        self.settlement_source = settlement_source
+        self.next_execution_day = next_execution_day
+        self._receivables: dict[str, CashReceivable] = {}
+        self._observer_active = False
+        self._pending_close: date | None = None
+
+    @property
+    def tax_state(self) -> TaxExecutionState:
+        return self._state
+
+    def _capture_receivables(self, account: AccountState) -> None:
+        for identifier, receivable in account.cash_receivables.items():
+            previous = self._receivables.get(identifier)
+            if previous is not None and previous != receivable:
+                raise ValueError("authoritative receivable payload changed")
+            self._receivables[identifier] = replace(receivable)
+
+    def _phase_cutoff(self, context: CashPolicyContext) -> datetime:
+        clock = self.phase_clock(context)
+        if clock.tzinfo is None or clock.utcoffset() is None or clock.date() != context.trading_date:
+            raise ValueError("phase cutoff must be an aware clock on the actual context day")
+        if context.phase == CashPhase.BEFORE_OPEN_ORDERS and clock.time().replace(tzinfo=None) > time(9, 30):
+            raise ValueError("open phase cannot claim a later close cutoff")
+        if context.phase == CashPhase.BEFORE_DECISION and clock.time().replace(tzinfo=None) > time(15):
+            raise ValueError("decision phase cannot claim a later close cutoff")
+        if context.phase == CashPhase.AFTER_ORDER and context.trades:
+            if clock != max(trade.execution_time for trade in context.trades):
+                raise ValueError("actual order feedback cutoff must match its public execution clock")
+        return clock
+
+    def _local_view(self, state: TaxExecutionState, context: CashPolicyContext) -> tuple[TaxExecutionState, PolicyCashPlan]:
+        clock = self._phase_cutoff(context)
+        plan = plan_policy_cash(state, context, declarations=self.declarations, known_asof=clock)
+        view = reconcile_tax_cash_journal(state, context.state, as_of=context.trading_date,
+                                          reserve_upper_cents=plan.reserve_upper_cents, issues=plan.issues)
+        return view, plan_policy_cash(view, context, declarations=self.declarations, known_asof=clock)
+
+    def on_update(self, update: ExecutionUpdate) -> None:
+        """Observe actual core snapshots; only the final close snapshot publishes journal state."""
+        self._observer_active = True
+        self._capture_receivables(update.pre_state)
+        self._capture_receivables(update.post_state)
+        if self._pending_close == update.trading_date and update.phase.value == "snapshot":
+            context = CashPolicyContext(update.post_state, CashPhase.AFTER_ALL_FILLS_AND_TERMINAL_ACTIONS,
+                                        update.trading_date, phase_event_id=update.event_id)
+            view, _ = self._local_view(self._state, context)
+            self._state = view
+            self._pending_close = None
+
+    def _register_declarations(self, state: TaxExecutionState, context: CashPolicyContext) -> TaxExecutionState:
+        clock = self._phase_cutoff(context)
+        for declaration in self.declarations:
+            if declaration.known_asof > clock:
+                continue
+            state = advance_tax(state, declaration.event, as_of=context.trading_date,
+                                known_on=declaration.known_asof.date(), availability_source=declaration.availability_source)
+        return state
+
+    def _actual_receipts(self, state: TaxExecutionState, context: CashPolicyContext) -> TaxExecutionState:
+        clock = self._phase_cutoff(context)
+        for declaration in self.declarations:
+            payment_id = declaration.payment_operation_id
+            if declaration.known_asof > clock or payment_id is None or payment_id not in context.state.processed_action_operations:
+                continue
+            event = declaration.event
+            if any((item.account_id, item.code, item.event_id) == (self.account_id, event.code, event.event_id)
+                   for item in state.ledger.receipts):
+                continue
+            receivable_id = declaration.receivable_operation_id
+            receivable = self._receivables.get(receivable_id or "")
+            if receivable is None or receivable_id not in context.state.processed_action_operations:
+                raise ValueError("cash receipt requires prior authoritative receivable observation")
+            if receivable_id in context.state.cash_receivables or payment_id not in context.state.pending_cash:
+                raise ValueError("cash receipt lacks applied event-level payment/removal evidence")
+            if receivable.event_id != declaration.cash_event_id or receivable.instrument_id != event.code:
+                raise ValueError("cash receipt event/code mapping mismatch")
+            if receivable.withheld_amount != 0 or receivable.amount != receivable.gross_amount:
+                raise ValueError("full-cash profile cannot assume already-withheld receipts")
+            shares = context.state.record_positions.get(declaration.record_operation_id)
+            if (shares is None or not float(shares).is_integer() or event.gross_per_share is None
+                    or declaration.record_operation_id not in context.state.processed_action_operations):
+                raise ValueError("cash receipt entitlement/gross evidence incomplete")
+            expected = exact_tax(event.gross_per_share, int(shares), "1")
+            if Decimal(str(receivable.amount)) != expected or context.state.pending_cash[payment_id] != receivable.amount:
+                raise ValueError("cash receipt amount conflicts with authoritative entitlement/payment")
+            fact = DividendReceipt(self.account_id, event.code, payment_id, event.event_id, context.trading_date,
+                                   str(receivable.gross_amount), f"core-payment:{payment_id};receivable:{receivable_id}")
+            state = advance_tax(state, fact, as_of=context.trading_date, known_on=context.trading_date,
+                                availability_source=f"observed-core-{context.phase.value}")
+        return state
+
+    def operations_for(self, context: CashPolicyContext) -> tuple[CashOperation, ...]:
+        if context.phase in (CashPhase.BEFORE_OPEN_ORDERS, CashPhase.BEFORE_DECISION, CashPhase.BEFORE_BUY_COMMIT):
+            if self._state.ledger.closes and self._state.ledger.closes[-1].settlement_date >= context.trading_date:
+                raise ValueError("closed-day facts cannot be replayed into an earlier intraday phase")
+            _, plan = self._local_view(self._state, context)
+            return plan.operations
+        if not self._observer_active:
+            raise ValueError("tax policy requires authoritative observer feedback; attach it as observer")
+        self._capture_receivables(context.state)
+        candidate = self._register_declarations(self._state, context)
+        if context.phase == CashPhase.AFTER_ORDER:
+            clock = self._phase_cutoff(context)
+            for trade in context.trades:
+                if trade.status not in (EventStatus.FILLED, EventStatus.FORCED_EXIT):
+                    continue
+                if trade.fill_id is None or trade.execution_time > clock:
+                    raise ValueError("actual fill identity/phase clock evidence missing")
+                settlement = self.settlement_day(trade)
+                if settlement != context.trading_date or trade.execution_time.time().replace(tzinfo=None) != time(9, 30):
+                    raise ValueError("supported fills require explicit same-day settlement mapping and T1_OPEN clock")
+                fact = FillFact(self.account_id, trade.instrument_id, trade.fill_id, settlement,
+                                trade.side.value, trade.shares, f"core-fill:{trade.fill_id};{self.settlement_source}")
+                candidate = advance_tax(candidate, fact, as_of=context.trading_date, known_on=context.trading_date,
+                                        availability_source=f"observed-core-{context.phase.value}")
+        elif context.phase == CashPhase.AFTER_ALL_FILLS_AND_TERMINAL_ACTIONS:
+            candidate = self._actual_receipts(candidate, context)
+            allowed = {opening.code for opening in candidate.ledger.openings}
+            if any(code not in allowed and shares for code, shares in context.state.positions.items()):
+                raise ValueError("actual close outside bound account/code scope")
+            visible_actions = {identifier for item in self.declarations if item.known_asof <= self._phase_cutoff(context)
+                               for identifier in (item.record_operation_id, item.receivable_operation_id, item.payment_operation_id)
+                               if identifier is not None}
+            ca_complete = not context.state.unlisted_entitlements and not (
+                set(context.state.processed_action_operations) - visible_actions
+            )
+            coverage = []
+            for opening in candidate.ledger.openings:
+                shares = context.state.positions.get(opening.code, 0)
+                if not float(shares).is_integer():
+                    raise ValueError("fractional share close is outside ordinary A-share support")
+                coverage.append(PositionCoverage(self.account_id, opening.code, int(shares), True,
+                                                 f"core-close:{context.trading_date.isoformat()}", ca_complete))
+            closing = DayClose(stable_id("tax_close", self.account_id, context.trading_date.isoformat()),
+                               context.trading_date, tuple(coverage))
+            candidate = advance_tax(candidate, closing, as_of=context.trading_date,
+                                    next_execution_day=self.next_execution_day(context.trading_date))
+            self._pending_close = context.trading_date
+        else:
+            raise ValueError("unsupported cash feedback phase")
+        self._state, plan = self._local_view(candidate, context)
+        return plan.operations
+
+
+def run_tax_account_backtest(
+    *, policy: StatutoryTaxCashPolicy, execution_config: ExecutionConfig,
+    portfolio_config: PortfolioConfig, **kwargs: Any,
+):
+    """Explicit opt-in wrapper binding one logical account to the supported core runner."""
+    if execution_config.execution_mode != ExecutionMode.T1_OPEN or execution_config.final_liquidation != "mark":
+        raise ValueError("tax execution supports only T1_OPEN/final mark")
+    if portfolio_config.lot_size != 100:
+        raise ValueError("tax execution supports ordinary 100-share buy lots only")
+    if any(lot.remaining_shares for lot in policy.tax_state.ledger.lots):
+        raise ValueError("core fresh-account runner cannot import nonempty opening holdings")
+    if any(key in kwargs for key in ("cash_policy", "cash_policy_preflight", "observer")):
+        raise ValueError("tax wrapper exclusively binds its cash policy and observer")
+    dates = kwargs.get("dates") or kwargs.get("execution_calendar")
+    boundary = max(policy.tax_state.as_of, policy.tax_state.ledger.as_of_date,
+                   policy.tax_state.ledger.closes[-1].settlement_date if policy.tax_state.ledger.closes else policy.tax_state.as_of)
+    if not dates or dates[0] <= boundary:
+        raise ValueError("explicit execution calendar must start after the committed fact cutoff")
+    if kwargs.get("signal_time_of_day", time(15)) != time(15):
+        raise ValueError("supported close decision clock is explicitly 15:00")
+    result = run_account_backtest_from_orders(
+        cash_policy=policy, cash_policy_preflight=True, observer=policy,
+        execution_config=execution_config, portfolio_config=portfolio_config, **kwargs,
+    )
+    issues = policy.tax_state.cash_issues
+    shortfall = policy.tax_state.shortfall_cents
+    unresolved = policy.tax_state.required_reserve_cents is None or any(
+        group.status == "UNRESOLVED" for group in policy.tax_state.groups
+    ) or "core_liability_precision_mismatch" in issues
+    status = "UNRESOLVED" if unresolved else "UNDERFUNDED" if shortfall else "FUNDED"
+    return replace(result, provenance={**result.provenance, "tax_account_id": policy.account_id,
+                                      "tax_execution_profile": PROFILE, "source_pit": "caller_asserted",
+                                      "tax_calendar_scope": "ordinary_days_1_28", "formal_actual": "false",
+                                      "tax_cash_status": status, "tax_cash_issues": ",".join(issues) or "none"})
