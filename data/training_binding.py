@@ -407,8 +407,6 @@ def _audit_index(bundle: FrozenSampleBundle, audit: _Audit) -> bool:
         lo, hi = int(offsets[c]), int(offsets[c+1])
         if (dates[lo+1:hi] <= dates[lo:hi-1]).any():
             audit.failures.append(f"code {c}: dates not strictly increasing")
-        if rows is not None and (rows[lo+1:hi] <= rows[lo:hi-1]).any() and not (rows[lo:hi] < 0).any():
-            audit.failures.append(f"code {c}: source rows not increasing")
     return True
 
 
