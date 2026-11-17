@@ -163,6 +163,27 @@ def validate_execution_device(spec: BoundRunSpec) -> dict[str, Any]:
             "cuda_initialized_by_entry":False}
 
 
+def _replace_report_with_retry(temporary: Path, destination: Path, *, deadline: float) -> None:
+    """Retry only observed Windows rename denials, within the existing deadline."""
+    retry_until = min(time.monotonic()+.25,deadline)
+    first_error: OSError | None = None
+    while True:
+        try:
+            temporary.replace(destination)
+            return
+        except OSError as exc:
+            if getattr(exc,"winerror",None) not in (5,32):
+                raise
+            if first_error is None:
+                first_error = exc
+            remaining = retry_until-time.monotonic()
+            if remaining <= 0:
+                raise first_error
+            time.sleep(min(.01,remaining))
+            if time.monotonic() >= retry_until:
+                raise first_error
+
+
 class PhaseLedger:
     """Business states and measured public counters; native exit belongs outside."""
     def __init__(self, spec: BoundRunSpec, run_dir: str):
@@ -187,7 +208,8 @@ class PhaseLedger:
                            elapsed_seconds=time.monotonic()-self.started)
         temporary = self.root/"bound_initialization.pending"
         temporary.write_text(json.dumps(self.report,indent=2,allow_nan=False),encoding="utf-8")
-        temporary.replace(self.root/"bound_initialization.json")
+        _replace_report_with_retry(temporary,self.root/"bound_initialization.json",
+                                   deadline=self.started+self.spec.budget.max_seconds)
 
     def artifact_bytes(self) -> int:
         return sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file())
