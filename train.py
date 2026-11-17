@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import random
+import sys
 from typing import Any, cast
 
 import numpy as np
@@ -144,6 +145,10 @@ def build_preprocessing_metadata(
 def parse_args(argv: list[str] | None = None, *, retail: bool = False):
     """CLI 解析；retail=True 取零售默认值（供 train_retail thin wrapper 复用，零行为漂移）。"""
     p = argparse.ArgumentParser(description="Parquet 直通训练")
+    p.add_argument("--bound_supervised_init", action="store_true", default=False,
+                   help="显式同进程 fresh 双角色绑定监督初始化（不支持目录恢复）")
+    p.add_argument("--bound_run_spec", type=str, default=None,
+                   help="绑定初始化的显式 JSON source/splits/budgets/model 参数")
     p.add_argument("--parquet", type=str, default=config['PARQUET_PATH'], help="parquet 路径")
     p.add_argument("--train_start", type=str, default=config['TRAIN_START'])
     p.add_argument("--train_end", type=str, default=config['TRAIN_END'])
@@ -230,7 +235,16 @@ def parse_args(argv: list[str] | None = None, *, retail: bool = False):
                    help="封存评估区间结束（默认 TEST_END）")
     p.add_argument("--sealed_manifest", type=str, default="auto",
                    help="封存清单路径（默认 run_log_dir/sealed_manifest.json；'auto' 自动派生）")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.bound_supervised_init:
+        provided = sys.argv[1:] if argv is None else argv
+        allowed = {"--bound_supervised_init", "--bound_run_spec"}
+        if retail or args.bound_run_spec is None or any(
+                token.startswith("--") and token.split("=",1)[0] not in allowed for token in provided):
+            p.error("bound initialization requires --bound_run_spec only; legacy/retail overrides unsupported")
+    elif args.bound_run_spec is not None:
+        p.error("--bound_run_spec requires explicit --bound_supervised_init")
+    return args
 
 
 def apply_args_to_config(cfg: dict, args, *, retail: bool = False) -> None:
@@ -398,6 +412,12 @@ def _create_sealed_manifest_after_training(args, config: dict, history, best_pat
 
 def main():
     args = parse_args()
+    if args.bound_supervised_init:
+        from training.bound_initialization import execute_bound_initialization, read_run_spec
+
+        result = execute_bound_initialization(read_run_spec(args.bound_run_spec))
+        print(f"BOUND_INITIALIZATION status={result.status} run_dir={result.held.logger_manager.run_log_dir}")
+        return result
     # seed 必须在数据构建与模型初始化之前生效，保证 E1–E4 同一种子可复现
     set_all_seeds(args.seed)
     if args.smoke:
