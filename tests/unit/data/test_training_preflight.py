@@ -255,11 +255,18 @@ class TrainingPreflightTests(MiniSourceFixture):
                 bind_prepared_dataset(prepared, prepared.spec, prepared.generation_digest)
 
     def test_actual_rss_refusal_after_read_has_no_completion(self):
+        from data import training_preflight as preflight
         plan = plan_source_build(self.source, self.cfg, BuildLimits())
         generation = self.root / "rss_failure"
-        with patch("data.training_preflight._rss_bytes", side_effect=[0, 2*1024**3]):
+        assemble = preflight._assemble
+        with patch("data.training_preflight._rss_bytes", return_value=0) as measured:
+            def after_wide(current):
+                result = assemble(current)
+                measured.return_value = 2*1024**3
+                return result
             with self.assertRaisesRegex(ValueError, "actual RSS"):
-                build_private_training_generation(plan, generation_ref=generation)
+                with patch.object(preflight, "_assemble", side_effect=after_wide):
+                    build_private_training_generation(plan, generation_ref=generation)
         self.assertFalse((generation / "complete.json").exists())
         self.assertIn('"status": "FAIL"', (generation / "report.json").read_text())
 

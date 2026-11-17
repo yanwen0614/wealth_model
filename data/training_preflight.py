@@ -5,7 +5,8 @@ universe is all_filtered_source_codes, including codes without model windows.
 Absolute returns use the canonical float64 kernel, round to float32, then use
 the canonical float64 cross-sectional mean. Excess storage is float32; classes
 digitize the float64 excess with config bins. Returned y_ret clips to +/-0.5.
-Source evidence verifies local bytes and row mapping only, never upstream PIT.
+Source evidence covers metadata/inventory and selected decoded projection; full
+file SHA is optional, and no mode verifies upstream PIT.
 Snapshots cannot resume a process; owned bytes are the in-process authority.
 Every public consumer construction validates association and retains only immutable
 store schemas and payloads; supported caller byte buffers are copied into bytes.
@@ -16,14 +17,12 @@ import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass, field, fields, replace
-from math import prod
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pandas as pd
-import pyarrow.parquet as pq
 import torch
 from torch.utils.data import DataLoader, Dataset
 
@@ -31,6 +30,20 @@ from data import reader
 from data.labels import _cross_sectional_excess
 from data.scaler import RelativeScaler
 from data.schema import APPROVED_RAW_FEATURES, DEFAULT_CS_RANK_FEATURES, DEFAULT_MKT_FACTOR_FEATURES
+from data.source_inventory import (
+    InventoryLimits,
+    InventoryPlan,
+    SourceInventory,
+    build_source_inventory,
+    config_snapshot,
+    open_source,
+    own_array,
+    peak_rss,
+    plan_source_inventory,
+    projection_budget,
+    read_inventory_projection,
+    validate_inventory,
+)
 from data.training_binding import (
     BindingSpec,
     BoundConsumer,
@@ -84,9 +97,18 @@ class BuildPlan:
     output_cols: tuple[str, ...]
     passes: tuple[BuildPass, ...]
     estimated_peak_bytes: int
-    estimated_artifact_bytes: int
+    estimated_artifact_bytes: int | None
     limits: BuildLimits
     generation_ref: None = None
+    inventory: SourceInventory | None = None
+    source_identity_json: str = ""
+    inventory_plan: InventoryPlan | None = None
+    narrow_pass: BuildPass | None = None
+    memory_components: tuple[tuple[str, int], ...] = ()
+    full_source_sha256: bool = False
+    prior_io_bytes: int = 0
+    metadata_planning_bytes: int = 0
+    metadata_io_limit: int | None = None
 
     @property
     def cfg(self) -> SimpleNamespace:
@@ -124,19 +146,35 @@ def _validate_cfg(cfg: Any, limits: BuildLimits) -> None:
         raise ValueError("positive integer build limits required")
 
 
-def plan_source_build(explicit_source: str | Path, cfg: Any, limits: BuildLimits) -> BuildPlan:
-    """Read parquet footer only; never auto-build or decode source row groups.
+def plan_source_build(explicit_source: str | Path, cfg: Any, limits: BuildLimits, *,
+                       inventory: SourceInventory | None = None, full_source_sha256: bool = False,
+                       metadata_io_limit: int | None = None) -> BuildPlan:
+    """Metadata-only proposal; exact wide budget requires an owned inventory.
 
-    Pass budgets count complete RG compressed chunks, including wide chunks whose
-    selected rows are sparse, plus a full byte-hash pass. Peak/artifact estimates
-    conservatively use the entire source row count; actual filtering can reduce it.
+    Without inventory, only the narrow phase is executable; artifact/retained-row
+    estimates stay pending. Explicit build refines them before any wide decoding.
+    Full-source SHA256 is optional and charged separately from projection IO.
     """
     source = _explicit(explicit_source)
     if _explicit(cfg.parquet_path) != source:
         raise ValueError("explicit source differs from configuration")
     _validate_cfg(cfg, limits)
-    pf = pq.ParquetFile(source)
-    try:
+    if type(full_source_sha256) is not bool:
+        raise TypeError("full_source_sha256 must be bool")
+    narrow_limits = InventoryLimits(limits.max_compressed_bytes, limits.max_peak_bytes, limits.max_artifact_bytes)
+    if metadata_io_limit is not None and (type(metadata_io_limit) is not int or metadata_io_limit <= 0):
+        raise ValueError("positive metadata IO allowance required")
+    allowance = 64*1024**2 if metadata_io_limit is None else metadata_io_limit
+    narrow = plan_source_inventory(source, cfg, narrow_limits, metadata_io_limit=allowance)
+    if inventory is not None:
+        validate_inventory(inventory, source, cfg)
+        if inventory.source_identity_json != narrow.source_identity_json:
+            raise ValueError("inventory source identity/footer differs")
+    remaining_metadata = allowance if metadata_io_limit is None else allowance-narrow.metadata_read_bytes
+    if remaining_metadata <= 0:
+        raise ValueError("metadata IO allowance exhausted")
+    with open_source(source, narrow.source_identity_json,
+                     logical_limit=remaining_metadata) as (pf, metadata_stream, identity):
         features, all_cols = reader.resolve_feature_cols(pf, cfg)
         if tuple(features) != tuple(APPROVED_RAW_FEATURES):
             raise ValueError("only ordered F80 raw schema supported")
@@ -148,22 +186,25 @@ def plan_source_build(explicit_source: str | Path, cfg: Any, limits: BuildLimits
             raise ValueError("timestamp source calendar required")
         if pf.schema_arrow.field("kline_time").type.tz is not None:
             raise ValueError("timezone source calendar unsupported")
-        passes = []
-        for name, columns in (("positions", ["code", "kline_time", "is_trading"]),
-                              ("features", reader.build_read_cols(cfg, features, all_cols))):
-            cost = sum(pf.metadata.row_group(rg).column(c).total_compressed_size
-                       for rg in range(pf.metadata.num_row_groups)
-                       for c in range(pf.metadata.num_columns)
-                       if pf.metadata.row_group(rg).column(c).path_in_schema in columns)
-            passes.append(BuildPass(name, tuple(columns), tuple(range(pf.metadata.num_row_groups)), cost))
+        narrow_pass = BuildPass("positions", narrow.columns, narrow.row_groups, narrow.compressed_bytes)
+        columns = tuple(reader.build_read_cols(cfg, features, all_cols))
+        components: tuple[tuple[str, int], ...] = ()
+        if inventory is None:
+            passes = [narrow_pass]
+            peak = max(512*1024**2, _rss_bytes()) + narrow.decoded_peak_estimate_bytes
+            artifact = None
+        else:
+            if inventory.source_identity_json != identity:
+                raise ValueError("inventory source identity/footer differs")
+            groups, cost, peak, artifact, components = projection_budget(inventory, pf, columns, _rss_bytes())
+            passes = [BuildPass("features", columns, groups, cost)]
+        passes.append(BuildPass("metadata", (), (), narrow.metadata_reserve_bytes))
         stat = source.stat()
-        passes.append(BuildPass("source_sha256", (), (), stat.st_size))
-        rows = pf.metadata.num_rows
-        peak = max(512 * 1024**2, _rss_bytes()) + rows * (len(features)*64 + 4096)
-        artifact = rows * (80*4 + 8*12 + 32)
-    finally:
-        pf.close()
-    config = asdict(cfg)
+        if full_source_sha256:
+            passes.append(BuildPass("source_sha256_optional", (), (), stat.st_size))
+    planning_bytes = narrow.metadata_read_bytes + metadata_stream.logical_bytes
+    passes = [replace(p, compressed_bytes=p.compressed_bytes+planning_bytes) if p.name == "metadata" else p for p in passes]
+    config = json.loads(config_snapshot(cfg)[0])
     config["parquet_path"] = str(source)
     config.update(excess_universe="all_filtered_source_codes", y_ret_clip=[-0.5, 0.5],
                   loader={"sampler": "sequential", "shuffle": False, "seed": 0, "seed_digest": _digest(0),
@@ -177,7 +218,10 @@ def plan_source_build(explicit_source: str | Path, cfg: Any, limits: BuildLimits
     ref = EvidenceRef("source-footer", str(source), _digest([str(source), stat.st_size, stat.st_mtime_ns]), "declared")
     return BuildPlan(ref, (stat.st_size, stat.st_mtime_ns), json.dumps(config, sort_keys=True),
                      digest, tuple(features), tuple(features)+("g9_observed_mask",)+tuple("cs_"+c for c in cs)+tuple(mkt),
-                     tuple(passes), peak, artifact, limits)
+                     tuple(passes), peak, artifact, limits, inventory=inventory, source_identity_json=identity,
+                     inventory_plan=narrow, narrow_pass=narrow_pass, memory_components=components,
+                     full_source_sha256=full_source_sha256, metadata_planning_bytes=planning_bytes,
+                     metadata_io_limit=metadata_io_limit)
 
 
 @dataclass(frozen=True)
@@ -231,45 +275,16 @@ def _owned_store(prepared: PreparedGeneration) -> PreparedGeneration:
     for (name, arr), (expected, dtype, shape) in zip(store, layout, strict=True):
         if type(name) is not str or name != expected or type(arr) is not FrozenArray:
             raise ValueError("store entry schema differs")
-        if (type(arr.dtype) is not str or arr.dtype != dtype or type(arr.shape) is not tuple
-                or any(type(size) is not int for size in arr.shape) or arr.shape != shape):
-            raise ValueError("store array dtype/shape differs")
-        if type(arr.data) not in (bytes, bytearray, memoryview):
-            raise TypeError("store payload must be bytes or a supported byte buffer")
-        data = arr.data if type(arr.data) is bytes else bytes(arr.data)
-        if len(data) != prod(shape) * np.dtype(dtype).itemsize:
-            raise ValueError("store payload length differs from schema")
-        if type(arr.data) is not bytes:
-            arr = replace(arr, data=data)
-            copied = True
+        original = arr
+        arr = own_array(arr, dtype, shape)
+        copied |= arr is not original
         owned.append((name, arr))
     return replace(prepared, store=tuple(owned)) if copied else prepared
 
 
 def _rss_bytes() -> int:
-    """Current process RSS, with explicit UNKNOWN represented by an exception."""
-    import os
-    if os.name == "nt":
-        import ctypes
-        from ctypes import wintypes
-
-        class Counters(ctypes.Structure):
-            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
-                        *((name, ctypes.c_size_t) for name in (
-                            "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
-                            "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
-                            "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage"))]
-        counters = Counters()
-        counters.cb = ctypes.sizeof(counters)
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.GetCurrentProcess.restype = wintypes.HANDLE
-        psapi = ctypes.WinDLL("psapi", use_last_error=True)
-        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
-        if not psapi.GetProcessMemoryInfo(kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
-            raise OSError("RSS measurement unavailable")
-        return int(counters.PeakWorkingSetSize)
-    import resource
-    return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * 1024
+    """Measured process peak, not a hard proof of planned future memory use."""
+    return peak_rss()
 
 
 def _budget(plan: BuildPlan) -> int:
@@ -277,7 +292,7 @@ def _budget(plan: BuildPlan) -> int:
         raise ValueError("predicted IO exceeds build limits")
     if plan.estimated_peak_bytes > plan.limits.max_peak_bytes:
         raise ValueError("predicted RSS exceeds build limits")
-    if plan.estimated_artifact_bytes > plan.limits.max_artifact_bytes:
+    if plan.estimated_artifact_bytes is not None and plan.estimated_artifact_bytes > plan.limits.max_artifact_bytes:
         raise ValueError("predicted artifacts exceed build limits")
     peak = _rss_bytes()
     if peak > plan.limits.max_peak_bytes:
@@ -290,11 +305,22 @@ def _source_digest(plan: BuildPlan) -> EvidenceRef:
     before = source.stat()
     if (before.st_size, before.st_mtime_ns) != plan.source_stat:
         raise ValueError("source changed since plan")
-    digest = hashlib.sha256()
-    with source.open("rb") as stream:
-        while chunk := stream.read(1024**2):
-            digest.update(chunk)
-    return EvidenceRef("source-local-bytes", str(source), digest.hexdigest(), "verified")
+    evidence = {"source_metadata": json.loads(plan.source_identity_json),
+                "inventory_digest": plan.inventory.digest if plan.inventory is not None else None}
+    if plan.full_source_sha256:
+        hasher, read_bytes = hashlib.sha256(), 0
+        with source.open("rb") as stream:
+            while read_bytes < before.st_size:
+                chunk = stream.read(min(1024**2, before.st_size-read_bytes))
+                if not chunk:
+                    raise ValueError("source truncated during optional hash")
+                hasher.update(chunk)
+                read_bytes += len(chunk)
+        after_hash = source.stat()
+        if (after_hash.st_size, after_hash.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+            raise ValueError("source size changed during optional hash")
+        evidence["optional_full_source_sha256"] = hasher.hexdigest()
+    return EvidenceRef("source-metadata-inventory", str(source), _digest(evidence), "verified")
 
 
 def _dependencies() -> tuple[EvidenceRef, ...]:
@@ -302,12 +328,23 @@ def _dependencies() -> tuple[EvidenceRef, ...]:
     return tuple(EvidenceRef(name, str(root / name), hashlib.sha256((root / name).read_bytes()).hexdigest(),
                              "verified") for name in (
                                  "reader.py", "labels.py", "scaler.py", "transform_kernel.py",
-                                 "schema.py", "cs_mkt.py", "training_binding.py", "training_preflight.py"))
+                                 "schema.py", "cs_mkt.py", "training_binding.py", "training_preflight.py",
+                                 "source_inventory.py"))
 
 
 def _assemble(plan: BuildPlan) -> tuple[Any, dict[str, dict[str, np.ndarray]]]:
     cfg = plan.cfg
-    frame = reader.read_training_positions(cfg, list(plan.feature_cols), list(plan.passes[1].columns))
+    if plan.inventory is None:
+        raise ValueError("wide projection requires exact inventory")
+    columns = next(p.columns for p in plan.passes if p.name == "features")
+    prepaid = (plan.prior_io_bytes + plan.metadata_planning_bytes
+               + (plan.source_stat[0] if plan.full_source_sha256 else 0))
+    remaining = plan.limits.max_compressed_bytes - prepaid
+    if remaining <= 0:
+        raise ValueError("no remaining logical projection IO budget")
+    projection_limits = replace(plan.limits, max_compressed_bytes=remaining)
+    frame, projection_digest, io_report = read_inventory_projection(plan.inventory, cfg, columns, projection_limits)
+    io_report["logical_bytes_before_projection"] = prepaid
     if frame.duplicated(["code", "kline_time"]).any():
         raise ValueError("duplicate code/date in source calendar")
     times = frame["kline_time"].to_numpy()
@@ -319,7 +356,8 @@ def _assemble(plan: BuildPlan) -> tuple[Any, dict[str, dict[str, np.ndarray]]]:
     reader.compute_market_factors(frame, mkt)
     scaler = RelativeScaler(feature_cols=list(plan.feature_cols), add_mask=True)
     assembly = SimpleNamespace(bins=np.asarray(cfg.bins, dtype=np.float64), scaler_stats=scaler,
-                               cs_rank_cols=["cs_"+col for col in cs], mkt_factor_cols=mkt)
+                               cs_rank_cols=["cs_"+col for col in cs], mkt_factor_cols=mkt,
+                               projection_digest=projection_digest, io_report=io_report)
     captured: dict[str, dict[str, np.ndarray]] = {}
 
     def capture(code: str, group: pd.DataFrame, ret: np.ndarray) -> None:
@@ -408,11 +446,19 @@ def _freeze_generation(plan: BuildPlan, generation: Path, source: EvidenceRef,
     bundle = freeze_bundle(spec, index, contributors)
     production = prepare_binding(bundle)
     report = {"status": production.status, "reasons": production.reasons,
-              "source_credit": "local bytes and filtered mapping only; upstream PIT unverified",
+              "source_credit": ("optional full-file SHA and selected projection; PIT unverified"
+                                if plan.full_source_sha256 else
+                                "source metadata/inventory/selected decoded projection only; full source/PIT unverified"),
               "excess_universe": "all_filtered_source_codes", "store_digest": content_digest,
               "generation_digest": generation_digest, "bundle_digest": bundle.digest,
               "loader": plan.cfg.loader, "os_io": "UNKNOWN", "import_io": "UNKNOWN",
               "peak_rss_bytes": _budget(plan), "sample_count": len(assembly.index),
+              "projection_io": assembly.io_report, "projection_digest": assembly.projection_digest,
+              "inventory_digest": plan.inventory.digest if plan.inventory is not None else None,
+              "inventory_ref": plan.inventory.inventory_ref if plan.inventory is not None else None,
+              "narrow_io": json.loads(plan.inventory.report_json) if plan.inventory is not None else None,
+              "memory_estimates": dict(plan.memory_components),
+              "optional_full_source_hash_bytes": plan.source_stat[0] if plan.full_source_sha256 else 0,
               "resume": "unsupported", "meaning": "prepared metadata; no training consumption"}
     return PreparedGeneration(spec, bundle, production, store, content_digest,
                                generation_digest, json.dumps(report, sort_keys=True), plan.config_json)
@@ -429,15 +475,37 @@ def build_private_training_generation(plan: BuildPlan, *, generation_ref: str | 
     if generation == Path(plan.source_ref.path) or generation in Path(plan.source_ref.path).parents:
         raise ValueError("generation overlaps source")
     generation.mkdir(exist_ok=False)
+    prior_artifact_bytes = 0
     try:
         cfg = plan.cfg
+        actual_stat = Path(plan.source_ref.path).stat()
+        if (actual_stat.st_size, actual_stat.st_mtime_ns) != plan.source_stat:
+            raise ValueError("source changed since plan")
         if cfg.exclude_codes:
             actual = hashlib.sha256(Path(cfg.excluded_codes_path).read_bytes()).hexdigest()
             if actual != cfg.excluded_codes_digest:
                 raise ValueError("excluded-code filter changed since plan")
+        if plan.inventory is None:
+            if plan.inventory_plan is None:
+                raise ValueError("pending cardinality requires inventory plan")
+            narrow_paid = sum(p.compressed_bytes for p in plan.passes if p.name in ("positions", "metadata"))
+            prior_actual = plan.metadata_planning_bytes
+            inventory = build_source_inventory(plan.inventory_plan, inventory_ref=generation / "source_inventory")
+            prior_actual += json.loads(inventory.report_json)["logical_read_bytes"]
+            prior_artifact_bytes = sum(p.stat().st_size for p in Path(inventory.inventory_ref).iterdir() if p.is_file())
+            plan = plan_source_build(plan.source_ref.path, cfg, plan.limits, inventory=inventory,
+                                      full_source_sha256=plan.full_source_sha256)
+            if narrow_paid + sum(p.compressed_bytes for p in plan.passes) > plan.limits.max_compressed_bytes:
+                raise ValueError("combined narrow/wide IO exceeds build limits")
+            plan = replace(plan, prior_io_bytes=prior_actual)
+            assert plan.estimated_artifact_bytes is not None
+            plan = replace(plan, estimated_artifact_bytes=plan.estimated_artifact_bytes+prior_artifact_bytes)
+        _budget(plan)
         source = _source_digest(plan)
         assembly, captured = _assemble(plan)
         _budget(plan)
+        source = replace(source, name="source-inventory-selected-projection",
+                         digest=_digest({"source": asdict(source), "projection": assembly.projection_digest}))
         after = Path(source.path).stat()
         if (after.st_size, after.st_mtime_ns) != plan.source_stat:
             raise ValueError("source changed during build")
@@ -450,7 +518,7 @@ def build_private_training_generation(plan: BuildPlan, *, generation_ref: str | 
         layout_json = json.dumps(layout, sort_keys=True)
         complete_json = json.dumps({"generation_digest": prepared.generation_digest})
         artifact_bytes = (sum(len(arr.data) for _, arr in prepared.store) + len(prepared.report_json.encode())
-                          + len(layout_json.encode()) + len(complete_json.encode()))
+                          + len(layout_json.encode()) + len(complete_json.encode()) + prior_artifact_bytes)
         if artifact_bytes > plan.limits.max_artifact_bytes:
             raise ValueError("actual artifacts exceed build limits")
         for name, arr in prepared.store:
