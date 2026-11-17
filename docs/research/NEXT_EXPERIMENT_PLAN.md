@@ -21,11 +21,17 @@ LGDW（亏损条件双弱退出）单F3已正式接收：技术PASS、机制PASS
 
 最终模型需求扩展到股票选择与每步仓位/交易动作的共同学习；K3、LGDW及固定分批继续作为规则baseline，评分加人工仓位配置不算完成该需求。详细学习范围、因果状态、执行边界、公平对照及分层验收以[学习型仓位动作提案](../agent/note/proposed/feature/2026-11-16-learned-position-actions.md#proposal)为单一规划入口；提案不是LGDW当前执行状态索引，当前状态以上述接收与停止决定为准。
 
-actor freeze0003已获独立限定CODE PASS及main concurrence，签署`FINAL_PASS_0003.md` SHA256为`26118c7d059e537b8a655fe943b0530ebd45061beb0b0c7811175a6c23ba56a3`；金额尺度饱和已实测，0004无状态单位归一修复正在实施，尚未真实集成或学习。基础库继续修复独审发现的元数据矛盾判定，待复审。core源码0.2.0→0.2.1的predecision snapshot六文件修订已冻结，相关17项通过、smoke同步0.2.1，独立QG待完成；不等于已安装0.1.3具备该接口，也不升级正式税。学习目标仍须按动作来源、人工壳贡献、严格因果、真实经济目标、v2半年滚动至少8/10、稳定性及干净样本资格分层验证。
+foundation与physical-row、actor单位归一0004、bridge及pilot0002均已合入main。[训练generation与消费绑定](../agent/note/proposed/feature/2026-11-17-bound-training-generation.md)仍限training-only、seed0顺序消费，尚无该链路的RankIC实际消费证据；不是真实训练已完成。
+
+[合成portfolio pilot](../agent/note/proposed/feature/2026-11-17-portfolio-pilot-bridge.md)使用limit_price=None，信号日涨跌停不代替次日准入，观察真实T+1锁并按次日先解锁再卖的执行顺序规划。其限定CODE PASS只覆盖1–3决策合成支持域，不是updater或学习。学习目标仍须按动作来源、人工壳贡献、严格因果、真实经济目标、v2半年滚动至少8/10、稳定性及干净样本资格分层验证。
+
+独立core源码主仓0.2.2 cashpreflight已合入并获overlay0002包验main concurrence；CNN已合入0.2.2 wheel与pin/lock，隔离target 0.2.2已验，共享installed仍0.1.3、只读，未sync共享venv。source/隔离target信用不自动迁移到共享安装环境；税journal/policy仍未独审收口，formal_actual=false。
+
+SourceInventory、split-role v2、Trainer opt-in及MC updater正在各自活动分支做mini实现，不列为当前main已实现能力。后续按对应独立授权补齐这些接口与消费证据，不由已合的合成CODE外推真实学习成功。
 
 真实4col endpoint已获main接受683checks、PASS_WITH_SCOPE，覆盖407,764个prospective窗及完整贡献者说明；不是旧H525训练绑定、Dataset parity、整体PIT或实际Dataset消费信用。历史训练身份H525的training_binding仍UNKNOWN，唯一checkpoint候选保留；其关联五份metadata一致仅为声明一致，不是历史训练来源或逐位重训证明。未来preflight只为相应newrun建立信用，不回补H525历史binding，也不据此宣布已具备真实训练条件。
 
-该规划不改变LGDW停止决定或给其新增门禁，不重开固定四臂、旧网格或已否证择时。现工程修复与复审按各自授权推进；限定CODE、endpoint接受及core源码冻结不自动授权模型真实集成、训练或账户，学习运行仍为NOT_RUN，后续操作须绑定相应独立范围与授权。
+该规划不改变LGDW停止决定或给其新增门禁，不重开固定四臂、旧网格或已否证择时。现工程实现与复审按各自授权推进；真实窄/宽source、监督/RL训练、GPU及新账户均未执行，学习运行仍NOT_RUN。限定CODE、endpoint和source/overlay接受不自动授权这些操作，后续仍须绑定对应独立范围与授权。
 
 ## 1. 目标、边界与决策顺序
 
