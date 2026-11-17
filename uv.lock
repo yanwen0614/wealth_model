@@ -121,8 +121,8 @@ wheels = [
 
 [[package]]
 name = "backtest-core"
-version = "0.1.3"
-source = { path = "wheels/backtest_core-0.1.3-py3-none-any.whl" }
+version = "0.2.2"
+source = { path = "wheels/backtest_core-0.2.2-py3-none-any.whl" }
 dependencies = [
     { name = "numpy" },
     { name = "pandas" },
@@ -131,7 +131,7 @@ dependencies = [
     { name = "pyyaml" },
 ]
 wheels = [
-    { filename = "backtest_core-0.1.3-py3-none-any.whl", hash = "sha256:c77dbd566644bdb4aea9d32d4c1bfea7e360987b6f1aef7eb7b7f06056263c3d" },
+    { filename = "backtest_core-0.2.2-py3-none-any.whl", hash = "sha256:9d412be6f63c213b6a5e40b070694566294dfddb832ae23c8bc138da63d6d1de" },
 ]
 
 [package.metadata]
@@ -355,7 +355,7 @@ dev = [
 requires-dist = [
     { name = "alembic", marker = "extra == 'server'", specifier = ">=1.18.5" },
     { name = "amazingdata", marker = "extra == 'source'", path = "wheels/AmazingData-1.1.8-cp312-none-any.whl" },
-    { name = "backtest-core", path = "wheels/backtest_core-0.1.3-py3-none-any.whl" },
+    { name = "backtest-core", path = "wheels/backtest_core-0.2.2-py3-none-any.whl" },
     { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.136" },
     { name = "gitpython", marker = "extra == 'tools'", specifier = ">=3.1" },
     { name = "gymnasium", marker = "extra == 'rl'", specifier = ">=1.2" },
