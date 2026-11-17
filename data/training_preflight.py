@@ -1,0 +1,571 @@
+"""Explicit private training generations, using canonical reader/label kernels.
+
+Only training/relative/F80/seq60/H10/excess without caps is supported. Excess
+universe is all_filtered_source_codes, including codes without model windows.
+Absolute returns use the canonical float64 kernel, round to float32, then use
+the canonical float64 cross-sectional mean. Excess storage is float32; classes
+digitize the float64 excess with config bins. Returned y_ret clips to +/-0.5.
+Source evidence verifies local bytes and row mapping only, never upstream PIT.
+Snapshots cannot resume a process; owned bytes are the in-process authority.
+Every public consumer construction validates association and retains only immutable
+store schemas and payloads; supported caller byte buffers are copied into bytes.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import asdict, dataclass, field, fields, replace
+from math import prod
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pyarrow.parquet as pq
+import torch
+from torch.utils.data import DataLoader, Dataset
+
+from data import reader
+from data.labels import _cross_sectional_excess
+from data.scaler import RelativeScaler
+from data.schema import APPROVED_RAW_FEATURES, DEFAULT_CS_RANK_FEATURES, DEFAULT_MKT_FACTOR_FEATURES
+from data.training_binding import (
+    BindingSpec,
+    BoundConsumer,
+    EvidenceRef,
+    FrozenArray,
+    FrozenMetadata,
+    FrozenSampleBundle,
+    ProductionResult,
+    Receipt,
+    bind_consumer,
+    freeze_bundle,
+    prepare_binding,
+)
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     allow_nan=False).encode()).hexdigest()
+
+
+def _explicit(path: str | Path) -> Path:
+    text = str(path)
+    if not text or re.search(r"[*?\[\]]|(?:^|[^a-z0-9])latest(?:$|[^a-z0-9])", text, re.I):
+        raise ValueError("explicit path required; no latest or glob")
+    return Path(path).resolve()
+
+
+@dataclass(frozen=True)
+class BuildLimits:
+    max_compressed_bytes: int = 64 * 1024**2
+    max_peak_bytes: int = 1024**3
+    max_artifact_bytes: int = 64 * 1024**2
+    max_batch: int = 1024
+
+
+@dataclass(frozen=True)
+class BuildPass:
+    name: str
+    columns: tuple[str, ...]
+    row_groups: tuple[int, ...]
+    compressed_bytes: int
+
+
+@dataclass(frozen=True)
+class BuildPlan:
+    source_ref: EvidenceRef
+    source_stat: tuple[int, int]
+    config_json: str
+    config_digest: str
+    feature_cols: tuple[str, ...]
+    output_cols: tuple[str, ...]
+    passes: tuple[BuildPass, ...]
+    estimated_peak_bytes: int
+    estimated_artifact_bytes: int
+    limits: BuildLimits
+    generation_ref: None = None
+
+    @property
+    def cfg(self) -> SimpleNamespace:
+        return SimpleNamespace(**json.loads(self.config_json))
+
+
+def _freeze(array: np.ndarray) -> FrozenArray:
+    arr = np.ascontiguousarray(array)
+    return FrozenArray(arr.dtype.str, arr.shape, arr.tobytes())
+
+
+def _validate_cfg(cfg: Any, limits: BuildLimits) -> None:
+    required = {"role": "training", "normalize": "relative", "seq_len": 60,
+                "horizon": 10, "label_mode": "excess", "require_labels": True,
+                "filter_is_trading": True, "cs_rank": True, "mkt_factors": True,
+                "per_code_add_mask": True, "num_workers": 0, "gate_head": False,
+                "sample_weight": False, "cache_enabled": False, "rebuild_cache": False,
+                "max_codes": None, "max_windows_per_code": None, "scaler_path": None,
+                "cache_dir": None, "split_date": None, "prefetch_factor": None}
+    for key, expected in required.items():
+        if getattr(cfg, key, object()) != expected:
+            raise ValueError(f"unsupported {key}; requires {expected!r}")
+    for name in ("start_date", "end_date"):
+        value = getattr(cfg, name)
+        if not isinstance(value, str) or pd.Timestamp(value).strftime("%Y-%m-%d") != value:
+            raise ValueError(f"explicit YYYY-MM-DD {name} required")
+    if cfg.start_date > cfg.end_date:
+        raise ValueError("inverted training dates")
+    bins = np.asarray(cfg.bins, dtype=np.float64)
+    if bins.shape != (51,) or not np.isfinite(bins).all() or not (np.diff(bins) > 0).all():
+        raise ValueError("51 finite strictly increasing bins required")
+    if type(cfg.batch_size) is not int or not 0 < cfg.batch_size <= limits.max_batch:
+        raise ValueError("batch_size exceeds limits")
+    if any(type(v) is not int or v <= 0 for v in asdict(limits).values()):
+        raise ValueError("positive integer build limits required")
+
+
+def plan_source_build(explicit_source: str | Path, cfg: Any, limits: BuildLimits) -> BuildPlan:
+    """Read parquet footer only; never auto-build or decode source row groups.
+
+    Pass budgets count complete RG compressed chunks, including wide chunks whose
+    selected rows are sparse, plus a full byte-hash pass. Peak/artifact estimates
+    conservatively use the entire source row count; actual filtering can reduce it.
+    """
+    source = _explicit(explicit_source)
+    if _explicit(cfg.parquet_path) != source:
+        raise ValueError("explicit source differs from configuration")
+    _validate_cfg(cfg, limits)
+    pf = pq.ParquetFile(source)
+    try:
+        features, all_cols = reader.resolve_feature_cols(pf, cfg)
+        if tuple(features) != tuple(APPROVED_RAW_FEATURES):
+            raise ValueError("only ordered F80 raw schema supported")
+        cs = reader.resolve_cs_rank_features(features, cfg.cs_rank_features)
+        mkt = reader.resolve_mkt_factor_list(cfg.mkt_factor_list)
+        if cs != list(DEFAULT_CS_RANK_FEATURES) or mkt != list(DEFAULT_MKT_FACTOR_FEATURES):
+            raise ValueError("only full F80 cs/mkt schema supported")
+        if not str(pf.schema_arrow.field("kline_time").type).startswith("timestamp["):
+            raise ValueError("timestamp source calendar required")
+        if pf.schema_arrow.field("kline_time").type.tz is not None:
+            raise ValueError("timezone source calendar unsupported")
+        passes = []
+        for name, columns in (("positions", ["code", "kline_time", "is_trading"]),
+                              ("features", reader.build_read_cols(cfg, features, all_cols))):
+            cost = sum(pf.metadata.row_group(rg).column(c).total_compressed_size
+                       for rg in range(pf.metadata.num_row_groups)
+                       for c in range(pf.metadata.num_columns)
+                       if pf.metadata.row_group(rg).column(c).path_in_schema in columns)
+            passes.append(BuildPass(name, tuple(columns), tuple(range(pf.metadata.num_row_groups)), cost))
+        stat = source.stat()
+        passes.append(BuildPass("source_sha256", (), (), stat.st_size))
+        rows = pf.metadata.num_rows
+        peak = max(512 * 1024**2, _rss_bytes()) + rows * (len(features)*64 + 4096)
+        artifact = rows * (80*4 + 8*12 + 32)
+    finally:
+        pf.close()
+    config = asdict(cfg)
+    config["parquet_path"] = str(source)
+    config.update(excess_universe="all_filtered_source_codes", y_ret_clip=[-0.5, 0.5],
+                  loader={"sampler": "sequential", "shuffle": False, "seed": 0, "seed_digest": _digest(0),
+                          "batch_size": cfg.batch_size, "drop_last": False,
+                          "num_workers": 0, "pin_memory": False})
+    if cfg.exclude_codes:
+        path = reader.resolve_excluded_codes_path(cfg.excluded_codes_path)
+        config["excluded_codes_path"] = str(Path(path).resolve())
+        config["excluded_codes_digest"] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    digest = _digest(config)
+    ref = EvidenceRef("source-footer", str(source), _digest([str(source), stat.st_size, stat.st_mtime_ns]), "declared")
+    return BuildPlan(ref, (stat.st_size, stat.st_mtime_ns), json.dumps(config, sort_keys=True),
+                     digest, tuple(features), tuple(features)+("g9_observed_mask",)+tuple("cs_"+c for c in cs)+tuple(mkt),
+                     tuple(passes), peak, artifact, limits)
+
+
+@dataclass(frozen=True)
+class PreparedGeneration:
+    spec: BindingSpec
+    bundle: FrozenSampleBundle
+    production: ProductionResult
+    store: tuple[tuple[str, FrozenArray], ...]
+    store_digest: str
+    generation_digest: str
+    report_json: str
+    config_json: str
+
+
+def _store_digest(store: tuple[tuple[str, FrozenArray], ...]) -> str:
+    return _digest([(name, arr.dtype, arr.shape, hashlib.sha256(arr.data).hexdigest())
+                    for name, arr in store])
+
+
+def _immutable_binding(value: Any) -> None:
+    """Require immutable runtime fields in the retained foundation bundle/spec."""
+    if type(value) in (str, int, bool, bytes, type(None)):
+        return
+    if type(value) is tuple:
+        for item in value:
+            _immutable_binding(item)
+        return
+    if type(value) in (BindingSpec, EvidenceRef, FrozenArray, FrozenMetadata, FrozenSampleBundle):
+        for item in fields(value):
+            _immutable_binding(getattr(value, item.name))
+        return
+    raise TypeError("binding metadata must retain immutable runtime fields")
+
+
+def _owned_store(prepared: PreparedGeneration) -> PreparedGeneration:
+    """Validate exact layout; copy supported caller buffers into owned bytes."""
+    store = prepared.store
+    if type(store) is not tuple or any(type(entry) is not tuple or len(entry) != 2 for entry in store):
+        raise TypeError("store and store entries must be tuples")
+    dates = prepared.bundle.index.get("dates")
+    if dates is None:
+        raise ValueError("store requires bound source dates")
+    n, c = len(dates), len(prepared.bundle.index.codes)
+    layout = (("features", "<f4", (n, 80)), ("feature_rows", "<i8", (n,)),
+              ("y_ret", "<f4", (n,)), ("y_cls", "<i8", (n,)), ("bins", "<f8", (51,)),
+              ("dates", "<M8[D]", (n,)), ("source_rows", "<i8", (n,)),
+              ("context", "|b1", (n,)), ("offsets", "<i8", (c+1,)), ("n_per_code", "<i8", (c,)))
+    if len(store) != len(layout):
+        raise ValueError("store layout differs")
+    owned, copied = [], False
+    for (name, arr), (expected, dtype, shape) in zip(store, layout, strict=True):
+        if type(name) is not str or name != expected or type(arr) is not FrozenArray:
+            raise ValueError("store entry schema differs")
+        if (type(arr.dtype) is not str or arr.dtype != dtype or type(arr.shape) is not tuple
+                or any(type(size) is not int for size in arr.shape) or arr.shape != shape):
+            raise ValueError("store array dtype/shape differs")
+        if type(arr.data) not in (bytes, bytearray, memoryview):
+            raise TypeError("store payload must be bytes or a supported byte buffer")
+        data = arr.data if type(arr.data) is bytes else bytes(arr.data)
+        if len(data) != prod(shape) * np.dtype(dtype).itemsize:
+            raise ValueError("store payload length differs from schema")
+        if type(arr.data) is not bytes:
+            arr = replace(arr, data=data)
+            copied = True
+        owned.append((name, arr))
+    return replace(prepared, store=tuple(owned)) if copied else prepared
+
+
+def _rss_bytes() -> int:
+    """Current process RSS, with explicit UNKNOWN represented by an exception."""
+    import os
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                        *((name, ctypes.c_size_t) for name in (
+                            "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                            "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                            "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage"))]
+        counters = Counters()
+        counters.cb = ctypes.sizeof(counters)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        if not psapi.GetProcessMemoryInfo(kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+            raise OSError("RSS measurement unavailable")
+        return int(counters.PeakWorkingSetSize)
+    import resource
+    return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * 1024
+
+
+def _budget(plan: BuildPlan) -> int:
+    if sum(p.compressed_bytes for p in plan.passes) > plan.limits.max_compressed_bytes:
+        raise ValueError("predicted IO exceeds build limits")
+    if plan.estimated_peak_bytes > plan.limits.max_peak_bytes:
+        raise ValueError("predicted RSS exceeds build limits")
+    if plan.estimated_artifact_bytes > plan.limits.max_artifact_bytes:
+        raise ValueError("predicted artifacts exceed build limits")
+    peak = _rss_bytes()
+    if peak > plan.limits.max_peak_bytes:
+        raise ValueError("actual RSS exceeds build limits")
+    return peak
+
+
+def _source_digest(plan: BuildPlan) -> EvidenceRef:
+    source = Path(plan.source_ref.path)
+    before = source.stat()
+    if (before.st_size, before.st_mtime_ns) != plan.source_stat:
+        raise ValueError("source changed since plan")
+    digest = hashlib.sha256()
+    with source.open("rb") as stream:
+        while chunk := stream.read(1024**2):
+            digest.update(chunk)
+    return EvidenceRef("source-local-bytes", str(source), digest.hexdigest(), "verified")
+
+
+def _dependencies() -> tuple[EvidenceRef, ...]:
+    root = Path(__file__).resolve().parent
+    return tuple(EvidenceRef(name, str(root / name), hashlib.sha256((root / name).read_bytes()).hexdigest(),
+                             "verified") for name in (
+                                 "reader.py", "labels.py", "scaler.py", "transform_kernel.py",
+                                 "schema.py", "cs_mkt.py", "training_binding.py", "training_preflight.py"))
+
+
+def _assemble(plan: BuildPlan) -> tuple[Any, dict[str, dict[str, np.ndarray]]]:
+    cfg = plan.cfg
+    frame = reader.read_training_positions(cfg, list(plan.feature_cols), list(plan.passes[1].columns))
+    if frame.duplicated(["code", "kline_time"]).any():
+        raise ValueError("duplicate code/date in source calendar")
+    times = frame["kline_time"].to_numpy()
+    if np.isnat(times).any() or not (times.astype("datetime64[D]").astype(times.dtype) == times).all():
+        raise ValueError("NaT or non-midnight daily source calendar")
+    cs = list(DEFAULT_CS_RANK_FEATURES)
+    mkt = list(DEFAULT_MKT_FACTOR_FEATURES)
+    reader.compute_cross_sectional_rank(frame, cs)
+    reader.compute_market_factors(frame, mkt)
+    scaler = RelativeScaler(feature_cols=list(plan.feature_cols), add_mask=True)
+    assembly = SimpleNamespace(bins=np.asarray(cfg.bins, dtype=np.float64), scaler_stats=scaler,
+                               cs_rank_cols=["cs_"+col for col in cs], mkt_factor_cols=mkt)
+    captured: dict[str, dict[str, np.ndarray]] = {}
+
+    def capture(code: str, group: pd.DataFrame, ret: np.ndarray) -> None:
+        opens = group["open"].to_numpy(dtype=np.float64)
+        with np.errstate(over="ignore", invalid="ignore"):
+            rounded = ret.astype(np.float32)
+        valid = np.zeros(len(group), dtype=bool)
+        if len(group) > 11:
+            valid[:-11] = (np.isfinite(opens[1:-10]) & (opens[1:-10] > 0)
+                           & np.isfinite(opens[11:]) & (opens[11:] >= 0)
+                           & np.isfinite(rounded[:-11]))
+        captured[code] = {"dates": group["kline_time"].to_numpy(dtype="datetime64[D]").copy(),
+                          "source_rows": group["_source_row"].to_numpy(dtype=np.int64).copy(),
+                          "context": group["_transform_context"].to_numpy(dtype=bool).copy(),
+                          "absolute": np.where(valid, rounded, np.nan), "valid": valid}
+
+    reader.build_groups(assembly, frame, cfg, list(plan.feature_cols), capture_contributor=capture)
+    for code, start in assembly.index:
+        if not captured[code]["valid"][start+59]:
+            raise ValueError("canonical sample fails complete label validity; refusing silent sample removal")
+    return assembly, captured
+
+
+def _freeze_generation(plan: BuildPlan, generation: Path, source: EvidenceRef,
+                       assembly: Any, captured: dict[str, dict[str, np.ndarray]]) -> PreparedGeneration:
+    codes = tuple(captured)
+    ids = {code: c for c, code in enumerate(codes)}
+    counts = np.asarray([len(captured[c]["dates"]) for c in codes], dtype=np.int64)
+    offsets = np.concatenate([np.zeros(1, dtype=np.int64), np.cumsum(counts)])
+    dates = np.concatenate([captured[c]["dates"] for c in codes])
+    absolute = np.concatenate([captured[c]["absolute"] for c in codes]).astype(np.float64)
+    excess = _cross_sectional_excess(dates, absolute)
+    features = np.zeros((len(dates), 80), dtype=np.float32)
+    feature_rows = np.full(len(dates), -1, dtype=np.int64)
+    for c, code in enumerate(codes):
+        if code in assembly.groups:
+            lo, hi = int(offsets[c]), int(offsets[c+1])
+            features[lo:hi] = assembly.groups[code]["features"]
+            feature_rows[lo:hi] = np.arange(lo, hi, dtype=np.int64)
+    index: dict[str, Any] = {name: np.concatenate([captured[c][name] for c in codes])
+             for name in ("dates", "source_rows", "context")}
+    valid = np.concatenate([captured[c]["valid"] for c in codes])
+    index.update(codes=codes, offsets=offsets, n_per_code=counts,
+                 eligible=valid & ~index["context"],
+                 window_code_ids=np.asarray([ids[c] for c, _ in assembly.index], dtype=np.int64),
+                 window_starts=np.asarray([s for _, s in assembly.index], dtype=np.int64))
+    store = tuple((name, _freeze(arr)) for name, arr in {
+        "features": features, "feature_rows": feature_rows, "y_ret": excess.astype(np.float32),
+        "y_cls": np.digitize(excess, plan.cfg.bins).astype(np.int64),
+        "bins": np.asarray(plan.cfg.bins, dtype=np.float64),
+        **{k: index[k] for k in ("dates", "source_rows", "context", "offsets", "n_per_code")},
+    }.items())
+    content_digest = _store_digest(store)
+    dependencies = _dependencies()
+    generation_digest = _digest({"store": content_digest, "config": plan.config_digest,
+                                 "source": asdict(source), "dependencies": [asdict(d) for d in dependencies],
+                                 "generation_ref": str(generation), "columns": plan.output_cols})
+    filter_ref = EvidenceRef("all_filtered_source_codes:finite_open_open_u11", str(generation / "report.json"),
+                              plan.config_digest, "verified")
+    spec = BindingSpec("sample_binding_v1", generation.name, "training", source, dependencies,
+                       plan.config_digest, str(generation), generation_digest, 60, 10, "excess",
+                       plan.cfg.start_date, plan.cfg.end_date, plan.output_cols, filter_ref, "code,date", "all")
+    index.update(mapping_source=source, eligibility_source=filter_ref)
+    label_days = {str(dates[int(offsets[ids[c]])+s+59]) for c, s in assembly.index}
+    candidate_ids, candidate_positions, included = [], [], []
+    declared_ids, declared_dates = [], []
+    for c, code in enumerate(codes):
+        part = captured[code]
+        for u, day in enumerate(part["dates"]):
+            if str(day) not in label_days:
+                continue
+            candidate_ids.append(c)
+            candidate_positions.append(u)
+            included.append(bool(part["valid"][u]))
+            if included[-1]:
+                declared_ids.append(c)
+                declared_dates.append(day)
+    contributors = {
+        "candidate_code_ids": np.asarray(candidate_ids, dtype=np.int64),
+        "candidate_label_positions": np.asarray(candidate_positions, dtype=np.int64),
+        "valid": np.asarray(included, dtype=bool),
+        "declared_code_ids": np.asarray(declared_ids, dtype=np.int64),
+        "declared_label_dates": np.asarray(declared_dates, dtype="datetime64[D]"),
+        "universe_source": source, "validity_source": filter_ref,
+    }
+    bundle = freeze_bundle(spec, index, contributors)
+    production = prepare_binding(bundle)
+    report = {"status": production.status, "reasons": production.reasons,
+              "source_credit": "local bytes and filtered mapping only; upstream PIT unverified",
+              "excess_universe": "all_filtered_source_codes", "store_digest": content_digest,
+              "generation_digest": generation_digest, "bundle_digest": bundle.digest,
+              "loader": plan.cfg.loader, "os_io": "UNKNOWN", "import_io": "UNKNOWN",
+              "peak_rss_bytes": _budget(plan), "sample_count": len(assembly.index),
+              "resume": "unsupported", "meaning": "prepared metadata; no training consumption"}
+    return PreparedGeneration(spec, bundle, production, store, content_digest,
+                               generation_digest, json.dumps(report, sort_keys=True), plan.config_json)
+
+
+def build_private_training_generation(plan: BuildPlan, *, generation_ref: str | Path) -> PreparedGeneration:
+    """Build into a new exclusive directory; failures never publish completion."""
+    _budget(plan)
+    if _digest(json.loads(plan.config_json)) != plan.config_digest:
+        raise ValueError("plan configuration digest differs")
+    generation = _explicit(generation_ref)
+    if not generation.parent.is_dir():
+        raise ValueError("generation parent must already exist")
+    if generation == Path(plan.source_ref.path) or generation in Path(plan.source_ref.path).parents:
+        raise ValueError("generation overlaps source")
+    generation.mkdir(exist_ok=False)
+    try:
+        cfg = plan.cfg
+        if cfg.exclude_codes:
+            actual = hashlib.sha256(Path(cfg.excluded_codes_path).read_bytes()).hexdigest()
+            if actual != cfg.excluded_codes_digest:
+                raise ValueError("excluded-code filter changed since plan")
+        source = _source_digest(plan)
+        assembly, captured = _assemble(plan)
+        _budget(plan)
+        after = Path(source.path).stat()
+        if (after.st_size, after.st_mtime_ns) != plan.source_stat:
+            raise ValueError("source changed during build")
+        if cfg.exclude_codes:
+            actual = hashlib.sha256(Path(cfg.excluded_codes_path).read_bytes()).hexdigest()
+            if actual != cfg.excluded_codes_digest:
+                raise ValueError("excluded-code filter changed during build")
+        prepared = _freeze_generation(plan, generation, source, assembly, captured)
+        layout = {name: {"dtype": arr.dtype, "shape": arr.shape} for name, arr in prepared.store}
+        layout_json = json.dumps(layout, sort_keys=True)
+        complete_json = json.dumps({"generation_digest": prepared.generation_digest})
+        artifact_bytes = (sum(len(arr.data) for _, arr in prepared.store) + len(prepared.report_json.encode())
+                          + len(layout_json.encode()) + len(complete_json.encode()))
+        if artifact_bytes > plan.limits.max_artifact_bytes:
+            raise ValueError("actual artifacts exceed build limits")
+        for name, arr in prepared.store:
+            (generation / (name + ".bytes")).write_bytes(arr.data)
+        (generation / "layout.json").write_text(layout_json, encoding="utf-8")
+        (generation / "report.json").write_text(prepared.report_json, encoding="utf-8")
+        _budget(plan)
+        if prepared.production.status == "PASS":
+            pending = generation / "complete.pending"
+            pending.write_text(complete_json, encoding="utf-8")
+            pending.replace(generation / "complete.json")
+        return prepared
+    except Exception as exc:
+        (generation / "report.json").write_text(json.dumps({"status": "FAIL", "reason": str(exc)}), encoding="utf-8")
+        raise
+
+
+@dataclass(frozen=True)
+class BoundDataset(Dataset):
+    """Windows are materialized only per item/bounded batch, from this binding."""
+    bound: BoundConsumer
+    prepared: PreparedGeneration
+    batch_size: int
+    _receipt: Receipt = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if type(self.prepared) is not PreparedGeneration or type(self.bound) is not BoundConsumer:
+            raise TypeError("consumer requires PreparedGeneration and BoundConsumer")
+        if self.bound.bundle is not self.prepared.bundle:
+            raise ValueError("consumer and prepared bundle object differ")
+        prepared, _, receipt = _validated_prepared(self.prepared)
+        config = json.loads(prepared.config_json)
+        if type(self.batch_size) is not int or self.batch_size != config["loader"]["batch_size"]:
+            raise ValueError("batch size differs from frozen policy")
+        object.__setattr__(self, "prepared", prepared)
+        object.__setattr__(self, "_receipt", receipt)
+
+    def __len__(self) -> int:
+        starts = self.bound.bundle.index.get("window_starts")
+        assert starts is not None
+        return len(starts)
+
+    def __getitem__(self, i: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        sample = self.bound.sample(i)
+        index = self.bound.bundle.index
+        offsets = index.get("offsets")
+        ids = index.get("window_code_ids")
+        assert offsets is not None and ids is not None
+        offset = int(offsets[int(ids[i])])
+        arrays = dict(self.prepared.store)
+        rows = arrays["feature_rows"].view()[offset+sample.start:offset+sample.start+60]
+        if (rows < 0).any():
+            raise ValueError("sample feature-row mapping unavailable")
+        window = arrays["features"].view()[rows].T.copy()
+        u = offset + sample.label_position
+        return (torch.from_numpy(window),
+                torch.tensor(int(arrays["y_cls"].view()[u]), dtype=torch.int64),
+                torch.tensor(float(np.clip(arrays["y_ret"].view()[u], -.5, .5)), dtype=torch.float32))
+
+    def __getitems__(self, indices: list[int]) -> list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+        if len(indices) > self.batch_size:
+            raise ValueError("requested batch exceeds frozen batch bound")
+        return [self[i] for i in indices]
+
+    def dataloader(self) -> DataLoader:
+        """Frozen sequential policy, workers0/pinfalse/drop_lastfalse/seed0."""
+        generator = torch.Generator(device="cpu").manual_seed(0)
+        return DataLoader(self, batch_size=self.batch_size, shuffle=False, drop_last=False,
+                          num_workers=0, pin_memory=False, generator=generator)
+
+
+def _validated_prepared(prepared: PreparedGeneration) -> tuple[PreparedGeneration, BoundConsumer, Receipt]:
+    """One construction-time association check for every public consumer path."""
+    if type(prepared) is not PreparedGeneration:
+        raise TypeError("prepared must be PreparedGeneration")
+    for name in ("config_json", "report_json", "store_digest", "generation_digest"):
+        if type(getattr(prepared, name)) is not str:
+            raise TypeError("prepared scalar metadata must be immutable strings")
+    _immutable_binding(prepared.bundle)
+    _immutable_binding(prepared.spec)
+    prepared = _owned_store(prepared)
+    if _store_digest(prepared.store) != prepared.store_digest:
+        raise ValueError("store content digest differs")
+    if _digest(json.loads(prepared.config_json)) != prepared.spec.config_digest:
+        raise ValueError("config digest differs")
+    if prepared.spec.source is None:
+        raise ValueError("generation source missing")
+    generation_digest = _digest({"store": prepared.store_digest, "config": prepared.spec.config_digest,
+                                 "source": asdict(prepared.spec.source),
+                                 "dependencies": [asdict(d) for d in prepared.spec.dependencies],
+                                 "generation_ref": prepared.spec.generation_ref,
+                                 "columns": prepared.spec.feature_cols})
+    if (generation_digest != prepared.generation_digest
+            or prepared.generation_digest != prepared.spec.generation_digest
+            or prepared.spec != prepared.bundle.spec):
+        raise ValueError("generation/spec/store association differs")
+    result = bind_consumer(prepared.bundle, prepared.production, prepared.spec, prepared.generation_digest)
+    if result.status != "PASS" or result.bound is None or result.receipt is None:
+        raise ValueError(f"{result.status}: {'; '.join(result.reasons)}")
+    return prepared, result.bound, result.receipt
+
+
+def bind_prepared_dataset(prepared: PreparedGeneration, expected_spec: BindingSpec,
+                          expected_generation_digest: str) -> tuple[BoundDataset, Receipt]:
+    """Return a dataset and binding-only receipt iff the same frozen bundle passes."""
+    if type(prepared) is not PreparedGeneration:
+        raise TypeError("prepared must be PreparedGeneration")
+    if prepared.spec != expected_spec:
+        raise ValueError("expected spec differs")
+    if prepared.generation_digest != expected_generation_digest:
+        raise ValueError("expected generation digest differs")
+    try:
+        config = json.loads(prepared.config_json)
+        batch_size = config["loader"]["batch_size"]
+    except (TypeError, ValueError, KeyError) as exc:
+        raise ValueError("invalid prepared loader configuration") from exc
+    dataset = BoundDataset(BoundConsumer(prepared.bundle), prepared, batch_size)
+    return dataset, dataset._receipt

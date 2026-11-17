@@ -92,12 +92,69 @@ def _timestamp_scalar(pf: pq.ParquetFile, value: Any) -> pa.Scalar | None:
 
 
 def _filter_row_group(pf: pq.ParquetFile, row_group: int, columns: list[str],
-                      predicate: pc.Expression | None) -> pa.Table:
+                      predicate: pc.Expression | None, *, source_row_offset: int | None = None) -> pa.Table:
     """读单个 row group 并按 arrow predicate 过滤（顺序保持文件物理顺序）。"""
     table = pf.read_row_group(row_group, columns=columns)
+    if source_row_offset is not None:
+        table = table.append_column("_source_row", pa.array(
+            np.arange(source_row_offset, source_row_offset + table.num_rows, dtype=np.int64)))
     if predicate is not None:
         table = table.filter(predicate)
     return table
+
+
+def read_training_positions(cfg: Any, feature_cols: list[str], all_cols: list[str]) -> pd.DataFrame:
+    """Explicit opt-in two-pass reader with physical positions and bounded context.
+
+    Narrow row groups retain at most 59 pre-start rows per code plus in-range
+    positions. Wide row groups decode normally, but only selected positions survive.
+    Physical source rows remain columns through all filters and date sorting.
+    """
+    with pq.ParquetFile(cfg.parquet_path) as pf:
+        return _read_training_positions(pf, cfg, feature_cols, all_cols)
+
+
+def _read_training_positions(pf: pq.ParquetFile, cfg: Any, feature_cols: list[str],
+                             all_cols: list[str]) -> pd.DataFrame:
+    start, end = pd.Timestamp(cfg.start_date), pd.Timestamp(cfg.end_date)
+    pre: dict[str, pd.DataFrame] = {}
+    active: list[pd.DataFrame] = []
+    offset = 0
+    for rg in range(pf.metadata.num_row_groups):
+        table = _filter_row_group(pf, rg, ["code", "kline_time", "is_trading"],
+                                  pc.field("is_trading") == True, source_row_offset=offset)
+        offset += pf.metadata.row_group(rg).num_rows
+        frame = table.to_pandas()
+        if frame["kline_time"].isna().any() or frame["code"].isna().any():
+            raise ValueError("NaT/null source calendar")
+        frame = frame[frame["kline_time"] <= end]
+        active.append(frame[frame["kline_time"] >= start])
+        for code, part in frame[frame["kline_time"] < start].groupby("code", sort=False):
+            key = str(code)
+            merged = pd.concat([pre[key], part]) if key in pre else part
+            pre[key] = merged.sort_values("kline_time").tail(context_limit_for(cfg))
+    eligible = pd.concat(active, ignore_index=True)
+    live = set(eligible["code"])
+    selected = pd.concat([*(v for k, v in pre.items() if k in live), eligible], ignore_index=True)
+    selected = apply_excluded_codes_filter(cfg, selected)
+    selected = apply_time_filter_with_context(selected, cfg)
+    positions = np.sort(selected["_source_row"].to_numpy(dtype=np.int64))
+    pieces: list[pd.DataFrame] = []
+    offset = 0
+    read_cols = build_read_cols(cfg, feature_cols, all_cols)
+    for rg in range(pf.metadata.num_row_groups):
+        size = pf.metadata.row_group(rg).num_rows
+        local = positions[(positions >= offset) & (positions < offset + size)] - offset
+        if len(local):
+            table = _filter_row_group(pf, rg, read_cols, None, source_row_offset=offset)
+            pieces.append(table.take(pa.array(local)).to_pandas())
+        offset += size
+    if not pieces:
+        raise ValueError("no filtered source rows")
+    wide = pd.concat(pieces, ignore_index=True)
+    context_by_row = cast(pd.Series, selected.set_index("_source_row")["_transform_context"])
+    wide["_transform_context"] = cast(Any, wide["_source_row"]).map(context_by_row).astype(bool)
+    return wide.sort_values(["code", "kline_time"])
 
 
 def resolve_context_cutoff(pf: pq.ParquetFile, cfg: Any, start: pd.Timestamp | None) -> pd.Timestamp | None:
@@ -482,7 +539,8 @@ def load_and_prepare(dataset: Any, scaler_stats: dict | object | None) -> None:
         save_cache(dataset, key)
 
 
-def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[str]) -> None:
+def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[str],
+                 *, capture_contributor: Any = None) -> None:
     """按 code 建分组特征与滑动窗口索引（原 _load_and_prepare 分组段逐行移动）。
 
     context 保留为窗口 warmup 输入：group/feat/close/open 保留全部行（context 在先），
@@ -568,6 +626,8 @@ def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[st
         require_labels = getattr(cfg, "require_labels", True)
         # 推理模式只需完整历史窗口；带标签模式还需 horizon 的未来行算标签。
         min_rows = cfg.seq_len + (cfg.horizon + 1 if require_labels else 0)
+        if capture_contributor is not None:
+            capture_contributor(code, group, _future_ret_open_open(open_arr, cfg.horizon))
         if n < min_rows:
             skipped_codes += 1
             continue
