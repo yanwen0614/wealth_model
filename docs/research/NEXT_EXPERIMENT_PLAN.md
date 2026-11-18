@@ -19,7 +19,7 @@ LGDW（亏损条件双弱退出）单F3已正式接收：技术PASS、机制PASS
 
 ## 当前优先级：学习型仓位动作规划
 
-工程状态核对基线：main `12b117ac4ff08b5337a9a5dac6789e7a3ad905da`；以下验收均限各自声明范围。
+工程状态核对基线：main `03266a4a0cc33151438f81112d5b8b55a6312570`；以下验收均限各自声明范围。
 
 最终模型需求扩展到股票选择与每步仓位/交易动作的共同学习；K3、LGDW及固定分批继续作为规则baseline，评分加人工仓位配置不算完成该需求。详细学习范围、因果状态、执行边界、公平对照及分层验收以[学习型仓位动作提案](../agent/note/proposed/feature/2026-11-16-learned-position-actions.md#proposal)为单一规划入口；提案不是LGDW当前执行状态索引，当前状态以上述接收与停止决定为准。
 
@@ -29,7 +29,7 @@ foundation与physical-row、actor单位归一0004、bridge/pilot0002、Trainer o
 
 已合MC覆盖短≤3决策、每owner最多两次更新机制，检查采样前Parameter/Buffer及optimizer identity。A/B各一次actor＋critic限定额度已用，不产生新额度，不证明有效学习或半年ready。
 
-shared core实际升级0.2.3已关闭，107项CPU回归0F/0E/0S，共享环境恢复只读。税state/journal政策及[CA→税身份绑定器](../agent/note/implemented/feature/2026-11-17-ca-tax-identity-binding.md)已获限定工程验收并合入main；真实运行的来源覆盖/PIT、CA委托消费及税款现金闭环仍未验证。税Calendar及CA同日除权/付款、金额binary64机械表示兼容已合main并获限定工程验收；这些合成验收不证明真实来源完整、PIT或税款现金闭环，formal_actual=false。
+shared core实际升级0.2.3已关闭，107项CPU回归0F/0E/0S，共享环境恢复只读。税state/journal政策及[CA→税身份绑定器](../agent/note/implemented/feature/2026-11-17-ca-tax-identity-binding.md)已获限定工程验收并合入main；真实运行的来源覆盖/PIT、CA委托消费及税款现金闭环仍未验证。税Calendar及CA同日除权/付款、金额binary64机械表示兼容已合main并获限定工程验收。税务delegation仅支持来源绑定的纯现金事件，送转字段须显式为零；字段未知、mixed送转、非现金及配股不在该委托支持域。这些合成验收不证明真实来源完整、PIT或实际税后全窗通过，formal_actual=false。
 
 真实Inventory phase0002已获有限PASS及main接收：687,003日历行、4,051个code，calendar、physical-row、per-code及row-group核对一致；范围仅三列inventory及metadatawide，不含wide、labels或PreparedGeneration，也不证明安全训练或PIT。原reviewer ledger的WinError5 UNKNOWN保留为历史。
 
@@ -37,13 +37,13 @@ shared core实际升级0.2.3已关闭，107项CPU回归0F/0E/0S，共享环境�
 
 合成GPU profile0003已获[main有限接收](/D:/code/cnn_evidence/synthetic_gpu_profile_20261117_0001/gpu_profile_0003/MAIN_ACCEPTANCE.json)：4次实际优化更新、4份completed receipt、checkpoint与best reload及1024样本零更新诊断完成；诊断前后RNG、receipt hash与globalstep一致。峰值allocated为1,162,265,600字节，观测最小free为6,027,214,848字节，真实源IO为0。此结果仅证明该合成范围的容量与运行闭环，不提供经济PASS或真实共同初始化信用。
 
-LEARN九path仍为未合main候选；作者合成mini完成5次更新，四个post-update窗口的A−B及A−C净收益差均为0。所有权边界及数学验收仍待独立闭合，不能宣称数学验收完成。collector仅静态接线、尚未验证；真实学习E1（F3开发窗）及共同初始化均NOT_RUN，此处E1区别于下文原D0矩阵的E1。共同初始化配置固定12 epoch、默认patience 10、RankIC max选轮，尚无该配置的真实训练结果。
+LEARN引用窗口更新链与collector均已合入main，分别获限定数学验证与合成账户收集验证；短程更新、critic缓存重放和原始窗口引用消费的通过不证明有效学习或半年ready。真实学习E1（F3开发窗）尚未完成实际学习账户运行，此处E1区别于下文原D0矩阵的E1。真实共同初始化已尝试并产生部分监督更新，尚无完整epoch、可接收的逐轮RankIC或选轮checkpoint。共同初始化配置固定最多12 epoch、默认patience 10、RankIC max选轮。
 
-`past_only_v1`仍是候选因果修复，未发布为main能力，监督training/validation两split尚无独立验收信用。已实证的默认路径风险是以主窗出现的股票集合筛历史context，未来成员可能改变较早截面输入；不据此改写既定特征宇宙或其他业务约定。
+`past_only_v1`已合入main，为显式opt-in的context成员规则，限定relative/seq60且不支持Dataset缓存；label-free路径要求此规则。监督默认仍为`legacy_future_live_v1`，以主窗出现的股票集合筛历史context，未来成员可能改变较早截面输入。显式past-only的限定工程验证不认证默认路径无泄漏、完整源PIT或真实训练完成，也不改写既定特征宇宙及其他业务约定。
 
 真实4col endpoint已获main接受683checks、PASS_WITH_SCOPE，覆盖407,764个prospective窗及完整贡献者说明；不是旧H525训练绑定、Dataset parity、整体PIT或实际Dataset消费信用。历史训练身份H525的training_binding仍UNKNOWN，唯一checkpoint候选保留；其关联五份metadata一致仅为声明一致，不是历史训练来源或逐位重训证明。未来preflight只为相应newrun建立信用，不回补H525历史binding，也不据此宣布已具备真实训练条件。
 
-该规划不改变LGDW停止决定或给其新增门禁，不重开固定四臂、旧网格或已否证择时。LGDW F3税后总收益为−10.5775%，该配置已停止。除已接收的窄源读取及合成GPU profile外，真实wide/labels/PreparedGeneration、fresh production共同初始化、真实数据监督/RL训练及学习型新账户均未执行；半年学习及策略经济PASS尚无信用。限定CODE、合成mini、endpoint及环境升级不自动授权这些操作，后续仍须绑定对应独立范围与授权。
+该规划不改变LGDW停止决定或给其新增门禁，不重开固定四臂、旧网格或已否证择时。LGDW F3账面总收益为−10.5775%，原结果为pretax=true、formal_actual=false，该配置已停止，未完成真实税后验收。真实wide双split构建及部分监督消费已有实际尝试，但共同初始化未完成；真实RL学习账户、半年学习及策略经济PASS尚无信用。限定CODE、合成mini、endpoint及环境升级不自动授权新运行，后续仍须绑定对应独立范围与授权。
 
 ## 1. 目标、边界与决策顺序
 
