@@ -34,6 +34,8 @@ from .tax_execution import (
     tax_cash_source,
 )
 from .tax_ledger.contracts import (
+    CAQuantityBinding,
+    CAQuantityFact,
     DayClose,
     DividendEvent,
     DividendReceipt,
@@ -43,6 +45,21 @@ from .tax_ledger.contracts import (
     stable_id,
     text,
 )
+from .tax_ledger.ledger import HoldingTaxLedger
+
+
+def quantity_actions(account, bindings, cutoff):
+    known = {identifier for b in bindings for identifier in (b.record_id, b.create_id, b.list_id)}
+    for b in bindings:
+        if b.known_asof > cutoff:
+            raise ValueError("quantity source knowledge not yet available")
+    for identifier, item in account.unlisted_entitlements.items():
+        b = next((b for b in bindings if b.create_id == identifier), None)
+        if b is None:
+            continue
+        if (item.event_id, item.instrument_id, item.listing_date) != (b.event_id, b.code, b.listing_date):
+            raise ValueError("authoritative entitlement binding mismatch")
+    return known
 
 
 @dataclass(frozen=True)
@@ -132,6 +149,7 @@ def _exposure(
     state: TaxExecutionState, context: CashPolicyContext,
     declarations: tuple[DividendDeclaration, ...], known_asof: datetime,
     guard_records: tuple[GuardRecordMapping, ...] = (), source_coverage_complete: bool | None = None,
+    quantity_bindings: tuple[CAQuantityBinding, ...] = (),
 ) -> tuple[int, set[str], bool]:
     amounts: dict[tuple[str, str, str], int] = {}
     issues = set(receipt_entitlement_issues(state.ledger))
@@ -144,12 +162,14 @@ def _exposure(
                      if identifier is not None}
     guard_actions, guard_issues = known_guard_actions(context.state, guard_records, context.trading_date)
     known_actions.update(guard_actions)
+    quantity_ids = quantity_actions(context.state, quantity_bindings, known_asof)
+    known_actions.update(quantity_ids)
     issues.update(guard_issues)
     unknown |= bool(guard_issues)
     if source_coverage_complete is False:
         issues.add("caller_ca_source_coverage_unknown")
         unknown = True
-    if context.state.unlisted_entitlements or set(context.state.processed_action_operations) - known_actions:
+    if set(context.state.unlisted_entitlements) - quantity_ids or set(context.state.processed_action_operations) - known_actions:
         issues.add("corporate_action_origin_or_coverage_unknown")
         unknown = True
     if any(code not in codes and shares for code, shares in context.state.positions.items()):
@@ -225,6 +245,7 @@ def plan_policy_cash(
     state: TaxExecutionState, context: CashPolicyContext, *,
     declarations: tuple[DividendDeclaration, ...] = (), known_asof: datetime,
     guard_records: tuple[GuardRecordMapping, ...] = (), source_coverage_complete: bool | None = None,
+    quantity_bindings: tuple[CAQuantityBinding, ...] = (),
 ) -> PolicyCashPlan:
     """Plan without advancing facts or processed IDs; source availability is caller asserted.
 
@@ -259,7 +280,7 @@ def plan_policy_cash(
         state = reconcile_tax_cash_journal(state, candidate, as_of=context.trading_date, reserve_upper_cents=None)
     if any(type(guard) is not GuardRecordMapping or guard.account_id != account_id for guard in guard_records):
         raise ValueError("guard record outside explicitly bound account")
-    potential, issues, unknown = _exposure(state, context, declarations, known_asof, guard_records, source_coverage_complete)
+    potential, issues, unknown = _exposure(state, context, declarations, known_asof, guard_records, source_coverage_complete, quantity_bindings)
     operations: list[CashOperation] = []
     failures: set[str] = set()
     attempt = sum(record.operation.owner == OWNER for record in candidate.cash_book.ledger.values())
@@ -363,6 +384,7 @@ class StatutoryTaxCashPolicy:
         next_execution_day: Callable[[date], date],
         guard_records: tuple[GuardRecordMapping, ...] = (), source_coverage_id: str | None = None,
         ca_source_complete: bool | None = None, quantity_source_complete: bool | None = None,
+        quantity_bindings: tuple[CAQuantityBinding, ...] = (),
     ) -> None:
         calendar_binding_for(state)
         if {opening.account_id for opening in state.ledger.openings} != {account_id}:
@@ -407,6 +429,13 @@ class StatutoryTaxCashPolicy:
         self.source_coverage_id = source_coverage_id
         self.ca_source_complete = ca_source_complete
         self.quantity_source_complete = quantity_source_complete
+        self.quantity_bindings = tuple(quantity_bindings)
+        if any(type(b) is not CAQuantityBinding for b in self.quantity_bindings):
+            raise ValueError("explicit immutable quantity bindings required")
+        ids = [identifier for b in self.quantity_bindings for identifier in (b.record_id, b.create_id, b.list_id)]
+        if (any(type(b) is not CAQuantityBinding or (b.account_id, b.code) not in {(account_id, code) for code in codes}
+                for b in self.quantity_bindings) or len(ids) != len(set(ids)) or set(ids) & (set(identifiers) | set(guard_ids))):
+            raise ValueError("quantity binding scope or operation identity conflict")
         self._receivables: dict[str, CashReceivable] = {}
         self._observer_active = False
         self._pending_close: date | None = None
@@ -439,7 +468,7 @@ class StatutoryTaxCashPolicy:
         clock = self._phase_cutoff(context)
         complete = None if self.source_coverage_id is None else (self.ca_source_complete is True and self.quantity_source_complete is True)
         options: dict[str, Any] = {"declarations": self.declarations, "known_asof": clock, "guard_records": self.guard_records,
-                                   "source_coverage_complete": complete}
+                                   "source_coverage_complete": complete, "quantity_bindings": self.quantity_bindings}
         plan = plan_policy_cash(state, context, **options)
         view = reconcile_tax_cash_journal(state, context.state, as_of=context.trading_date,
                                           reserve_upper_cents=plan.reserve_upper_cents, issues=plan.issues)
@@ -450,12 +479,54 @@ class StatutoryTaxCashPolicy:
         self._observer_active = True
         self._capture_receivables(update.pre_state)
         self._capture_receivables(update.post_state)
+        self._state = self._quantity_feedback(self._state, update.post_state, update.trading_date)
         if self._pending_close == update.trading_date and update.phase.value == "snapshot":
             context = CashPolicyContext(update.post_state, CashPhase.AFTER_ALL_FILLS_AND_TERMINAL_ACTIONS,
                                         update.trading_date, phase_event_id=update.event_id)
             view, _ = self._local_view(self._state, context)
             self._state = view
             self._pending_close = None
+
+    def _quantity_feedback(self, state, account, on):
+        if not self.quantity_bindings:
+            return state
+        binding = calendar_binding_for(state)
+        ledger = HoldingTaxLedger(state.ledger.as_of_date, calendar_binding=binding)
+        if binding is None:
+            ledger.restore(state.ledger)
+        else:
+            ledger.restore_v2(state.ledger, expected_calendar_binding=binding)
+        for b in self.quantity_bindings:
+            facts = [f for f in ledger.snapshot().ca_facts if f.binding == b]
+            for stage, identifier in (("record", b.record_id), ("create", b.create_id), ("list", b.list_id)):
+                if identifier not in account.processed_action_operations or any(f.stage == stage for f in facts):
+                    continue
+                if stage == "record":
+                    if not state.ledger.closes or state.ledger.closes[-1].settlement_date != on:
+                        continue
+                    raw = account.record_positions[identifier]
+                    parents = tuple(lot for lot in ledger.snapshot().lots if lot.code == b.code and lot.remaining_shares)
+                else:
+                    record = next((f for f in facts if f.stage == "record"), None)
+                    if record is None:
+                        raise ValueError("core quantity preceded parent-lot capture")
+                    parents = record.parent_lots
+                    if stage == "create":
+                        item = account.unlisted_entitlements.get(identifier)
+                        if item is None or (item.event_id, item.instrument_id, item.listing_date) != (b.event_id, b.code, b.listing_date):
+                            raise ValueError("event-keyed core entitlement observation missing")
+                        raw = item.shares
+                    else:
+                        created = next((f for f in facts if f.stage == "create"), None)
+                        if created is None or b.create_id in account.unlisted_entitlements:
+                            raise ValueError("listing lacks observed entitlement consumption")
+                        raw = created.shares
+                if type(raw) not in (int, float) or raw != int(raw) or raw < 0:
+                    raise ValueError("fractional or invalid authoritative quantity")
+                fact = CAQuantityFact(b, stage, on, int(raw), parents)
+                ledger.add_ca_fact(fact)
+                facts.append(fact)
+        return replace(state, ledger=ledger.snapshot())
 
     def _register_declarations(self, state: TaxExecutionState, context: CashPolicyContext) -> TaxExecutionState:
         clock = self._phase_cutoff(context)
@@ -508,7 +579,7 @@ class StatutoryTaxCashPolicy:
         if not self._observer_active:
             raise ValueError("tax policy requires authoritative observer feedback; attach it as observer")
         self._capture_receivables(context.state)
-        candidate = self._register_declarations(self._state, context)
+        candidate = self._register_declarations(self._quantity_feedback(self._state, context.state, context.trading_date), context)
         if context.phase == CashPhase.AFTER_ORDER:
             clock = self._phase_cutoff(context)
             for trade in context.trades:
@@ -533,7 +604,9 @@ class StatutoryTaxCashPolicy:
                                if identifier is not None}
             guard_actions, guard_issues = known_guard_actions(context.state, self.guard_records, context.trading_date)
             visible_actions.update(guard_actions)
-            ca_complete = not context.state.unlisted_entitlements and not (
+            quantity_ids = quantity_actions(context.state, self.quantity_bindings, self._phase_cutoff(context))
+            visible_actions.update(quantity_ids)
+            ca_complete = not (set(context.state.unlisted_entitlements) - quantity_ids) and not (
                 set(context.state.processed_action_operations) - visible_actions
             ) and not guard_issues
             if self.source_coverage_id is not None:
@@ -550,6 +623,7 @@ class StatutoryTaxCashPolicy:
                                context.trading_date, tuple(coverage))
             candidate = advance_tax(candidate, closing, as_of=context.trading_date,
                                     next_execution_day=self.next_execution_day(context.trading_date))
+            candidate = self._quantity_feedback(candidate, context.state, context.trading_date)
             self._pending_close = context.trading_date
         else:
             raise ValueError("unsupported cash feedback phase")

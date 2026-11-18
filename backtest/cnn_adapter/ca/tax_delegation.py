@@ -12,13 +12,15 @@ from backtest_core.contracts.account_actions import (
     CashPayment,
     CorporateActionOperation,
     CreateCashReceivable,
+    CreateShareEntitlement,
+    ListShareEntitlement,
     RecordPosition,
 )
 from backtest_core.contracts.execution_feedback import ExecutionUpdate
 
 from ..tax_cash_policy import GuardRecordMapping, StatutoryTaxCashPolicy
 from ..tax_execution import receipt_amount_matches_entitlement
-from ..tax_ledger.contracts import text
+from ..tax_ledger.contracts import CAQuantityBinding, text
 from .corporate_action_context import CorporateActionContext
 from .corporate_action_snapshot_loader import CorporateActionSnapshot, descriptor_from_row
 from .corporate_actions import CorporateActionEvent, CorporateActionProvider
@@ -56,6 +58,7 @@ class TaxDelegationPlan:
     files: tuple[tuple[str, str], ...]
     manifest_sha256: str
     metadata_json: str
+    quantity_bindings: tuple[CAQuantityBinding, ...] = ()
 
     @property
     def snapshot(self) -> CorporateActionSnapshot:
@@ -69,6 +72,7 @@ class TaxDelegationPlan:
 
 def build_tax_delegation_plan(
     snapshot: CorporateActionSnapshot, *, scope: BindingScope, source_facts: Sequence[CashSourceFact],
+    quantity_bindings: Sequence[CAQuantityBinding] = (),
 ) -> TaxDelegationPlan:
     if type(snapshot) is not CorporateActionSnapshot or type(scope) is not BindingScope:
         raise TypeError("exact public snapshot and binding scope required")
@@ -87,9 +91,29 @@ def build_tax_delegation_plan(
                                     stream=ActionStream(scope, tuple(candidates)))
     prototype = CorporateActionContext(snapshot, period_id=scope.period_id, reset_anchor=scope.window_start, empty_reset=True)
     operations = [op for op in candidates if op.event_id in binding.covered_event_ids]
+    quantities = tuple(quantity_bindings)
+    if len({q.event_id for q in quantities}) != len(quantities):
+        raise ValueError("duplicate quantity event binding")
+    for q in quantities:
+        if type(q) is not CAQuantityBinding:
+            raise ValueError("explicit immutable quantity source binding required")
+        q.__post_init__()
+        item = next((item for item in snapshot.descriptors if item.event_id == q.event_id), None)
+        e = None if item is None else item.event
+        if (item is None or e is None or e.kind != "capitalization" or e.gross_cash_per_share != 0 or not e.share_ratio
+                or (q.account_id, q.code, q.file_sha256, q.row_sha256) != (scope.account_id, item.instrument_id, item.file_sha256, item.raw_row.get("_row_hash"))
+                or (q.record_date, q.effect_date, q.listing_date) != (e.record_date, e.ex_date, e.listing_date)
+                or not scope.window_start <= q.record_date < q.effect_date <= q.listing_date <= scope.window_end):
+            raise ValueError("quantity source/event/window binding mismatch")
+        record = prototype.guard_record_operation(item)
+        created = prototype._ex_actions(item, q.effect_date)
+        listed = ListShareEntitlement(f"{scope.period_id}:{q.event_id}:share-list:{q.listing_date}", q.event_id, q.listing_date)
+        if record is None or len(created) != 1 or (record.operation_id, created[0].operation_id, listed.operation_id) != (q.record_id, q.create_id, q.list_id):
+            raise ValueError("quantity operation identities differ from the unique CA context")
+        operations.extend((record, *created, listed))
     guards = []
     for item in snapshot.descriptors:
-        if item.event_id in binding.covered_event_ids:
+        if item.event_id in binding.covered_event_ids or item.event_id in {q.event_id for q in quantities}:
             continue
         record = prototype.guard_record_operation(item)
         if record is not None and not scope.window_start <= record.effective_date <= scope.window_end:
@@ -103,7 +127,7 @@ def build_tax_delegation_plan(
     return TaxDelegationPlan(scope, binding, tuple(operations), tuple(guards), tuple(source_facts), rows,
                              tuple(None if item.event is None else replace(item.event) for item in snapshot.descriptors),
                              tuple(sorted(snapshot.file_sha256.items())), snapshot.manifest_sha256,
-                             json.dumps(dict(snapshot.metadata), sort_keys=True))
+                             json.dumps(dict(snapshot.metadata), sort_keys=True), quantities)
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,7 +162,7 @@ class CashTaxDelegation:
             raise ValueError("policy attachment is exact and single-use")
         if policy.account_id != self.plan.scope.account_id or policy.declarations != self.plan.binding.declarations:
             raise ValueError("attached policy declarations/account do not match binder")
-        if policy.guard_records != self.plan.guard_records:
+        if policy.guard_records != self.plan.guard_records or policy.quantity_bindings != self.plan.quantity_bindings:
             raise ValueError("attached policy guard record/source mapping mismatch")
         self._policy = policy
 
@@ -161,6 +185,13 @@ class CashTaxDelegation:
                      if isinstance(operation, RecordPosition) and operation.event_id == item.event_id), None)
 
     def decision(self, item, account: AccountState, update: ExecutionUpdate) -> DelegationDecision:
+        q = next((q for q in self.plan.quantity_bindings if q.event_id == item.event_id), None)
+        if q is not None:
+            if (self._policy is None or self._policy.quantity_bindings != self.plan.quantity_bindings
+                    or self._last_update is not update or self._cutoff is None or q.known_asof > self._cutoff
+                    or (item.instrument_id, item.file_sha256, item.raw_row.get("_row_hash")) != (q.code, q.file_sha256, q.row_sha256)):
+                return DelegationDecision("UNRESOLVED", ("quantity_attachment_source_or_clock_mismatch",))
+            return DelegationDecision("DELEGATED_FULL_CASH")
         if self._policy is None or self._policy.declarations != self.plan.binding.declarations or self._policy.guard_records != self.plan.guard_records:
             return DelegationDecision("UNRESOLVED", ("policy_attachment_missing_or_changed",))
         bound = next((event for event in self.plan.binding.events if event.event_id == item.event_id), None)
@@ -182,6 +213,8 @@ class CashTaxDelegation:
         return DelegationDecision("DELEGATED_FULL_CASH")
 
     def unresolved_position_exposure(self, item, update: ExecutionUpdate) -> bool:
+        if any(q.event_id == item.event_id for q in self.plan.quantity_bindings):
+            return False
         bound = next(event for event in self.plan.binding.events if event.event_id == item.event_id)
         if bound.full_event_covered:
             return False
@@ -254,6 +287,9 @@ class CashTaxDelegation:
             if quantity == 0:
                 continue
             context._validate_positive(item, quantity)
+            if isinstance(operation, (CreateShareEntitlement, ListShareEntitlement)):
+                if not any(q.event_id == item.event_id for q in self.plan.quantity_bindings):
+                    raise ValueError("quantity operation lacks explicit frozen binding")
             if isinstance(operation, CashPayment) and not self._payment_has_receivable(context, item, operation, operations, quantity):
                 context._issue(item, "missing_cash_ex")
             operations.append(operation)

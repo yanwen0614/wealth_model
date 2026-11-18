@@ -3,7 +3,7 @@
 import json
 import re
 from dataclasses import dataclass, fields
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from hashlib import sha256
 
@@ -365,6 +365,7 @@ class LedgerSnapshot:
     coverage: tuple[CoverageResult, ...] = ()
     schema: str = SCHEMA_VERSION
     formal_actual: bool = False
+    ca_facts: tuple["CAQuantityFact", ...] = ()
 
     def __post_init__(self) -> None:
         day(self.as_of_date, "as_of_date")
@@ -376,11 +377,13 @@ class LedgerSnapshot:
                  "disposals", "allocations", "obligations", "coverage")
         for name, kind in zip(names, kinds, strict=True):
             checked_tuple(self, name, kind)
+        checked_tuple(self, "ca_facts", CAQuantityFact)
 
 
 type LedgerRecord = (
     TaxLot | OpeningPosition | FillFact | DividendEvent | DividendReceipt | PositionCoverage
     | DayClose | Disposal | DividendAllocation | TaxObligation | CoverageResult | LedgerSnapshot | CalendarBinding
+    | CAQuantityBinding | CAQuantityFact
 )
 
 
@@ -395,11 +398,14 @@ def wire(value: object) -> object:
     if type(value).__name__ in RECORD_TYPES and type(value) is RECORD_TYPES[type(value).__name__]:
         return {"type": type(value).__name__, **{
             field.name: wire(getattr(value, field.name)) for field in fields(value)
+            if field.name != "ca_facts" or getattr(value, field.name)
         }}
     if isinstance(value, Decimal):
         return {"decimal": decimal_wire(value)}
     if type(value) is date:
         return {"date": value.isoformat()}
+    if type(value) is datetime:
+        return {"datetime": value.isoformat()}
     if isinstance(value, tuple):
         return [wire(item) for item in value]
     if value is None or type(value) in (str, int, bool):
@@ -447,3 +453,81 @@ class LedgerSnapshotV2(LedgerSnapshot):
 
 
 RECORD_TYPES.update(CalendarBinding=CalendarBinding, LedgerSnapshotV2=LedgerSnapshotV2)
+
+
+@dataclass(frozen=True, slots=True)
+class CAQuantityBinding:
+    account_id: str
+    code: str
+    event_id: str
+    source_id: str
+    record_id: str
+    create_id: str
+    list_id: str
+    record_date: date
+    effect_date: date
+    listing_date: date
+    known_asof: datetime
+    tax_class: str
+    capital_source: str
+    tax_basis_rule: str
+    age_rule: str
+    fractional_rule: str
+    allocation_rule: str
+    file_sha256: str
+    row_sha256: str
+    implementation_confirmed: bool
+    version: str = "ca_quantity_binding_v1"
+
+    def __post_init__(self) -> None:
+        for name in ("account_id", "code", "event_id", "source_id", "record_id", "create_id", "list_id", "file_sha256", "row_sha256"):
+            text(getattr(self, name), name)
+        for name in ("record_date", "effect_date", "listing_date"):
+            day(getattr(self, name), name)
+        if not self.record_date < self.effect_date <= self.listing_date or len({self.record_id, self.create_id, self.list_id}) != 3:
+            raise ValueError("quantity stage dates/identities invalid")
+        if type(self.known_asof) is not datetime or self.known_asof.utcoffset() is None:
+            raise ValueError("quantity knowledge requires an aware source clock")
+        if self.implementation_confirmed is not True:
+            raise ValueError("quantity implementation confirmation unknown")
+        rules = (self.tax_class, self.capital_source, self.tax_basis_rule, self.age_rule, self.fractional_rule, self.allocation_rule)
+        if rules != ("exempt_capitalization", "share_premium", "exempt_no_tax_basis", "inherit_parent", "reject_noninteger", "single_parent_only") or self.version != "ca_quantity_binding_v1":
+            raise ValueError("unsupported or unknown quantity tax/age/fractional rules")
+
+    @property
+    def digest(self) -> str:
+        return stable_id("ca_quantity_binding", canonical(self))
+
+
+@dataclass(frozen=True, slots=True)
+class CAQuantityFact:
+    binding: CAQuantityBinding
+    stage: str
+    settlement_date: date
+    shares: int
+    parent_lots: tuple[TaxLot, ...]
+
+    def __post_init__(self) -> None:
+        if type(self.binding) is not CAQuantityBinding or self.stage not in ("record", "create", "list"):
+            raise ValueError("explicit quantity binding and stage required")
+        self.binding.__post_init__()
+        expected = {"record": self.binding.record_date, "create": self.binding.effect_date, "list": self.binding.listing_date}
+        if type(self.settlement_date) is not date or self.settlement_date != expected[self.stage]:
+            raise ValueError("quantity stage date mismatch")
+        quantity(self.shares)
+        checked_tuple(self, "parent_lots", TaxLot)
+
+    @property
+    def account_id(self) -> str:
+        return self.binding.account_id
+
+    @property
+    def code(self) -> str:
+        return self.binding.code
+
+    @property
+    def fact_id(self) -> str:
+        return getattr(self.binding, {"record": "record_id", "create": "create_id", "list": "list_id"}[self.stage])
+
+
+RECORD_TYPES.update(CAQuantityBinding=CAQuantityBinding, CAQuantityFact=CAQuantityFact)

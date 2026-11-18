@@ -13,7 +13,7 @@ from .ca.tax_binding import BindingScope, CashSourceFact
 from .ca.tax_delegation import CashTaxDelegation, SourceCoverage, build_tax_delegation_plan, execution_calendar_sha256
 from .execution_ledger import CompositeObserver
 from .tax_cash_policy import StatutoryTaxCashPolicy, calendar_binding_for, run_tax_account_backtest
-from .tax_ledger.contracts import CalendarBinding
+from .tax_ledger.contracts import CalendarBinding, CAQuantityBinding
 
 if TYPE_CHECKING:
     from .portfolio_market_binding import BoundEpisodeMarket
@@ -65,7 +65,8 @@ def run_statutory_ca_backtest(
     expected_calendar_sha256: str, observer_cutoff: Callable[[ExecutionUpdate], datetime], observer_clock_source: str,
     execution_config: ExecutionConfig, portfolio_config: PortfolioConfig, cost_config: CostConfig,
     observers: Sequence[object] = (), calendar_binding: CalendarBinding | None = None,
-    market_binding: "BoundEpisodeMarket | None" = None, **kwargs: Any,
+    market_binding: "BoundEpisodeMarket | None" = None,
+    quantity_bindings: Sequence[CAQuantityBinding] = (), **kwargs: Any,
 ):
     """No buffer or old adapter hook; coverage/PIT authenticity remains a caller assertion."""
     policy_binding = calendar_binding_for(policy.tax_state)
@@ -131,7 +132,7 @@ def run_statutory_ca_backtest(
                       run_id=binding.run_id, model_id="portfolio-market-binding", signal_dates=binding.decision_dates,
                       evaluation_end=binding.main_end, cost_config_resolver=binding.cost_resolver,
                       quantity_rule_resolver=resolve)
-    plan = build_tax_delegation_plan(snapshot, scope=binding_scope, source_facts=source_facts)
+    plan = build_tax_delegation_plan(snapshot, scope=binding_scope, source_facts=source_facts, quantity_bindings=quantity_bindings)
     if {item.instrument_id for item in snapshot.descriptors} - {opening.code for opening in policy.tax_state.ledger.openings}:
         raise ValueError("CA snapshot contains codes outside declared tax opening scope")
     if any(days[0] <= op.effective_date <= days[-1] and op.effective_date not in days for op in plan.operations):
@@ -153,7 +154,7 @@ def run_statutory_ca_backtest(
     if bound_rules is not None:
         from .portfolio_market_binding import _bound_quantity_provenance
         result = replace(result, provenance={**result.provenance, **_bound_quantity_provenance(bound_rules)})
-    return replace(result, provenance={**result.provenance, "ca_tax_scope": "delegated_full_cash_identity_only",
+    return replace(result, provenance={**result.provenance, "ca_tax_scope": "delegated_quantity_v1" if plan.quantity_bindings else "delegated_full_cash_identity_only",
                                       "ca_source_coverage": source_coverage.source_id, "source_completeness": "caller_claim_only",
                                       "execution_calendar_sha256": expected_calendar_sha256,
                                       "occupancy_peak": str(max((len(row.codes) for row in audit.records), default=0)),
