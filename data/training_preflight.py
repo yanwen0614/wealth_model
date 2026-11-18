@@ -40,6 +40,7 @@ from data.source_inventory import (
     SourceInventory,
     build_source_inventory,
     config_snapshot,
+    current_rss,
     open_source,
     own_array,
     peak_rss,
@@ -335,8 +336,8 @@ def _owned_store(prepared: PreparedGeneration) -> PreparedGeneration:
 
 
 def _rss_bytes() -> int:
-    """Measured process peak, not a hard proof of planned future memory use."""
-    return peak_rss()
+    """Current resident working set for projecting the next stage."""
+    return current_rss()
 
 
 def _budget(plan: BuildPlan) -> int:
@@ -346,7 +347,7 @@ def _budget(plan: BuildPlan) -> int:
         raise ValueError("predicted RSS exceeds build limits")
     if plan.estimated_artifact_bytes is not None and plan.estimated_artifact_bytes > plan.limits.max_artifact_bytes:
         raise ValueError("predicted artifacts exceed build limits")
-    peak = _rss_bytes()
+    peak = peak_rss()
     if peak > plan.limits.max_peak_bytes:
         raise ValueError("actual RSS exceeds build limits")
     return peak

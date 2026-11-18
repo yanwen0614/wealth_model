@@ -22,7 +22,13 @@ from config.defaults import make_default_config
 from data.bound_loader import BoundDataLoader, LoaderSpec, make_bound_loader, make_bound_supervision
 from data.dataset import ParquetDataConfig
 from data.reader import LEGACY_CONTEXT_MEMBERSHIP, PAST_ONLY_CONTEXT_MEMBERSHIP
-from data.source_inventory import InventoryLimits, build_source_inventory, explicit, peak_rss, plan_source_inventory
+from data.source_inventory import (
+    InventoryLimits,
+    build_source_inventory,
+    explicit,
+    plan_source_inventory,
+    process_memory_usage,
+)
 from data.training_binding import SplitBounds
 from data.training_preflight import (
     BoundDataset,
@@ -211,7 +217,10 @@ class PhaseLedger:
         self.save()
 
     def save(self):
-        self.report.update(logical_io_bytes=self.logical_io,peak_rss_bytes=peak_rss(),
+        usage = process_memory_usage()
+        self.report.update(logical_io_bytes=self.logical_io,peak_rss_bytes=usage.peak_working_set_bytes,
+                           current_working_set_bytes=usage.current_working_set_bytes,
+                           memory_measurement=usage.measurement,
                            elapsed_seconds=time.monotonic()-self.started)
         temporary = self.root/"bound_initialization.pending"
         temporary.write_text(json.dumps(self.report,indent=2,allow_nan=False),encoding="utf-8")
@@ -223,7 +232,7 @@ class PhaseLedger:
 
     def check(self, *, reserve_rss=0, reserve_artifact=0, reserve_io=0):
         b = self.spec.budget
-        if peak_rss()+reserve_rss > b.max_peak_bytes:
+        if process_memory_usage().peak_working_set_bytes+reserve_rss > b.max_peak_bytes:
             raise ValueError("initialization RSS budget/reservation exceeded")
         if self.logical_io+reserve_io > b.max_logical_io_bytes:
             raise ValueError("initialization cumulative logical IO budget exceeded")
@@ -240,7 +249,11 @@ class PhaseLedger:
 
     @contextmanager
     def phase(self, name: str):
-        record: dict[str, Any] = {"name":name,"status":"running","native_exit":"UNKNOWN"}
+        usage = process_memory_usage()
+        record: dict[str, Any] = {"name":name,"status":"running","native_exit":"UNKNOWN",
+            "start_current_working_set_bytes":usage.current_working_set_bytes,
+            "start_peak_working_set_bytes":usage.peak_working_set_bytes,
+            "memory_measurement":usage.measurement}
         self.report["phases"].append(record)
         self.save()
         start = time.monotonic()
@@ -257,7 +270,10 @@ class PhaseLedger:
             self.report.update(status="partial",completed=False)
             raise
         finally:
-            record.update(seconds=time.monotonic()-start,process_peak_rss_bytes=peak_rss())
+            usage = process_memory_usage()
+            record.update(seconds=time.monotonic()-start,
+                          end_current_working_set_bytes=usage.current_working_set_bytes,
+                          end_peak_working_set_bytes=usage.peak_working_set_bytes)
             self.save()
 
 
@@ -321,7 +337,10 @@ class DeviceObserver:
             self.ledger.report.update(status="partial",completed=False)
             raise
         finally:
-            record.update(elapsed_seconds=time.monotonic()-self.ledger.started,process_peak_rss_bytes=peak_rss())
+            usage = process_memory_usage()
+            record.update(elapsed_seconds=time.monotonic()-self.ledger.started,
+                          process_peak_rss_bytes=usage.peak_working_set_bytes,
+                          current_working_set_bytes=usage.current_working_set_bytes)
             self.ledger.save()
 
 
@@ -367,7 +386,8 @@ def _build_role(spec: BoundRunSpec, ledger: PhaseLedger, role: str) -> PreparedG
         inventory = build_source_inventory(plan,inventory_ref=ledger.root/("inventory_"+role))
         observed = json.loads(inventory.report_json)
         ledger.charge(observed["logical_read_bytes"])
-        phase.update(inventory_digest=inventory.digest,selected_rows=inventory.row_count,measurements=observed)
+        phase.update(inventory_digest=inventory.digest,selected_rows=inventory.row_count,
+                     inventory_owned_bytes=inventory.owned_bytes,measurements=observed)
     with ledger.phase("wide_plan_"+role) as phase:
         remaining = b.max_logical_io_bytes-ledger.logical_io
         wide_limits = BuildLimits(min(b.wide_io_bytes,remaining),peak_limit,
@@ -381,7 +401,8 @@ def _build_role(spec: BoundRunSpec, ledger: PhaseLedger, role: str) -> PreparedG
              full_source_sha256=False,metadata_io_limit=min(remaining,b.metadata_io_bytes))
         ledger.charge(wide.metadata_planning_bytes)
         phase.update(estimated_peak_bytes=wide.estimated_peak_bytes,estimated_artifact_bytes=wide.estimated_artifact_bytes,
-                     memory_estimates=dict(wide.memory_components),metadata_logical_bytes=wide.metadata_planning_bytes)
+                     inventory_owned_bytes=inventory.owned_bytes,memory_estimates=dict(wide.memory_components),
+                     metadata_logical_bytes=wide.metadata_planning_bytes)
         expected_io = sum(p.compressed_bytes for p in wide.passes)-wide.metadata_planning_bytes
         checkpoint = 0 if spec.build_only else b.checkpoint_reserve_bytes
         assert wide.estimated_artifact_bytes is not None
@@ -397,7 +418,9 @@ def _build_role(spec: BoundRunSpec, ledger: PhaseLedger, role: str) -> PreparedG
         owned = sum(len(a.data) for _,a in prepared.store)
         owned += sum(len(a.data) for _,a in prepared.bundle.index.arrays+prepared.bundle.contributors.arrays)
         phase.update(generation_digest=prepared.generation_digest,bundle_digest=prepared.bundle.digest,
-                     owned_payload_bytes=owned,wide_measurements=report["projection_io"],resume="unsupported")
+                     owned_payload_bytes=owned,inventory_owned_bytes=inventory.owned_bytes,
+                     live_owned_bytes=owned+inventory.owned_bytes,
+                     wide_measurements=report["projection_io"],resume="unsupported")
     return prepared
 
 

@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import sys
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, is_dataclass, replace
 from math import prod
@@ -177,6 +178,45 @@ class LogicalReader(io.RawIOBase):
         super().close()
 
 
+@dataclass(frozen=True)
+class ProcessMemoryUsage:
+    current_working_set_bytes: int
+    peak_working_set_bytes: int
+    measurement: str
+
+
+def process_memory_usage() -> ProcessMemoryUsage:
+    """Return distinct current/peak resident measurements or fail explicitly."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD),
+                        *((name, ctypes.c_size_t) for name in (
+                            "peak", "working", "paged_peak", "paged", "nonpaged_peak",
+                            "nonpaged", "pagefile", "pagefile_peak"))]
+        counters = Counters()
+        counters.cb = ctypes.sizeof(counters)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        api = ctypes.WinDLL("psapi", use_last_error=True)
+        api.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        if not api.GetProcessMemoryInfo(kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+            raise OSError("current/peak working-set measurement unavailable")
+        return ProcessMemoryUsage(int(counters.working), int(counters.peak),
+                                  "windows_PROCESS_MEMORY_COUNTERS_working_and_peak")
+    if sys.platform.startswith("linux"):
+        statm = Path("/proc/self/statm").read_text(encoding="ascii").split()
+        if len(statm) < 2:
+            raise OSError("Linux current working-set measurement unavailable")
+        import resource
+        current = int(statm[1]) * int(os.sysconf("SC_PAGE_SIZE"))
+        peak = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * 1024
+        return ProcessMemoryUsage(current, peak, "linux_proc_statm_resident_and_ru_maxrss")
+    raise NotImplementedError(f"current working-set measurement unsupported on {sys.platform}")
+
+
 def peak_rss() -> int:
     if os.name == "nt":
         import ctypes
@@ -198,6 +238,11 @@ def peak_rss() -> int:
         return int(counters.peak)
     import resource
     return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)*1024
+
+
+def current_rss() -> int:
+    """Return current resident working set; never substitute lifetime peak."""
+    return process_memory_usage().current_working_set_bytes
 
 
 def source_identity(path: Path, stream: LogicalReader, pf: pq.ParquetFile) -> str:
