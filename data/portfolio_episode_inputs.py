@@ -292,19 +292,22 @@ def freeze_episode_rows(frame: pd.DataFrame, projection_identity: ProjectionIden
     scaler = RelativeScaler(raw, add_mask=True)
     cs_cols = ["cs_"+column for column in cs]
     columns = tuple([*scaler.feature_cols_out, *cs_cols, *mkt])
-    codes, offsets, arrays = [], [0], []
+    codes, offsets = [], [0]
+    features = np.empty((len(cooked), 80), dtype="<f4")
     for code, group in cooked.groupby("code", sort=True):
         values = transform_relative_group(str(code), group, raw, scaler, cs_cols, mkt)
         if values.dtype != np.dtype("float32") or values.shape != (len(group), 80) or not np.isfinite(values).all():
             raise ValueError("relative F80 transform must be finite float32")
         codes.append(str(code))
         offsets.append(offsets[-1]+len(group))
-        arrays.append(values)
+        features[offsets[-2]:offsets[-1]] = values
+    if offsets[-1] != len(cooked):
+        raise ValueError("relative F80 groups must cover cooked rows")
     rows = _Rows(tuple(codes), tuple(offsets),
                  cooked["kline_time"].to_numpy(dtype="datetime64[D]").astype("<M8[D]").tobytes(),
                  cooked["_source_row"].to_numpy(dtype="int64").astype("<i8").tobytes(),
                  cooked["_transform_context"].to_numpy(dtype="bool").tobytes(),
-                 np.concatenate(arrays).astype("<f4", copy=False).tobytes())
+                 features.tobytes())
     schema_digest = _hash_identity({"columns": columns, "dtype": "<f4", "seq_len": 60})
     preprocessing_digest = _hash_identity({
         "contract": "relative_f80_episode_rows_v1", "relative": scaler.transform_config_digest(),
