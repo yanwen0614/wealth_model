@@ -79,6 +79,10 @@ class E1RunSpec:
             if type(authorization) is not dict or set(authorization) != {
                     "path", "sha256", "authorization_id", "run_spec_sha256"}:
                 raise ValueError("explicit pinned main authorization fields required")
+            if (type(authorization["path"]) is not str or not authorization["path"].strip()
+                    or type(authorization["authorization_id"]) is not str
+                    or not authorization["authorization_id"].strip()):
+                raise ValueError("authorization path and id must be explicit nonempty strings")
             for key in ("sha256", "run_spec_sha256"):
                 digest = authorization[key]
                 if type(digest) is not str or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
@@ -139,20 +143,61 @@ class E1RunSpec:
 def load_run_spec(path: str | Path) -> E1RunSpec:
     """Read only the small explicit run contract; source/checkpoint are untouched."""
     value = json.loads(Path(path).read_text(encoding="utf-8"))
+    return _run_spec_from_value(value)
+
+
+def _run_spec_from_value(value: Any) -> E1RunSpec:
     if type(value) is not dict or set(value) - set(E1RunSpec.__dataclass_fields__):
         raise ValueError("run spec contains unsupported top-level fields")
     return E1RunSpec(**value)
 
 
+def _authoritative_run_spec(file_spec: E1RunSpec, supplied_spec: E1RunSpec) -> E1RunSpec:
+    if file_spec != supplied_spec:
+        raise ValueError("supplied spec object differs from the validated run-spec file")
+    return file_spec
+
+
 def run_spec_authorization_digest(path: str | Path) -> str:
-    """Hash canonical run inputs while excluding the self-referential digest field."""
+    """Hash business inputs while excluding both circular authorization hashes."""
     value = json.loads(Path(path).read_text(encoding="utf-8"))
-    authorization = value.get("runtime", {}).get("authorization")
-    if type(authorization) is not dict:
+    return _run_spec_authorization_digest_value(value)
+
+
+def _run_spec_authorization_digest_value(value: Any) -> str:
+    if type(value) is not dict:
+        raise ValueError("run spec must be an explicit JSON object")
+    runtime = value.get("runtime")
+    authorization = runtime.get("authorization") if type(runtime) is dict else None
+    if type(authorization) is not dict or set(authorization) != {
+            "path", "sha256", "authorization_id", "run_spec_sha256"}:
+        raise ValueError("run spec authorization fields must be explicit and exact")
+    if (type(authorization["path"]) is not str or not authorization["path"].strip()
+            or type(authorization["authorization_id"]) is not str
+            or not authorization["authorization_id"].strip()):
         raise ValueError("run spec is missing its explicit authorization object")
-    authorization["run_spec_sha256"] = None
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    for key in ("sha256", "run_spec_sha256"):
+        digest = authorization[key]
+        if digest is not None and (type(digest) is not str or len(digest) != 64
+                                   or any(char not in "0123456789abcdef" for char in digest)):
+            raise ValueError(f"authorization {key} must be lowercase SHA256 or null during assembly")
+    canonical = dict(value)
+    canonical_runtime = dict(runtime)
+    canonical_authorization = dict(authorization)
+    canonical_authorization["sha256"] = None
+    canonical_authorization["run_spec_sha256"] = None
+    canonical_runtime["authorization"] = canonical_authorization
+    canonical["runtime"] = canonical_runtime
+    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def require_authorization_spec_binding(grant: Mapping[str, Any], computed_digest: str,
+                                       declared_digest: str) -> None:
+    """Require both the spec declaration and the unchanged GO to bind this input digest."""
+    if (type(grant) is not dict or grant.get("run_spec_sha256") != computed_digest
+            or declared_digest != computed_digest):
+        raise ValueError("main authorization does not bind this exact run-spec digest")
 
 
 def load_common_encoder(spec: E1RunSpec) -> tuple[Any, dict[str, Any]]:
@@ -411,22 +456,27 @@ def assemble_tax_account(runtime: dict[str, Any], account: dict[str, Any], marke
 
 def execute_run_spec(spec: E1RunSpec, *, spec_path: str | Path) -> dict[str, Any]:
     """Authorize, assemble and execute the fixed F3 A/B/C protocol from JSON assets."""
+    spec_value = json.loads(Path(spec_path).read_text(encoding="utf-8"))
+    file_spec = _run_spec_from_value(spec_value)
+    spec = _authoritative_run_spec(file_spec, spec)
     if spec.runtime is None or spec.model_config is None:
         raise ValueError("execution requires the complete runtime assembly contract")
     runtime = spec.runtime
     authorization = runtime["authorization"]
+    computed_spec_digest = _run_spec_authorization_digest_value(spec_value)
+    if authorization["run_spec_sha256"] != computed_spec_digest:
+        raise ValueError("run spec declaration does not match its canonical business-input digest")
     auth_path = Path(authorization["path"])
     auth_bytes = auth_path.read_bytes()
     if hashlib.sha256(auth_bytes).hexdigest() != authorization["sha256"]:
         raise ValueError("main run authorization SHA256 mismatch")
     grant = json.loads(auth_bytes)
+    require_authorization_spec_binding(grant, computed_spec_digest, authorization["run_spec_sha256"])
     if (grant.get("decision") != "GO" or grant.get("authorization_id") != authorization["authorization_id"]
             or grant.get("common_init_identity") != spec.common_init_identity
             or grant.get("checkpoint_sha256") != spec.checkpoint_sha256
             or grant.get("config_sha256") != spec.config_sha256):
         raise ValueError("main authorization does not grant this commoninit/checkpoint/config")
-    if run_spec_authorization_digest(spec_path) != authorization["run_spec_sha256"]:
-        raise ValueError("main authorization does not pin this exact run-spec file")
     from backtest.cnn_adapter.portfolio_collector import CollectorSpec
     from data.source_inventory import InventoryLimits, LabelFreeInventoryConfig
 

@@ -16,6 +16,7 @@ from scripts.research.portfolio_real_e1 import (
     load_common_encoder,
     load_run_spec,
     preflight_all_episodes,
+    require_authorization_spec_binding,
     resolve_f3_execution_calendar,
     run_spec_authorization_digest,
     tax_episode_receipt,
@@ -92,21 +93,165 @@ class E1RunnerContractTests(unittest.TestCase):
                             '"output_dir":"out","common_init_identity":"init"}', encoding="utf-8")
             self.assertEqual(load_run_spec(path).common_init_identity, "init")
 
-    def test_run_spec_digest_ignores_only_its_self_reference(self):
+    def test_run_spec_digest_excludes_both_authorization_hashes(self):
+        import hashlib
         from tempfile import TemporaryDirectory
 
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "spec.json"
-            value = {"runtime": {"authorization": {"run_spec_sha256": None, "authorization_id": "go"}},
-                     "source_path": "explicit.parquet"}
+            value = {"runtime": {"authorization": {"path": "go.json", "sha256": None,
+                "authorization_id": "go", "run_spec_sha256": None}}, "source_path": "explicit.parquet"}
             path.write_text(json.dumps(value), encoding="utf-8")
             digest = run_spec_authorization_digest(path)
+            grant = {"run_spec_sha256": digest}
+            grant_bytes = json.dumps(grant).encode()
+            value["runtime"]["authorization"]["sha256"] = hashlib.sha256(grant_bytes).hexdigest()
             value["runtime"]["authorization"]["run_spec_sha256"] = digest
             path.write_text(json.dumps(value), encoding="utf-8")
             self.assertEqual(run_spec_authorization_digest(path), digest)
             value["source_path"] = "different.parquet"
             path.write_text(json.dumps(value), encoding="utf-8")
-            self.assertNotEqual(run_spec_authorization_digest(path), digest)
+            changed_digest = run_spec_authorization_digest(path)
+            self.assertNotEqual(changed_digest, digest)
+            value["runtime"]["authorization"]["run_spec_sha256"] = changed_digest
+            path.write_text(json.dumps(value), encoding="utf-8")
+            self.assertEqual(run_spec_authorization_digest(path), changed_digest)
+            grant = json.loads(grant_bytes)
+            with self.assertRaisesRegex(ValueError, "does not bind"):
+                require_authorization_spec_binding(grant, changed_digest, changed_digest)
+
+    def test_authorization_grant_digest_must_be_present_and_match(self):
+        digest = "a" * 64
+        for grant in ({}, {"run_spec_sha256": "b" * 64}):
+            with self.subTest(grant=grant), self.assertRaisesRegex(ValueError, "does not bind"):
+                require_authorization_spec_binding(grant, digest, digest)
+        require_authorization_spec_binding({"run_spec_sha256": digest}, digest, digest)
+
+    def test_malformed_authorization_contract_is_rejected_during_digest_preflight(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spec.json"
+            path.write_text(json.dumps({"runtime": {"authorization": {
+                "path": "missing-go.json", "authorization_id": "go"}}}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "authorization fields"):
+                run_spec_authorization_digest(path)
+
+    def test_execute_rejects_malformed_authorization_before_external_asset_reads(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spec.json"
+            path.write_text(json.dumps({"source_path": "source.parquet", "common_checkpoint": "model.pth",
+                "output_dir": "out", "common_init_identity": "init", "runtime": {
+                    "authorization": {"path": "missing-go.json", "authorization_id": "go"},
+                    "source": {}, "market": {}, "tax": {}, "accounts": []}}), encoding="utf-8")
+            spec = E1RunSpec("source.parquet", "model.pth", "out", "init")
+            with patch.object(Path, "read_bytes", side_effect=AssertionError("external asset read")):
+                with self.assertRaisesRegex(ValueError, "authorization fields"):
+                    from scripts.research.portfolio_real_e1 import execute_run_spec
+                    execute_run_spec(spec, spec_path=path)
+
+    def test_execute_rejects_spec_object_that_differs_from_authorized_file(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spec.json"
+            path.write_text(json.dumps({"source_path": "authorized.parquet",
+                "common_checkpoint": "checkpoint.pth", "output_dir": "out",
+                "common_init_identity": "init"}), encoding="utf-8")
+            spec = E1RunSpec("different.parquet", "checkpoint.pth", "out", "init")
+            with self.assertRaisesRegex(ValueError, "differs from the validated run-spec file"):
+                from scripts.research.portfolio_real_e1 import execute_run_spec
+                execute_run_spec(spec, spec_path=path)
+
+    def test_execute_uses_file_typed_nested_runtime_values_before_market_io(self):
+        import hashlib
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+
+        import scripts.research.portfolio_real_e1 as runner
+
+        class StopAfterMarketBinding(Exception):
+            pass
+
+        codes = ["000001.SZ"]
+        accounts = []
+        for index in range(4):
+            account_id = f"account-{index}"
+            accounts.append({"account_id": account_id, "provenance_id": account_id, "facts_path": "facts.json",
+                "openings": [{"code": codes[0], "opening_id": account_id, "lots": [],
+                    "quantity_complete": True, "tax_history_clean": True, "source_id": "zero-start"}],
+                "coverage": {"source_id": account_id, "ca_events_complete": False,
+                    "quantity_facts_complete": True}, "settlement_source": "settlement",
+                "observer_clock_source": "clock"})
+        runtime = {"authorization": {"path": "go.json", "sha256": "a" * 64,
+                "authorization_id": "go", "run_spec_sha256": "b" * 64},
+            "source": {"exclude_codes": [], "excluded_codes_path": None, "inventory_limits": {},
+                "projection_limits": {}, "inventory_refs": {name: name for name in ("train", "validation", "test")},
+                "metadata_io_limit": 1},
+            "market": {"benchmark_path": "benchmark.parquet", "benchmark_sha256": "c" * 64,
+                "db_path": "db", "raw_path": "raw", "st_policy": "roster", "quantity_rules": {},
+                "commission": {}, "input_identity": {"codes": codes, "source_revision": 0}},
+            "tax": {"snapshot_root": "ca", "manifest_path": "manifest.json", "manifest_sha256": "d" * 64,
+                "calendar_binding": {}, "next_execution_days": []}, "accounts": accounts}
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            value = {"source_path": "source.parquet", "common_checkpoint": "model.pth",
+                "output_dir": str(root / "out"), "common_init_identity": "init",
+                "common_init_receipt": "receipt.json", "config_path": "config.json",
+                "checkpoint_sha256": "1" * 64, "config_sha256": "2" * 64,
+                "model_config": {}, "runtime": runtime}
+            value["runtime"]["authorization"]["path"] = str(root / "go.json")
+            digest = runner._run_spec_authorization_digest_value(value)
+            grant_bytes = json.dumps({"decision": "GO", "authorization_id": "go",
+                "common_init_identity": "init", "checkpoint_sha256": "1" * 64,
+                "config_sha256": "2" * 64, "run_spec_sha256": digest}).encode()
+            value["runtime"]["authorization"].update({"sha256": hashlib.sha256(grant_bytes).hexdigest(),
+                "run_spec_sha256": digest})
+            spec_path = root / "spec.json"
+            spec_path.write_text(json.dumps(value), encoding="utf-8")
+            caller_value = json.loads(json.dumps(value))
+            caller_value["runtime"]["market"]["input_identity"]["source_revision"] = False
+            caller_spec = runner._run_spec_from_value(caller_value)
+            self.assertEqual(caller_spec, runner.load_run_spec(spec_path))
+            bound_revisions = []
+            spec_reads = []
+            real_read_text = Path.read_text
+
+            def count_spec_read(path, *args, **kwargs):
+                if path == spec_path:
+                    spec_reads.append(path)
+                return real_read_text(path, *args, **kwargs)
+
+            def capture_bound_runtime(bound_runtime, _split):
+                revision = bound_runtime["market"]["input_identity"]["source_revision"]
+                bound_revisions.append((revision, type(revision)))
+                raise StopAfterMarketBinding
+
+            real_import = __import__
+
+            def imports_without_external_modules(name, globals=None, locals=None, fromlist=(), level=0):
+                if name == "backtest.cnn_adapter.portfolio_collector":
+                    return SimpleNamespace(CollectorSpec=object)
+                if name == "data.source_inventory":
+                    return SimpleNamespace(InventoryLimits=object, LabelFreeInventoryConfig=object)
+                return real_import(name, globals, locals, fromlist, level)
+
+            def read_only_grant(path):
+                if Path(path) == root / "go.json":
+                    return grant_bytes
+                raise AssertionError(f"unexpected external read: {path}")
+
+            with patch("builtins.__import__", side_effect=imports_without_external_modules), \
+                    patch.object(Path, "read_bytes", new=read_only_grant), \
+                    patch.object(Path, "read_text", new=count_spec_read), \
+                    patch.object(Path, "is_dir", return_value=True), \
+                    patch.object(runner, "assemble_bound_market", side_effect=capture_bound_runtime):
+                with self.assertRaises(StopAfterMarketBinding):
+                    runner.execute_run_spec(caller_spec, spec_path=spec_path)
+            self.assertEqual(bound_revisions, [(0, int)])
+            self.assertEqual(spec_reads, [spec_path])
 
     def test_common_encoder_loader_requires_receipt_and_exact_asset_hashes(self):
         import hashlib
