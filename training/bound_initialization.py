@@ -21,6 +21,7 @@ import torch
 from config.defaults import make_default_config
 from data.bound_loader import BoundDataLoader, LoaderSpec, make_bound_loader, make_bound_supervision
 from data.dataset import ParquetDataConfig
+from data.reader import LEGACY_CONTEXT_MEMBERSHIP, PAST_ONLY_CONTEXT_MEMBERSHIP
 from data.source_inventory import InventoryLimits, build_source_inventory, explicit, peak_rss, plan_source_inventory
 from data.training_binding import SplitBounds
 from data.training_preflight import (
@@ -77,10 +78,14 @@ class BoundRunSpec:
     model: tuple[tuple[str, Any], ...] = ()
     device: str = "cpu"
     cublas_workspace_config: str | None = None
+    context_membership: str = LEGACY_CONTEXT_MEMBERSHIP
 
     def __post_init__(self):
         if type(self.source) is not str or type(self.output_root) is not str or type(self.budget) is not InitializationBudget:
             raise TypeError("explicit source/output/budget required")
+        if type(self.context_membership) is not str or self.context_membership not in (
+                LEGACY_CONTEXT_MEMBERSHIP, PAST_ONLY_CONTEXT_MEMBERSHIP):
+            raise ValueError("explicit canonical context_membership required")
         if type(self.device) is not str or (self.device != "cpu" and re.fullmatch(r"cuda:(0|[1-9][0-9]*)",self.device) is None):
             raise ValueError("explicit device must be cpu or canonical cuda:N")
         if self.device != "cpu":
@@ -194,6 +199,8 @@ class PhaseLedger:
         self.report: dict[str, Any] = {"status":"preparing","completed":False,"phases":[],
                "native_exit":"UNKNOWN: external held supervisor only","os_io":"UNKNOWN","import_io":"UNKNOWN",
                "requested_device":spec.device}
+        if spec.context_membership == PAST_ONLY_CONTEXT_MEMBERSHIP:
+            self.report["context_membership"] = spec.context_membership
         core = distribution("backtest-core")
         self.report["runtime"] = {"python_executable":sys.executable,"python_prefix":sys.prefix,
             "torch_version":torch.__version__,"torch_origin":torch.__file__,
@@ -333,10 +340,13 @@ class PreparedInitialization:
 
 
 def _role_cfg(spec: BoundRunSpec, role: str) -> ParquetDataConfig:
+    if role not in ("training", "validation"):
+        raise ValueError("canonical supervised role required")
     start,end = (spec.train_start,spec.train_end) if role=="training" else (spec.val_start,spec.val_end)
     return ParquetDataConfig(parquet_path=spec.source,start_date=start,end_date=end,role=role,
              normalize="relative",label_mode="excess",cs_rank=True,mkt_factors=True,
-             batch_size=spec.batch_size,num_workers=0,cache_enabled=False)
+             batch_size=spec.batch_size,num_workers=0,cache_enabled=False,
+             context_membership=spec.context_membership)
 
 
 def _build_role(spec: BoundRunSpec, ledger: PhaseLedger, role: str) -> PreparedGeneration:
@@ -444,7 +454,12 @@ def _final_config(held: PreparedInitialization) -> dict[str, Any]:
     model.update(dict(spec.model))
     model.update(featurenum=train_ds.num_features,seq_len=60,num_classes=52,gate_head=False)
     cfg["CNNTransformerConfig"] = model
-    cfg["bound_initialization"] = {"run_spec":asdict(spec),"test_evaluated":False,
+    run_spec_values = asdict(spec)
+    if spec.context_membership == LEGACY_CONTEXT_MEMBERSHIP:
+        run_spec_values.pop("context_membership")
+    else:
+        cfg["CONTEXT_MEMBERSHIP"] = spec.context_membership
+    cfg["bound_initialization"] = {"run_spec":run_spec_values,"test_evaluated":False,
         "device":held.ledger.report["device"],
         "preprocessing":train_ds.preprocessing_metadata,
         "roles":{role:{"spec":asdict(gen.spec),"identity":asdict(loader.identity),

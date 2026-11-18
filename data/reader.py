@@ -76,6 +76,32 @@ def build_read_cols(cfg: Any, feature_cols: list[str], all_cols: list[str]) -> l
     return list(dict.fromkeys(read_cols))
 
 
+LEGACY_CONTEXT_MEMBERSHIP = "legacy_future_live_v1"
+PAST_ONLY_CONTEXT_MEMBERSHIP = "past_only_v1"
+
+
+def context_membership_for(cfg: Any, *, calendar_mode: str = "supervised",
+                           context_membership: str | None = None) -> str:
+    """Validate explicit membership; legacy remains reproducible, not leak-free."""
+    if calendar_mode not in ("supervised", "label_free"):
+        raise ValueError("explicit supported calendar mode required")
+    default = PAST_ONLY_CONTEXT_MEMBERSHIP if calendar_mode == "label_free" else LEGACY_CONTEXT_MEMBERSHIP
+    mode = getattr(cfg, "context_membership", default)
+    if type(mode) is not str or mode not in (LEGACY_CONTEXT_MEMBERSHIP, PAST_ONLY_CONTEXT_MEMBERSHIP):
+        raise ValueError("unsupported context_membership")
+    if context_membership is not None and context_membership != mode:
+        raise ValueError("explicit context membership differs from config")
+    if calendar_mode == "label_free" and mode != PAST_ONLY_CONTEXT_MEMBERSHIP:
+        raise ValueError("label-free calendar requires past_only_v1")
+    if mode == PAST_ONLY_CONTEXT_MEMBERSHIP:
+        if cfg.normalize != "relative" or type(cfg.seq_len) is not int or cfg.seq_len != 60:
+            raise ValueError("past_only_v1 requires relative/seq60")
+        if (getattr(cfg, "cache_enabled", False) or getattr(cfg, "rebuild_cache", False)
+                or getattr(cfg, "cache_dir", None) is not None):
+            raise ValueError("past_only_v1 does not support dataset caches")
+    return mode
+
+
 def context_limit_for(cfg: Any) -> int:
     """context warmup 行数上限：rolling 且 role!=training 为 max(seq_len-1,251)，否则 max(seq_len-1,1)。"""
     if cfg.normalize == "rolling" and cfg.role != "training":
@@ -140,9 +166,11 @@ def _retain_training_context(frame: pd.DataFrame, cfg: Any, start: pd.Timestamp,
 
 
 def read_training_calendar(pf: pq.ParquetFile, cfg: Any, *,
-                           decode_reports: list[dict[str, int]] | None = None,
-                           stage_guard: Any = None) -> pd.DataFrame:
+                            decode_reports: list[dict[str, int]] | None = None,
+                            stage_guard: Any = None, calendar_mode: str = "supervised",
+                            context_membership: str | None = None) -> pd.DataFrame:
     """Narrow calendar only; preserve physical locators and bounded prehistory."""
+    membership = context_membership_for(cfg, calendar_mode=calendar_mode, context_membership=context_membership)
     start, end = pd.Timestamp(cfg.start_date), pd.Timestamp(cfg.end_date)
     pre: dict[str, pd.DataFrame] = {}
     active: list[pd.DataFrame] = []
@@ -167,9 +195,10 @@ def read_training_calendar(pf: pq.ParquetFile, cfg: Any, *,
         {"code": pd.Series(dtype=str), "kline_time": pd.Series(dtype="datetime64[ns]"),
          "is_trading": pd.Series(dtype=bool), "_source_row": pd.Series(dtype=np.int64)})
     live = set(eligible["code"])
-    selected = pd.concat([*(v for k, v in pre.items() if k in live), eligible], ignore_index=True)
+    selected = pd.concat([*(v for k, v in pre.items() if membership == PAST_ONLY_CONTEXT_MEMBERSHIP or k in live),
+                          eligible], ignore_index=True)
     selected = apply_excluded_codes_filter(cfg, selected)
-    selected = apply_time_filter_with_context(selected, cfg)
+    selected = apply_time_filter_with_context(selected, cfg, calendar_mode=calendar_mode, context_membership=membership)
     return selected.sort_values(["code", "kline_time"])
 
 
@@ -267,6 +296,8 @@ def read_parquet_streaming(cfg: Any, feature_cols: list[str], all_cols: list[str
 
     行数需预分配，故先用窄列过一遍拿每块行数与下界，再整列读一遍填充。
     """
+    if context_membership_for(cfg) == PAST_ONLY_CONTEXT_MEMBERSHIP:
+        return read_training_positions(cfg, feature_cols, all_cols)
     print(f"[ParquetDataset] 读取 parquet（流式）: {cfg.parquet_path}")
     pf = pq.ParquetFile(cfg.parquet_path)
     read_cols = build_read_cols(cfg, feature_cols, all_cols)
@@ -373,7 +404,8 @@ def apply_excluded_codes_filter(cfg: Any, df: pd.DataFrame) -> pd.DataFrame:
     return filter_excluded_codes(df, load_excluded_codes(resolved))
 
 
-def apply_time_filter_with_context(df: pd.DataFrame, cfg: Any) -> pd.DataFrame:
+def apply_time_filter_with_context(df: pd.DataFrame, cfg: Any, *, calendar_mode: str = "supervised",
+                                    context_membership: str | None = None) -> pd.DataFrame:
     """时间过滤并保留 context warmup 行（原 _load_and_prepare 时间段逐行移动）。
 
     context 上限：rolling 且 role!=training 为 max(seq_len-1,251)，否则 max(seq_len-1,1)；
@@ -383,6 +415,7 @@ def apply_time_filter_with_context(df: pd.DataFrame, cfg: Any) -> pd.DataFrame:
     路径），再用 `take(positions)` 一次性取行；避免对全列 DataFrame 做
     `sort_values/groupby.tail/isin/concat` 的多次整表复制（原实现峰值约 2 倍表宽）。
     """
+    membership = context_membership_for(cfg, calendar_mode=calendar_mode, context_membership=context_membership)
     df["kline_time"] = pd.to_datetime(df["kline_time"])
     if cfg.start_date:
         start = pd.to_datetime(cfg.start_date)
@@ -396,8 +429,9 @@ def apply_time_filter_with_context(df: pd.DataFrame, cfg: Any) -> pd.DataFrame:
         context = (
             narrow.sort_values("kline_time").groupby("code", sort=False).tail(context_limit)
         )
-        eligible_codes = pd.unique(df.iloc[np.flatnonzero(eligible_mask)]["code"])
-        context = context[context["code"].isin(eligible_codes)]
+        if membership == LEGACY_CONTEXT_MEMBERSHIP:
+            eligible_codes = pd.unique(df.iloc[np.flatnonzero(eligible_mask)]["code"])
+            context = context[context["code"].isin(eligible_codes)]
         context_pos = context.index.to_numpy()
         positions = np.concatenate([context_pos, np.flatnonzero(eligible_mask)])
         is_context = np.zeros(len(positions), dtype=bool)
@@ -510,6 +544,7 @@ def load_and_prepare(dataset: Any, scaler_stats: dict | object | None) -> None:
     F 列序恒为 [P→R→N→G→mask]+cs+mkt；warmup 不作标签日。
     """
     cfg = dataset.config
+    membership = context_membership_for(cfg)
     pf = pq.ParquetFile(cfg.parquet_path)
     feature_cols, _all_cols = resolve_feature_cols(pf, cfg)
 
@@ -537,12 +572,13 @@ def load_and_prepare(dataset: Any, scaler_stats: dict | object | None) -> None:
             apply_cache_hit(dataset, cache_data, scaler_stats, expected_identity, feature_cols)
             return
 
-    df = read_parquet_streaming(cfg, feature_cols, _all_cols)
+    df = (read_training_positions(cfg, feature_cols, _all_cols)
+          if membership == PAST_ONLY_CONTEXT_MEMBERSHIP else read_parquet_streaming(cfg, feature_cols, _all_cols))
     # is_trading 已由流式读取的箭头 predicate 过滤（恒为 True）；此处保留统一日志点。
     df = filter_is_trading(df)
     # 代码级黑名单紧随其后：只剔“整只股不可用”的代码，不读/不改 parquet 原文件。
     df = apply_excluded_codes_filter(cfg, df)
-    df = apply_time_filter_with_context(df, cfg)
+    df = apply_time_filter_with_context(df, cfg, context_membership=membership)
 
     # 截面 rank：必须在按 code 分组/排序与 max_codes 截断之前，在全体股票（含 context 行）
     # 的逐日截面上计算；否则 rank 只相对被保留的少数股票，语义错误。

@@ -53,6 +53,7 @@ from data.cs_mkt import (
     resolve_mkt_factor_list as _resolve_mkt_impl,
 )
 from data.labels import _cross_sectional_excess, _future_ret_open_open, crash_conditioned_labels
+from data.reader import context_membership_for
 from data.reader import load_and_prepare as _load_and_prepare_impl
 from data.rolling_scaler import (  # canonical在data.rolling_scaler，兼容patch("data.dataset.RollingNormalizer")
     RollingNormalizationConfig,
@@ -162,6 +163,11 @@ class ParquetDataConfig:
     sample_weight: bool = False  # 默认关，不影响已有 checkpoint
     sample_weight_threshold: float = -0.02  # 截面中位数收益低于此阈值时视为崩盘日
     sample_weight_factor: float = 2.0  # 崩盘日样本权重倍数
+    # Legacy preserves historical selection; only explicit past_only_v1 is causal here.
+    context_membership: str = "legacy_future_live_v1"
+
+    def __post_init__(self) -> None:
+        context_membership_for(self)
 
 
 class ParquetDataset(Dataset):
@@ -173,6 +179,7 @@ class ParquetDataset(Dataset):
     """
 
     def __init__(self, config: ParquetDataConfig, scaler_stats: dict | object | None = None):
+        context_membership_for(config)
         if not config.filter_is_trading:
             raise ValueError("filter_is_trading 必须为 True，禁止将合成行用于训练/评估")
         if config.role not in {"training", "validation", "evaluation"}:

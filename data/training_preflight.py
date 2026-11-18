@@ -36,6 +36,7 @@ from data.schema import APPROVED_RAW_FEATURES, DEFAULT_CS_RANK_FEATURES, DEFAULT
 from data.source_inventory import (
     InventoryLimits,
     InventoryPlan,
+    PastOnlySourceInventory,
     SourceInventory,
     build_source_inventory,
     config_snapshot,
@@ -129,6 +130,7 @@ def _freeze(array: np.ndarray) -> FrozenArray:
 
 
 def _validate_cfg(cfg: Any, limits: BuildLimits, *, v2: bool = False) -> None:
+    reader.context_membership_for(cfg)
     if cfg.role != "training" and not (v2 and cfg.role == "validation"):
         raise ValueError("unsupported role without explicit v2 supervision bounds")
     required = {"normalize": "relative", "seq_len": 60,
@@ -206,6 +208,10 @@ def plan_source_build(explicit_source: str | Path, cfg: Any, limits: BuildLimits
     allowance = 64*1024**2 if metadata_io_limit is None else metadata_io_limit
     narrow = plan_source_inventory(source, cfg, narrow_limits, metadata_io_limit=allowance)
     if inventory is not None:
+        expected_type = (PastOnlySourceInventory if reader.context_membership_for(cfg) == reader.PAST_ONLY_CONTEXT_MEMBERSHIP
+                         else SourceInventory)
+        if type(inventory) is not expected_type:
+            raise ValueError("supervised inventory type/context membership differs")
         validate_inventory(inventory, source, cfg)
         if inventory.source_identity_json != narrow.source_identity_json:
             raise ValueError("inventory source identity/footer differs")
@@ -244,6 +250,8 @@ def plan_source_build(explicit_source: str | Path, cfg: Any, limits: BuildLimits
     planning_bytes = narrow.metadata_read_bytes + metadata_stream.logical_bytes
     passes = [replace(p, compressed_bytes=p.compressed_bytes+planning_bytes) if p.name == "metadata" else p for p in passes]
     config = json.loads(config_snapshot(cfg)[0])
+    if reader.context_membership_for(cfg) == reader.PAST_ONLY_CONTEXT_MEMBERSHIP:
+        config["source_inventory_schema"] = "source_inventory_past_only_v1"
     config["parquet_path"] = str(source)
     config.update(excess_universe="all_filtered_source_codes", y_ret_clip=[-0.5, 0.5],
                   loader={"sampler": "sequential", "shuffle": False, "seed": 0, "seed_digest": _digest(0),
@@ -509,7 +517,10 @@ def _freeze_generation(plan: BuildPlan, generation: Path, source: EvidenceRef,
               "narrow_io": json.loads(plan.inventory.report_json) if plan.inventory is not None else None,
               "memory_estimates": dict(plan.memory_components),
               "optional_full_source_hash_bytes": plan.source_stat[0] if plan.full_source_sha256 else 0,
-              "resume": "unsupported", "meaning": "prepared metadata; no training consumption"}
+               "resume": "unsupported", "meaning": "prepared metadata; no training consumption"}
+    if getattr(plan.cfg, "context_membership", reader.LEGACY_CONTEXT_MEMBERSHIP) == reader.PAST_ONLY_CONTEXT_MEMBERSHIP:
+        report.update(context_membership=reader.PAST_ONLY_CONTEXT_MEMBERSHIP,
+                      source_inventory_schema="source_inventory_past_only_v1")
     return PreparedGeneration(spec, bundle, production, store, content_digest,
                                generation_digest, json.dumps(report, sort_keys=True), plan.config_json)
 
@@ -625,14 +636,18 @@ class BoundDataset(Dataset):
         kernels = tuple((ref.name, ref.digest) for ref in spec.dependencies if ref.name in (
             "scaler.py", "transform_kernel.py", "schema.py", "cs_mkt.py", "labels.py", "reader.py",
             "training_preflight.py", "source_inventory.py"))
-        return {"normalize": cfg["normalize"], "normalizer_class": RelativeScaler.__name__,
+        metadata = {"normalize": cfg["normalize"], "normalizer_class": RelativeScaler.__name__,
                 "feature_cols": spec.feature_cols, "seq_len": spec.seq_len, "horizon": spec.horizon,
                 "label_mode": spec.label_mode, "excess_universe": cfg["excess_universe"],
                 "bins": tuple(float(x) for x in dict(self.prepared.store)["bins"].view()),
                 "y_ret_clip": (-.5, .5), "kernels": kernels,
                 "filter_is_trading": cfg["filter_is_trading"], "exclude_codes": cfg["exclude_codes"],
                 "excluded_codes_digest": cfg.get("excluded_codes_digest"),
-                "cs_rank": cfg["cs_rank"], "mkt_factors": cfg["mkt_factors"]}
+                 "cs_rank": cfg["cs_rank"], "mkt_factors": cfg["mkt_factors"]}
+        if cfg.get("context_membership", reader.LEGACY_CONTEXT_MEMBERSHIP) == reader.PAST_ONLY_CONTEXT_MEMBERSHIP:
+            metadata.update(context_membership=reader.PAST_ONLY_CONTEXT_MEMBERSHIP,
+                            source_inventory_schema="source_inventory_past_only_v1")
+        return metadata
 
     @property
     def preprocessing_id(self) -> str:
@@ -715,6 +730,11 @@ def _validated_prepared(prepared: PreparedGeneration, expected_role: str | None 
         raise ValueError("store content digest differs")
     if _digest(json.loads(prepared.config_json)) != prepared.spec.config_digest:
         raise ValueError("config digest differs")
+    config = json.loads(prepared.config_json)
+    membership = reader.context_membership_for(SimpleNamespace(**config))
+    expected_schema = "source_inventory_past_only_v1" if membership == reader.PAST_ONLY_CONTEXT_MEMBERSHIP else None
+    if config.get("source_inventory_schema") != expected_schema:
+        raise ValueError("prepared inventory schema/context membership differs")
     if type(prepared.spec) is BindingSpecV2:
         config = json.loads(prepared.config_json)
         spec = prepared.spec
