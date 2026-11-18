@@ -32,14 +32,23 @@ CA context 的零暴露登记探针也不能冒充有税务享权的分红声明
 缺证据保留 unknown；来源前缀不认证实际到账。数值一致性也不认证来源真实性或 PIT。
 原始每股 Decimal 继续作为税基；实际 receipt 金额、来源和序列化载荷保持观察值，现金和税款不据此另行舍入。
 
-透明 fanout 顺序为 policy、ExposureAudit、显式只读 observers、context。
+透明 fanout 顺序为 policy、ExposureAudit、显式只读 observers、可选 dated quantity 叶子审计、context。
 各成员获得同一个原始 update；异常直接传播，重复实例、嵌套 fanout、subdelegate 被拒绝。
 占用审计覆盖每条 update 的 pre/post 正持仓、锁定、未上市权益及 active 买单代码并集，限制为 10。
 卖出意图不给槽位信用，现金应收和税 reserve 不占股票槽位。
 
-入口显式校验实际执行日历 hash、reset、来源覆盖声明和费用配置，拒绝额外 hook、隐式 buffer 及数量 resolver。
+入口显式校验实际执行日历 hash、reset、来源覆盖声明和费用配置，拒绝额外 hook、隐式 buffer 及任意外传数量 resolver。
 预决策使用 core 已扣 reserve 的真实 available_cash；卖后买使用 core 实际回款。
 评价日可以早于已核验计划终点；未来付款不执行，E 日库存、现金应收和已发生未付税负债保留。
+
+显式 `market_binding=BoundEpisodeMarket` 将已绑定的 dated market/quantity/fee 接入同一税 CA core 调用。
+period、完整 main 日历/窗口、states 引用和规范 CA events 必须匹配；调用方不能再覆盖 market、身份、日历或 fee resolver。
+该模式不挂 market binding 的 pretax action hook；context 仍是唯一 CA owner。
+数量来源解析、前瞻执行日的原始申报校验、实际执行日的 core resolver 及成交后审计复用同一组既有实现；
+fee resolver 保留 binding 中的同一对象。数量审计无 subdelegate，各原观察者的顺序和 update 身份保留。
+只传递既有 fixed-share intent，不重新排序、归整持仓或重算 raw target delta；
+`raw_order_integer_target_dated_delta_v1` 的决策仍由[dated projection note](2026-11-17-dated-quantity-raw-order-projection.md)拥有。
+旧 market 入口仍走其 pretax 路径；未传 market_binding 的税入口保持原有语义。
 
 calendar 默认沿用 legacy。显式 V2 仅接受已有注册 `CalendarBinding` exact 类型，
 且必须与 `calendar_binding_for(policy.tax_state)` 返回的 V2 绑定相等。
@@ -53,6 +62,7 @@ V2 policy 缺调用方显式预期绑定、legacy policy 配 V2、绑定不匹�
 - 复用会过滤重复 update 的研究观察者：无法验证完整权威反馈，故直接使用透明 CompositeObserver。
 - 对所有新入口限制 legacy：稳定公开契约已支持显式 V2，故使用严格匹配而非额外限制。
 - 将 source claim 或合成现金闭环当作正式税后证明：缺真实完整性与 PIT 证据，故 formal_actual 恒 false。
+- 外传独立 quantity/fee/hook 覆盖：可能混用执行日规则或重复消费 CA，故组合只接受显式绑定并共享既有 resolver 与 context owner。
 
 ## Consequences
 
@@ -61,7 +71,7 @@ V2 policy 缺调用方显式预期绑定、legacy policy 配 V2、绑定不匹�
 CA 与数量完整性分别进入 DayClose 的对应公开字段；未知不会写成已知零。
 三个 `test_tax_ca_*` 套件覆盖默认拒绝、实际登记与身份、透明反馈、10/11 占用、
 零/未知/混合/配股、晚知、99/100 历史收据、首笔旧买单 reserve、卖后买、E 日及显式 V2 接线。
-实现只支持现有 T1_OPEN/final mark、空实际期初持仓和普通 100 股买入域。
+实现仍要求现有 T1_OPEN/final mark、空实际期初持仓及默认 100-lot 配置；显式 market binding 在该配置上使用已校验的 dated core 数量规则。
 没有真实 source IO、实盘账户、真实半年回测或最终经济目标通过的声明。
 
 相关基础：[纯身份绑定](2026-11-17-ca-tax-identity-binding.md)、

@@ -2,7 +2,7 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from backtest_core.contracts import CostConfig, ExecutionConfig, PortfolioConfig, Side
 from backtest_core.contracts.execution_feedback import ExecutionUpdate
@@ -14,6 +14,9 @@ from .ca.tax_delegation import CashTaxDelegation, SourceCoverage, build_tax_dele
 from .execution_ledger import CompositeObserver
 from .tax_cash_policy import StatutoryTaxCashPolicy, calendar_binding_for, run_tax_account_backtest
 from .tax_ledger.contracts import CalendarBinding
+
+if TYPE_CHECKING:
+    from .portfolio_market_binding import BoundEpisodeMarket
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +64,8 @@ def run_statutory_ca_backtest(
     source_coverage: SourceCoverage, policy: StatutoryTaxCashPolicy, dates: Sequence[date],
     expected_calendar_sha256: str, observer_cutoff: Callable[[ExecutionUpdate], datetime], observer_clock_source: str,
     execution_config: ExecutionConfig, portfolio_config: PortfolioConfig, cost_config: CostConfig,
-    observers: Sequence[object] = (), calendar_binding: CalendarBinding | None = None, **kwargs: Any,
+    observers: Sequence[object] = (), calendar_binding: CalendarBinding | None = None,
+    market_binding: "BoundEpisodeMarket | None" = None, **kwargs: Any,
 ):
     """No buffer or old adapter hook; coverage/PIT authenticity remains a caller assertion."""
     policy_binding = calendar_binding_for(policy.tax_state)
@@ -89,6 +93,44 @@ def run_statutory_ca_backtest(
                  "stop_after_close", "execution_calendar", "quantity_rule_resolver"}
     if forbidden & set(kwargs):
         raise ValueError("duplicate hook, hidden buffer/calendar or unvalidated quantity resolver")
+    bound_rules = None
+    if market_binding is not None:
+        from .portfolio_market_binding import (
+            BoundEpisodeMarket,
+            _bound_quantity_execution,
+            _BoundStrategy,
+            _EngineMarket,
+        )
+        if type(market_binding) is not BoundEpisodeMarket:
+            raise TypeError("market_binding must be the explicit BoundEpisodeMarket")
+        binding = market_binding
+        if (binding.run_id != binding_scope.period_id or binding.calendar != days
+                or (binding.main_start, binding.main_end) != (binding_scope.window_start, binding_scope.window_end)):
+            raise ValueError("market binding period/calendar/window conflicts with tax CA scope")
+        if (binding.provider.verified_states is not binding.states
+                or binding.provider.signal_start > days[0] or binding.provider.execution_end < days[-1]
+                or not callable(binding.quantity_resolver) or not callable(binding.cost_resolver)):
+            raise ValueError("market binding must retain its states and sourced resolvers")
+        if (not binding.requested_decision_dates or any(type(day) is not date for day in binding.requested_decision_dates)
+                or binding.requested_decision_dates != tuple(sorted(set(binding.requested_decision_dates)))
+                or not set(binding.requested_decision_dates) <= set(days)
+                or binding.decision_dates != tuple(day for day in binding.requested_decision_dates if day != days[-1])):
+            raise ValueError("market binding decisions conflict with the main execution window")
+        events = snapshot.provider.events
+        if ((binding.actions is None and events)
+                or (binding.actions is not None and binding.actions.events != events)):
+            raise ValueError("market and tax snapshot corporate-action sources differ")
+        for code in {item.instrument_id for item in snapshot.descriptors} | {opening.code for opening in policy.tax_state.ledger.openings}:
+            binding.check_code(code)
+        owned = {"market", "run_id", "model_id", "signal_dates", "evaluation_end", "cost_config_resolver", "signal_time_of_day"}
+        if owned & set(kwargs) or "strategy" not in kwargs:
+            raise ValueError("market binding exclusively supplies market/identity/dates/fees; explicit strategy required")
+        resolve, quantity_audit, bound_rules = _bound_quantity_execution(binding)
+        observers = (*tuple(observers), quantity_audit)
+        kwargs.update(strategy=_BoundStrategy(binding, kwargs["strategy"]), market=_EngineMarket(binding),
+                      run_id=binding.run_id, model_id="portfolio-market-binding", signal_dates=binding.decision_dates,
+                      evaluation_end=binding.main_end, cost_config_resolver=binding.cost_resolver,
+                      quantity_rule_resolver=resolve)
     plan = build_tax_delegation_plan(snapshot, scope=binding_scope, source_facts=source_facts)
     if {item.instrument_id for item in snapshot.descriptors} - {opening.code for opening in policy.tax_state.ledger.openings}:
         raise ValueError("CA snapshot contains codes outside declared tax opening scope")
@@ -108,6 +150,9 @@ def run_statutory_ca_backtest(
     result = run_tax_account_backtest(policy=policy, dates=days, execution_config=execution_config,
                                       portfolio_config=portfolio_config, cost_config=cost_config, observer_fanout=fanout,
                                       account_actions_provider=context.account_actions_for_day, **kwargs)
+    if bound_rules is not None:
+        from .portfolio_market_binding import _bound_quantity_provenance
+        result = replace(result, provenance={**result.provenance, **_bound_quantity_provenance(bound_rules)})
     return replace(result, provenance={**result.provenance, "ca_tax_scope": "delegated_full_cash_identity_only",
                                       "ca_source_coverage": source_coverage.source_id, "source_completeness": "caller_claim_only",
                                       "execution_calendar_sha256": expected_calendar_sha256,

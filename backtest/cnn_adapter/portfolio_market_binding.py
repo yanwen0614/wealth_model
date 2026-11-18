@@ -207,6 +207,25 @@ class _QuantityAudit:
                 trade.side, _shares(trade.shares), update.trading_date, available_shares=_shares(available))
 
 
+def _bound_quantity_execution(binding: BoundEpisodeMarket, observer: ExecutionObserver | None = None):
+    """One sourced execution-date resolver and its corresponding leaf/delegate audit."""
+    rules: dict[tuple[date, str, Side], QuantityRule] = {}
+    def resolve(day: date, code: str, side: Side) -> CoreQuantityRule:
+        source = _source_rule(binding, day, code, side)
+        rules[day, code, side] = source
+        return to_core_quantity_rule(source, day, side)
+    return resolve, _QuantityAudit(observer, rules), rules
+
+
+def _bound_quantity_provenance(rules: Mapping[tuple[date, str, Side], QuantityRule]) -> dict[str, str]:
+    audit = [{"execution_date": day.isoformat(), "code": code, "side": side.value, "source_id": source.source_id,
+        "effective_from": source.effective_from.isoformat(), "effective_through": source.effective_through.isoformat(),
+        "minimum": source.minimum, "step": source.step, "maximum": source.maximum}
+        for (day, code, side), source in rules.items()]
+    return {"market_binding_version": MARKET_BINDING_VERSION,
+            "quantity_rule_sources": json.dumps(audit, sort_keys=True, separators=(",", ":"))}
+
+
 def run_bound_market_account(binding: BoundEpisodeMarket, *, strategy: OrderStrategy,
                              predecision_callback: Callable[[PredecisionSnapshot], object] | None,
                              observer: ExecutionObserver | None, initial_cash: float,
@@ -222,11 +241,7 @@ def run_bound_market_account(binding: BoundEpisodeMarket, *, strategy: OrderStra
         raise ValueError("initial_cash must be positive and finite")
     if type(cash_policy_preflight) is not bool:
         raise TypeError("cash_policy_preflight must be bool")
-    rules: dict[tuple[date, str, Side], QuantityRule] = {}
-    def resolve(day: date, code: str, side: Side) -> CoreQuantityRule:
-        source = _source_rule(binding, day, code, side)
-        rules[day, code, side] = source
-        return to_core_quantity_rule(source, day, side)
+    resolve, quantity_audit, rules = _bound_quantity_execution(binding, observer)
     actions = binding.actions
     action_hook = None if actions is None else lambda day: actions.account_operations_for_day(
         day, period_id=binding.run_id, tax_policy="pretax")
@@ -237,13 +252,8 @@ def run_bound_market_account(binding: BoundEpisodeMarket, *, strategy: OrderStra
         execution_config=ExecutionConfig(final_liquidation="mark"),
         portfolio_config=PortfolioConfig(), cost_config_resolver=binding.cost_resolver,
         account_actions_provider=action_hook, predecision_callback=predecision_callback,
-        observer=_QuantityAudit(observer, rules), run_id=binding.run_id, model_id="portfolio-market-binding",
+        observer=quantity_audit, run_id=binding.run_id, model_id="portfolio-market-binding",
         initial_capital=initial_cash, signal_time_of_day=time(15, 0),
         cash_policy=cash_policy, cash_policy_preflight=cash_policy_preflight,
         quantity_rule_resolver=resolve)
-    audit = [{"execution_date": day.isoformat(), "code": code, "side": side.value, "source_id": source.source_id,
-        "effective_from": source.effective_from.isoformat(), "effective_through": source.effective_through.isoformat(),
-        "minimum": source.minimum, "step": source.step, "maximum": source.maximum}
-        for (day, code, side), source in rules.items()]
-    return replace(result, provenance={**result.provenance, "market_binding_version": MARKET_BINDING_VERSION,
-        "quantity_rule_sources": json.dumps(audit, sort_keys=True, separators=(",", ":"))})
+    return replace(result, provenance={**result.provenance, **_bound_quantity_provenance(rules)})
