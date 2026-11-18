@@ -412,7 +412,8 @@ class _Collector:
 
 def collect_bound_episode(policy: EncoderPolicy, episode_rows: EpisodeRowStore,
                            bound_market: BoundEpisodeMarket, *, sampling_batch: ReferencedSampling,
-                           collector_spec: CollectorSpec) -> CollectorResult:
+                           collector_spec: CollectorSpec,
+                           account_runner: Any | None = None) -> CollectorResult:
     """Collect one preregistered episode; never register late or execute an update.
 
     Four complete schedules must already have been registered through the public
@@ -439,8 +440,12 @@ def collect_bound_episode(policy: EncoderPolicy, episode_rows: EpisodeRowStore,
         raise ValueError('Caller must remain in ordinary autograd; the sampler controls internal no_grad')
     _check_schedule(collector_spec, episode_rows, bound_market)
     collector = _Collector(policy, episode_rows, bound_market, sampling_batch, collector_spec, WindowReference)
-    result = run_bound_market_account(bound_market, strategy=collector, predecision_callback=collector.predecision,
-        observer=collector, initial_cash=collector_spec.initial_nav)
+    if account_runner is None:
+        result = run_bound_market_account(bound_market, strategy=collector,
+            predecision_callback=collector.predecision, observer=collector, initial_cash=collector_spec.initial_nav)
+    else:
+        result = account_runner(bound_market=bound_market, strategy=collector,
+            predecision_callback=collector.predecision, observer=collector, initial_cash=collector_spec.initial_nav)
     return collector.finish(result)
 
 
@@ -558,7 +563,7 @@ class _FixedEvaluator:
 
 def evaluate_bound_episode(policy: EncoderPolicy, episode_rows: EpisodeRowStore,
                            bound_market: BoundEpisodeMarket, *, initial_nav: float,
-                           chunk_windows: int) -> FixedEvaluationResult:
+                           chunk_windows: int, account_runner: Any | None = None) -> FixedEvaluationResult:
     """Fixed argmax/z=mu eval; no batch/RNG/update/accepted-episode protocol.
 
     CPU FP32/eval is required, never coerced. Only this evaluation entry owns
@@ -586,8 +591,12 @@ def evaluate_bound_episode(policy: EncoderPolicy, episode_rows: EpisodeRowStore,
             raise ValueError('Fixed evaluation cannot change non-CPU/non-FP32/nonfinite policy values')
     evaluator = _FixedEvaluator(policy, episode_rows, bound_market, chunk_windows)
     with torch.no_grad():
-        result = run_bound_market_account(bound_market, strategy=evaluator,
-            predecision_callback=evaluator.predecision, observer=evaluator, initial_cash=initial_nav)
+        if account_runner is None:
+            result = run_bound_market_account(bound_market, strategy=evaluator,
+                predecision_callback=evaluator.predecision, observer=evaluator, initial_cash=initial_nav)
+        else:
+            result = account_runner(bound_market=bound_market, strategy=evaluator,
+                predecision_callback=evaluator.predecision, observer=evaluator, initial_cash=initial_nav)
     if evaluator.pending is not None or len(evaluator.decisions) != len(bound_market.decision_dates):
         raise ValueError('Fixed evaluation did not consume the complete bound schedule')
     summary = summarize_execution(bound_market, result, evaluator.audit)
