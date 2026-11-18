@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+import weakref
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -140,12 +141,23 @@ class TrainingPreflightTests(MiniSourceFixture):
         original = preflight._freeze_generation
 
         def freeze_then_mutate(plan, generation, source, assembly, captured):
+            feature_refs = [group["features"] for group in assembly.groups.values()]
+            captured_refs = [(values["source_rows"], values["dates"]) for values in captured.values()]
+            self.assertGreater(len(feature_refs), 0)
+            self.assertGreater(len(captured_refs), len(feature_refs))
             result = original(plan, generation, source, assembly, captured)
-            for group in assembly.groups.values():
-                group["features"].fill(999)
-            for values in captured.values():
-                values["source_rows"].fill(-1)
-                values["dates"][:] = np.datetime64("NaT", "D")
+            before = tuple((name, arr.data) for name, arr in result.store)
+            metadata = result.bundle.index.arrays + result.bundle.contributors.arrays
+            before_metadata = tuple((name, arr.data) for name, arr in metadata)
+            for features in feature_refs:
+                features.fill(999)
+            for rows, dates in captured_refs:
+                rows.fill(-1)
+                dates[:] = np.datetime64("NaT", "D")
+            self.assertTrue(all((features == 999).all() for features in feature_refs))
+            self.assertTrue(all((rows == -1).all() and np.isnat(dates).all() for rows, dates in captured_refs))
+            self.assertEqual(before, tuple((name, arr.data) for name, arr in result.store))
+            self.assertEqual(before_metadata, tuple((name, arr.data) for name, arr in metadata))
             return result
 
         with patch.object(preflight, "_freeze_generation", side_effect=freeze_then_mutate):
@@ -153,6 +165,114 @@ class TrainingPreflightTests(MiniSourceFixture):
         dataset, _ = bind_prepared_dataset(prepared, prepared.spec, prepared.generation_digest)
         self.assertFalse((dataset[0][0].numpy() == 999).any())
         self.assertEqual(dataset.bound.sample(0).source_rows, tuple(range(71)))
+
+    def test_group_arrays_die_before_flat_feature_serialization(self):
+        from data import training_preflight as preflight
+        original, freeze = preflight._freeze_generation, preflight._freeze
+        refs, observed = [], []
+
+        def observe(plan, generation, source, assembly, captured):
+            refs.extend(weakref.ref(arr) for group in assembly.groups.values()
+                        for arr in group.values() if isinstance(arr, np.ndarray))
+            self.assertGreater(len(refs), 0)
+            return original(plan, generation, source, assembly, captured)
+
+        def serialize(arr):
+            if arr.ndim == 2:
+                self.assertEqual(arr.shape[1], 80)
+                self.assertTrue(all(ref() is None for ref in refs), "group arrays still live at serialization")
+                observed.append(True)
+            return freeze(arr)
+
+        with patch.object(preflight, "_freeze_generation", new=observe), \
+                patch.object(preflight, "_freeze", new=serialize):
+            self.prepare()
+        self.assertEqual(observed, [True])
+
+    def test_flat_features_die_before_bundle_freeze(self):
+        from data import training_preflight as preflight
+        freeze, bundle = preflight._freeze, preflight.freeze_bundle
+        refs, observed = [], []
+
+        def serialize(arr):
+            if arr.ndim == 2:
+                refs.append(weakref.ref(arr))
+            return freeze(arr)
+
+        def bind(*args):
+            self.assertEqual(len(refs), 1)
+            self.assertIsNone(refs[0](), "flat features still live at bundle freeze")
+            observed.append(True)
+            return bundle(*args)
+
+        with patch.object(preflight, "_freeze", new=serialize), \
+                patch.object(preflight, "freeze_bundle", new=bind):
+            self.prepare()
+        self.assertEqual(observed, [True])
+
+    def test_all_store_and_bundle_array_bytes_match_builder_inputs(self):
+        from data import training_preflight as preflight
+        from data.labels import _cross_sectional_excess
+        from data.training_binding import FrozenArray
+        original, checked = preflight._freeze_generation, []
+
+        def payloads(arrays):
+            return {name: (arr.dtype.str, arr.shape, arr.tobytes(order="C")) for name, arr in arrays.items()}
+
+        def verify(plan, generation, source, assembly, captured):
+            codes = tuple(captured)
+            counts = np.array([len(captured[code]["dates"]) for code in codes], dtype="<i8")
+            offsets = np.r_[np.int64(0), counts.cumsum()]
+            dates = np.concatenate([captured[code]["dates"] for code in codes])
+            absolute = np.concatenate([captured[code]["absolute"] for code in codes]).astype("<f8")
+            excess = _cross_sectional_excess(dates, absolute)
+            rows = np.concatenate([captured[code]["source_rows"] for code in codes])
+            context = np.concatenate([captured[code]["context"] for code in codes])
+            valid = np.concatenate([captured[code]["valid"] for code in codes])
+            features = np.concatenate([
+                assembly.groups[code]["features"] if code in assembly.groups
+                else np.zeros((counts[i], 80), dtype="<f4") for i, code in enumerate(codes)])
+            feature_rows = np.concatenate([
+                np.arange(offsets[i], offsets[i+1], dtype="<i8") if code in assembly.groups
+                else np.full(counts[i], -1, dtype="<i8") for i, code in enumerate(codes)])
+            ids = {code: i for i, code in enumerate(codes)}
+            window_ids = np.array([ids[code] for code, _ in assembly.index], dtype="<i8")
+            starts = np.array([start for _, start in assembly.index], dtype="<i8")
+            label_dates = set(dates[offsets[window_ids] + starts + 59])
+            candidates = [(i, j, bool(captured[code]["valid"][j]), day)
+                          for i, code in enumerate(codes) for j, day in enumerate(captured[code]["dates"])
+                          if day in label_dates]
+            declared = [row for row in candidates if row[2]]
+            expected_store = payloads({"features": features, "feature_rows": feature_rows,
+                "y_ret": excess.astype("<f4"), "y_cls": np.digitize(excess, plan.cfg.bins).astype("<i8"),
+                "bins": np.asarray(plan.cfg.bins, dtype="<f8"), "dates": dates, "source_rows": rows,
+                "context": context, "offsets": offsets, "n_per_code": counts})
+            expected_index = payloads({"dates": dates, "source_rows": rows, "context": context,
+                "offsets": offsets, "n_per_code": counts, "eligible": valid & ~context,
+                "window_code_ids": window_ids, "window_starts": starts})
+            expected_contributors = payloads({
+                "candidate_code_ids": np.array([row[0] for row in candidates], dtype="<i8"),
+                "candidate_label_positions": np.array([row[1] for row in candidates], dtype="<i8"),
+                "valid": np.array([row[2] for row in candidates], dtype=bool),
+                "declared_code_ids": np.array([row[0] for row in declared], dtype="<i8"),
+                "declared_label_dates": np.array([row[3] for row in declared], dtype="datetime64[D]")})
+            self.assertEqual(set(codes) - set(assembly.groups), {"B"})
+            self.assertIn(ids["B"], [row[0] for row in declared])
+            result = original(plan, generation, source, assembly, captured)
+            self.assertEqual(expected_store, {name: (arr.dtype, arr.shape, arr.data) for name, arr in result.store})
+            for expected, metadata in ((expected_index, result.bundle.index),
+                                       (expected_contributors, result.bundle.contributors)):
+                self.assertEqual(expected, {name: (arr.dtype, arr.shape, arr.data) for name, arr in metadata.arrays})
+            self.assertEqual(result.bundle.index.codes, codes)
+            expected_frozen = tuple((name, FrozenArray(*values)) for name, values in expected_store.items())
+            self.assertEqual(result.store_digest, preflight._store_digest(expected_frozen))
+            checked.append(True)
+            return result
+
+        with patch.object(preflight, "_freeze_generation", new=verify):
+            prepared = self.prepare()
+        self.assertEqual(checked, [True])
+        self.assertEqual(prepared.production.status, "PASS")
 
     def test_duplicate_nat_and_invalid_canonical_label_fail_without_completion(self):
         original = self.frame.copy()
@@ -259,14 +379,15 @@ class TrainingPreflightTests(MiniSourceFixture):
         plan = plan_source_build(self.source, self.cfg, BuildLimits())
         generation = self.root / "rss_failure"
         assemble = preflight._assemble
-        with patch("data.training_preflight._rss_bytes", return_value=0) as measured:
+        with patch("data.training_preflight.peak_rss", return_value=0) as measured:
             def after_wide(current):
                 result = assemble(current)
-                measured.return_value = 2*1024**3
+                measured.return_value = plan.limits.max_peak_bytes + 1
                 return result
             with self.assertRaisesRegex(ValueError, "actual RSS"):
-                with patch.object(preflight, "_assemble", side_effect=after_wide):
+                with patch.object(preflight, "_assemble", side_effect=after_wide) as wide:
                     build_private_training_generation(plan, generation_ref=generation)
+            wide.assert_called_once()
         self.assertFalse((generation / "complete.json").exists())
         self.assertIn('"status": "FAIL"', (generation / "report.json").read_text())
 

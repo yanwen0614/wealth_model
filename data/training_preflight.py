@@ -450,6 +450,7 @@ def _freeze_generation(plan: BuildPlan, generation: Path, source: EvidenceRef,
             lo, hi = int(offsets[c]), int(offsets[c+1])
             features[lo:hi] = assembly.groups[code]["features"]
             feature_rows[lo:hi] = np.arange(lo, hi, dtype=np.int64)
+    assembly.groups.clear()
     index: dict[str, Any] = {name: np.concatenate([captured[c][name] for c in codes])
              for name in ("dates", "source_rows", "context")}
     valid = np.concatenate([captured[c]["valid"] for c in codes])
@@ -463,6 +464,7 @@ def _freeze_generation(plan: BuildPlan, generation: Path, source: EvidenceRef,
         "bins": np.asarray(plan.cfg.bins, dtype=np.float64),
         **{k: index[k] for k in ("dates", "source_rows", "context", "offsets", "n_per_code")},
     }.items())
+    del features
     content_digest = _store_digest(store)
     dependencies = _dependencies()
     generation_digest = _digest({"store": content_digest, "config": plan.config_digest,
