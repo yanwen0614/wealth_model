@@ -25,6 +25,8 @@ F3_SPLITS = {
     "test": ("2021-10-01", "2022-03-31"),
 }
 SUPPORTED_ARMS = ("A", "B", "C")
+PHASE_RUNTIME_SCHEMA = "e1_phase_local_runtime_v2"
+E1_RECEIPT_SCHEMA = "real_portfolio_e1_receipt_v2"
 
 
 @dataclass(frozen=True)
@@ -72,9 +74,9 @@ class E1RunSpec:
         if self.runtime is not None and type(self.runtime) is not dict:
             raise TypeError("runtime assembly contract must be an explicit JSON object")
         if self.runtime is not None:
-            required = {"authorization", "source", "market", "tax", "accounts"}
-            if set(self.runtime) != required:
-                raise ValueError("runtime contract requires exactly authorization/source/market/tax/accounts")
+            required = {"schema", "authorization", "source", "market", "tax", "accounts"}
+            if set(self.runtime) != required or self.runtime["schema"] != PHASE_RUNTIME_SCHEMA:
+                raise ValueError("runtime requires the explicit phase-local v2 schema and exact fields")
             authorization = self.runtime["authorization"]
             if type(authorization) is not dict or set(authorization) != {
                     "path", "sha256", "authorization_id", "run_spec_sha256"}:
@@ -87,57 +89,75 @@ class E1RunSpec:
                 digest = authorization[key]
                 if type(digest) is not str or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
                     raise ValueError(f"authorization {key} must be lowercase SHA256")
-            if not isinstance(self.runtime["accounts"], list) or len(self.runtime["accounts"]) != 4:
-                raise ValueError("exactly four explicit account contracts are required")
-            source, market, tax = (self.runtime[name] for name in ("source", "market", "tax"))
-            if type(source) is not dict or set(source) != {
-                    "exclude_codes", "excluded_codes_path", "inventory_limits", "projection_limits",
-                    "inventory_refs", "metadata_io_limit"}:
-                raise ValueError("source assembly contract fields differ")
-            if type(market) is not dict or set(market) != {
-                    "benchmark_path", "benchmark_sha256", "db_path", "raw_path", "st_policy",
-                    "quantity_rules", "commission", "input_identity"}:
-                raise ValueError("market assembly contract fields differ")
-            if type(market["input_identity"]) is not dict or not market["input_identity"].get("codes"):
-                raise ValueError("market identity must bind its ordered complete code universe")
-            codes = market["input_identity"]["codes"]
-            if type(codes) is not list or len(codes) != len(set(codes)) or any(type(code) is not str or not code for code in codes):
-                raise ValueError("market code universe must contain unique nonempty string identities")
-            for key in ("benchmark_sha256",):
-                digest = market[key]
-                if type(digest) is not str or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
-                    raise ValueError(f"market {key} must be lowercase SHA256")
-            if market["st_policy"] not in ("roster", "strict"):
-                raise ValueError("explicit raw execution state policy required")
-            if type(tax) is not dict or set(tax) != {
-                    "snapshot_root", "manifest_path", "manifest_sha256", "calendar_binding", "next_execution_days"}:
-                raise ValueError("tax assembly contract fields differ")
-            digest = tax["manifest_sha256"]
-            if type(digest) is not str or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
-                raise ValueError("corporate-action manifest identity must be lowercase SHA256")
-            if set(source["inventory_refs"]) != set(F3_SPLITS):
-                raise ValueError("fresh inventory references are required for all three F3 splits")
-            account_fields = {"account_id", "provenance_id", "facts_path", "openings", "coverage",
-                              "settlement_source", "observer_clock_source"}
-            if any(type(item) is not dict or set(item) != account_fields for item in self.runtime["accounts"]):
-                raise ValueError("each account requires explicit scope, facts, opening and coverage inputs")
-            opening_fields = {"code", "opening_id", "lots", "quantity_complete", "tax_history_clean", "source_id"}
-            lot_fields = {"lot_id", "acquired_settlement_date", "admitted_shares", "remaining_shares", "source_id"}
-            coverage_fields = {"source_id", "ca_events_complete", "quantity_facts_complete"}
-            for account in self.runtime["accounts"]:
-                if type(account["openings"]) is not list or not account["openings"]:
-                    raise ValueError("account opening inventory must be an explicit nonempty list")
-                if any(type(item) is not dict or set(item) != opening_fields
-                       or type(item["lots"]) is not list
-                       or any(type(lot) is not dict or set(lot) != lot_fields for lot in item["lots"])
-                       for item in account["openings"]):
-                    raise ValueError("opening positions/lots must match the tax ledger wire schema")
-                if type(account["coverage"]) is not dict or set(account["coverage"]) != coverage_fields:
-                    raise ValueError("source coverage declarations must be explicit")
-                if {item["code"] for item in account["openings"]} != set(codes):
-                    raise ValueError("each account opening must cover the exact bound market code universe")
-            if len({item["account_id"] for item in self.runtime["accounts"]}) != 4:
-                raise ValueError("four distinct account identities are required for the training batch")
+            _validate_phase_runtime(self.runtime)
+
+
+def _validate_phase_runtime(runtime: dict[str, Any]) -> None:
+    source, tax = runtime["source"], runtime["tax"]
+    if type(source) is not dict or set(source) != {
+            "exclude_codes", "excluded_codes_path", "inventory_limits", "projection_limits",
+            "inventory_refs", "metadata_io_limit"}:
+        raise ValueError("source assembly contract fields differ")
+    refs = source["inventory_refs"]
+    if (type(refs) is not dict or set(refs) != set(F3_SPLITS)
+            or any(type(ref) is not str or not ref.strip() for ref in refs.values())
+            or len({os.path.normcase(os.path.abspath(ref)) for ref in refs.values()}) != 3):
+        raise ValueError("three independent explicit phase inventory references required")
+    if type(tax) is not dict or set(tax) != {
+            "snapshot_root", "manifest_path", "manifest_sha256", "calendar_binding", "next_execution_days"}:
+        raise ValueError("tax assembly contract fields differ")
+    digest = tax["manifest_sha256"]
+    if type(digest) is not str or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        raise ValueError("corporate-action manifest identity must be lowercase SHA256")
+    for field in ("market", "accounts"):
+        if type(runtime[field]) is not dict or set(runtime[field]) != set(F3_SPLITS):
+            raise ValueError(f"{field} requires exactly the three explicit F3 phase keys")
+    for split, logical_period in F3_SPLITS.items():
+        market, accounts = runtime["market"][split], runtime["accounts"][split]
+        if type(market) is not dict or set(market) != {
+                "benchmark_path", "benchmark_sha256", "db_path", "raw_path", "st_policy",
+                "quantity_rules", "commission", "input_identity"}:
+            raise ValueError("phase market assembly contract fields differ")
+        identity = market["input_identity"]
+        if (type(identity) is not dict or identity.get("split") != split
+                or identity.get("logical_period") != list(logical_period)):
+            raise ValueError("phase market identity must bind its F3 split and logical period")
+        codes = identity.get("codes")
+        if (type(codes) is not list or not codes or any(type(c) is not str or not c for c in codes)
+                or codes != sorted(set(codes))):
+            raise ValueError("phase market codes must be unique sorted nonempty string identities")
+        digest = market["benchmark_sha256"]
+        if type(digest) is not str or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("market benchmark_sha256 must be lowercase SHA256")
+        if market["st_policy"] not in ("roster", "strict"):
+            raise ValueError("explicit raw execution state policy required")
+        _validate_phase_accounts(accounts, split, codes)
+
+
+def _validate_phase_accounts(accounts: Any, split: str, codes: list[str]) -> None:
+    account_fields = {"split", "account_id", "provenance_id", "facts_path", "openings", "coverage",
+                      "settlement_source", "observer_clock_source"}
+    opening_fields = {"code", "opening_id", "lots", "quantity_complete", "tax_history_clean", "source_id"}
+    lot_fields = {"lot_id", "acquired_settlement_date", "admitted_shares", "remaining_shares", "source_id"}
+    coverage_fields = {"source_id", "ca_events_complete", "quantity_facts_complete"}
+    if type(accounts) is not list or len(accounts) != 4:
+        raise ValueError("each phase requires exactly four explicit account contracts")
+    for account in accounts:
+        if type(account) is not dict or set(account) != account_fields or account["split"] != split:
+            raise ValueError("each account must explicitly bind its phase and exact input fields")
+        if type(account["openings"]) is not list or not account["openings"]:
+            raise ValueError("account opening inventory must be an explicit nonempty list")
+        if any(type(item) is not dict or set(item) != opening_fields
+               or type(item["lots"]) is not list
+               or any(type(lot) is not dict or set(lot) != lot_fields for lot in item["lots"])
+               for item in account["openings"]):
+            raise ValueError("opening positions/lots must match the tax ledger wire schema")
+        if type(account["coverage"]) is not dict or set(account["coverage"]) != coverage_fields:
+            raise ValueError("source coverage declarations must be explicit")
+        if [item["code"] for item in account["openings"]] != codes:
+            raise ValueError("phase opening codes must equal the complete ordered market codes")
+    if len({item["account_id"] for item in accounts}) != 4:
+        raise ValueError("four distinct account identities required per phase")
 
 
 def load_run_spec(path: str | Path) -> E1RunSpec:
@@ -297,7 +317,7 @@ def assemble_bound_market(runtime: dict[str, Any], split: str) -> Any:
     from scripts.research.walkforward_actions import load_action_bundle
 
     start, end = f3_interval(split)
-    market = runtime["market"]
+    market = runtime["market"][split]
     benchmark_path, db_path, raw_path = map(Path, (market["benchmark_path"], market["db_path"], market["raw_path"]))
     if hashlib.sha256(benchmark_path.read_bytes()).hexdigest() != market["benchmark_sha256"]:
         raise ValueError("HS300 benchmark asset SHA256 mismatch")
@@ -336,13 +356,12 @@ def assemble_bound_market(runtime: dict[str, Any], split: str) -> Any:
         quantity_rules[prefix] = (rule.effective_from, rule.effective_through, rule)
     quantity = MappingQuantityRuleResolver(quantity_rules)
     costs = build_cost_resolver(commission=CostConfig(**dict(market["commission"])))
-    identity = {"market_scope": "shared_F3_split", "split": split,
+    identity = {**market["input_identity"], "market_scope": "shared_F3_split", "split": split,
                 "logical_period": [start.isoformat(), end.isoformat()],
                 "execution_period": [execution_start.isoformat(), execution_end.isoformat()],
                 "t1_anchor": execution_calendar[0].isoformat(),
                 "benchmark_sha256": market["benchmark_sha256"],
                 "db_path": str(db_path.resolve()), "raw_path": str(raw_path.resolve()),
-                **market["input_identity"],
                 "corporate_action_manifest_sha256": ca_snapshot.manifest_sha256,
                 "corporate_action_files_sha256": dict(ca_snapshot.file_sha256),
                 "codes": list(codes),
@@ -390,7 +409,8 @@ def assemble_tax_account(runtime: dict[str, Any], account: dict[str, Any], marke
             lot["admitted_shares"], lot["remaining_shares"], lot.get("source_id")) for lot in item["lots"])
         openings.append(OpeningPosition(account_id, item["code"], item["opening_id"], lots,
             item["quantity_complete"], item["tax_history_clean"], item.get("source_id")))
-    if not openings or {item.code for item in openings} != set(codes):
+    split = json.loads(market.input_identity)["split"]
+    if account["split"] != split or tuple(item.code for item in openings) != tuple(codes):
         raise ValueError("tax opening rows must explicitly cover the full episode universe")
     baseline = date.fromordinal(market.main_start.toordinal()-1)
     calendar_binding = tax_config.get("calendar_binding")
@@ -449,7 +469,7 @@ def assemble_tax_account(runtime: dict[str, Any], account: dict[str, Any], marke
     logical_start, logical_end = f3_interval(json.loads(market.input_identity)["split"])
     return TaxAccountInputs(snapshot, scope, facts, coverage, policy, observer_cutoff,
         account["observer_clock_source"], ExecutionConfig(execution_mode=ExecutionMode.T1_OPEN, final_liquidation="mark"),
-        PortfolioConfig(), CostConfig(**runtime["market"]["commission"]), calendar_binding,
+        PortfolioConfig(), CostConfig(**runtime["market"][split]["commission"]), calendar_binding,
         engine_kwargs=(("signal_timezone", timezone),),
         logical_start=logical_start, logical_end=logical_end)
 
@@ -483,16 +503,14 @@ def execute_run_spec(spec: E1RunSpec, *, spec_path: str | Path) -> dict[str, Any
     if not Path(spec.output_dir).is_dir():
         raise FileNotFoundError("explicit E1 receipt directory must already exist")
     source_cfg = runtime["source"]
-    accounts = tuple(runtime["accounts"])
-    if len(accounts) != 4 or len({item["account_id"] for item in accounts}) != 4:
-        raise ValueError("the fixed training batch requires four explicitly named account inputs")
-    codes = tuple(runtime["market"]["input_identity"]["codes"])
+    accounts = {split: tuple(runtime["accounts"][split]) for split in F3_SPLITS}
     markets = {split: assemble_bound_market(runtime, split) for split in F3_SPLITS}
     if any(len(market.decision_dates) > spec.max_decisions for market in markets.values()):
         raise ValueError("F3 decision count exceeds the bound learner schedule")
     tax_accounts = {
-        (split, arm): tuple(assemble_tax_account(runtime, account, markets[split], codes)
-                            for account in accounts)
+        (split, arm): tuple(assemble_tax_account(runtime, account, markets[split],
+                            tuple(runtime["market"][split]["input_identity"]["codes"]))
+                            for account in accounts[split])
         for split in F3_SPLITS for arm in SUPPORTED_ARMS
     }
     preflight_all_episodes(tuple(tax for group in tax_accounts.values() for tax in group))
@@ -510,14 +528,14 @@ def execute_run_spec(spec: E1RunSpec, *, spec_path: str | Path) -> dict[str, Any
             inventory_ref=source_cfg["inventory_refs"][split],
             metadata_io_limit=source_cfg["metadata_io_limit"],
             execution_interval=(markets[split].main_start, markets[split].main_end))
-        if source.rows.codes != codes:
+        if source.rows.codes != tuple(runtime["market"][split]["input_identity"]["codes"]):
             raise ValueError("label-free source and market binding code universes differ")
         def episodes_for(arm: str, split_name: str = split, split_source: Any = source) -> tuple[E1Episode, ...]:
             return tuple(E1Episode(CollectorSpec(f"F3-{split_name}-{arm}-{slot}",
                 tuple(day.isoformat() for day in markets[split_name].decision_dates),
                 markets[split_name].main_end.isoformat(), spec.initial_nav, slot, spec.seed, 0),
                 split_source.rows, markets[split_name], tax_accounts[split_name, arm][slot])
-                for slot in range(len(accounts)))
+                for slot in range(len(accounts[split_name])))
 
         for arm in SUPPORTED_ARMS:
             if split == "train" and arm in ("A", "B"):
@@ -527,14 +545,14 @@ def execute_run_spec(spec: E1RunSpec, *, spec_path: str | Path) -> dict[str, Any
                 result = evaluate_arm(policies[arm], episode_group, chunk_windows=spec.chunk_windows)
                 receipt_hashes[f"{split}-{arm}"] = write_run_receipt(
                     Path(spec.output_dir) / f"{split}-{arm}.json", spec, split=split, arm=arm,
-                    source=source, episodes=result)
+                    source=source, market=markets[split], episodes=result)
         if split == "train":
             for arm in ("A", "B"):
                 training, updates = run_training_arm(updaters[arm],
                     ((f"F3-train-{arm}", episodes_for(arm)),), spec=spec)
                 receipt_hashes[f"train-{arm}"] = write_run_receipt(
                     Path(spec.output_dir) / f"train-{arm}.json", spec, split="train", arm=arm,
-                    source=source, episodes=training[0], update_receipts=updates)
+                    source=source, market=markets[split], episodes=training[0], update_receipts=updates)
     return receipt_hashes
 
 
@@ -617,6 +635,15 @@ class E1Episode:
 
     def __post_init__(self) -> None:
         market_identity = json.loads(self.market.input_identity)
+        split = market_identity.get("split")
+        if (split not in F3_SPLITS or self.rows.spec.episode_id != f"F3-{split}"
+                or market_identity.get("logical_period") != list(F3_SPLITS[split])
+                or list(self.rows.codes) != market_identity.get("codes")
+                or self.market.codes != frozenset(self.rows.codes)):
+            raise ValueError("episode phase, owned rows and ordered market codes must match")
+        opening_codes = tuple(item.code for item in self.tax.policy.tax_state.ledger.openings)
+        if opening_codes != tuple(self.rows.codes):
+            raise ValueError("tax opening ordered codes must match owned rows and market identity")
         if (self.rows.spec.start_date != self.market.main_start.isoformat()
                 or self.rows.spec.end_date != self.market.main_end.isoformat()
                 or market_identity.get("execution_period") != [self.market.main_start.isoformat(),
@@ -837,20 +864,28 @@ def _episode_json(result: Any, tax: TaxEpisodeReceipt) -> dict[str, Any]:
 
 
 def write_run_receipt(path: str | Path, spec: E1RunSpec, *, split: str, arm: str,
-                      source: Any, episodes: Sequence[tuple[Any, TaxEpisodeReceipt]],
+                      source: Any, market: Any, episodes: Sequence[tuple[Any, TaxEpisodeReceipt]],
                       update_receipts: Sequence[Any] = ()) -> str:
     """Atomically publish bounded identities, full sampled traces and E-date tax receipts."""
     if arm not in SUPPORTED_ARMS or split not in F3_SPLITS or not episodes:
         raise ValueError("explicit F3 split, supported arm and nonempty episode receipts required")
     from hashlib import sha256
 
-    payload = {"schema": "real_portfolio_e1_receipt_v1", "split": split, "arm": arm,
+    market_identity = json.loads(market.input_identity)
+    if (market_identity.get("split") != split or list(source.rows.codes) != market_identity.get("codes")
+            or market.codes != frozenset(source.rows.codes)
+            or any(tax.run_id != market.run_id for _result, tax in episodes)):
+        raise ValueError("receipt requires this phase's exact source/market/account association")
+    codes_digest = sha256(json.dumps(source.rows.codes, separators=(",", ":")).encode()).hexdigest()
+    payload = {"schema": E1_RECEIPT_SCHEMA, "runtime_schema": PHASE_RUNTIME_SCHEMA, "split": split, "arm": arm,
         "seed": spec.seed, "common_init_identity": spec.common_init_identity,
         "common_checkpoint": spec.common_checkpoint,
         "source": {"inventory_digest": source.inventory.digest,
                    "source_identity": json.loads(source.inventory.source_identity_json),
                    "projection_digest": source.projection_digest,
-                   "row_store_identity": source.rows.identity},
+                    "row_store_identity": source.rows.identity},
+        "market": {"run_id": market.run_id, "codes_sha256": codes_digest,
+                   "row_store_identity": source.rows.identity, "inventory_digest": source.inventory.digest},
         "episodes": [_episode_json(result, tax) for result, tax in episodes],
         "updates": [_json_value(item) for item in update_receipts], "formal_actual": False}
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
