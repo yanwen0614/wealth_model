@@ -6,6 +6,7 @@ from datetime import date
 from .calendar import POLICY_RECORD_START, classify_holding, classify_holding_for
 from .contracts import (
     CalendarBinding,
+    CAQuantityFact,
     CoverageResult,
     DayClose,
     Disposal,
@@ -57,7 +58,7 @@ class HoldingTaxLedger:
             if canonical(prior) != canonical(opening):
                 raise ValueError("conflicting opening position")
             return
-        if s.fills or s.dividends or s.receipts or s.closes:
+        if s.fills or s.dividends or s.receipts or s.closes or s.ca_facts:
             raise ValueError("opening scope is frozen after the first fact")
         if any(lot.lot_id in {old.lot_id for old in s.lots} for lot in opening.lots):
             raise ValueError("opening lot IDs must be globally unique")
@@ -86,6 +87,7 @@ class HoldingTaxLedger:
             raise ValueError("late new fact or reverse date")
         pending = {item.settlement_date for item in s.fills if item.settlement_date > boundary}
         pending.update(item.actual_date for item in s.receipts if item.actual_date > boundary)
+        pending.update(item.settlement_date for item in s.ca_facts if item.settlement_date > boundary)
         if pending and pending != {value}:
             raise ValueError("close the open settlement day before another day")
 
@@ -101,6 +103,45 @@ class HoldingTaxLedger:
         self._scope(fact)
         self._check_date(fact.settlement_date)
         self._append("fills", fact)
+
+    def add_ca_fact(self, fact: CAQuantityFact) -> None:
+        if type(fact) is not CAQuantityFact:
+            raise ValueError("expected explicit CAQuantityFact")
+        fact.__post_init__()
+        if self._duplicate("ca_facts", fact, "fact_id"):
+            return
+        self._scope(fact)
+        s, b = self._state, fact.binding
+        prior = [item for item in s.ca_facts if item.binding.event_id == b.event_id and key(item) == key(fact)]
+        if any(item.binding != b for item in prior):
+            raise ValueError("quantity event binding changed")
+        if fact.stage == "record":
+            parents = tuple(item for item in s.lots if key(item) == key(fact) and item.remaining_shares)
+            if not s.closes or s.closes[-1].settlement_date != fact.settlement_date or parents != fact.parent_lots:
+                raise ValueError("record requires the closed day's exact parent lots")
+            if sum(item.remaining_shares for item in parents) != fact.shares or (fact.shares and len(parents) != 1):
+                raise ValueError("record quantity or single-parent attribution unsupported")
+            if not any(key(item) == key(fact) and item.settlement_date == fact.settlement_date
+                       and item.tax_detail_complete for item in s.coverage):
+                raise ValueError("record tax/quantity coverage unknown")
+            if any(item.acquired_settlement_date is None or item.source_id is None for item in parents):
+                raise ValueError("parent age/source unknown")
+        else:
+            self._check_date(fact.settlement_date)
+            record = next((item for item in prior if item.stage == "record"), None)
+            if record is None or record.parent_lots != fact.parent_lots or not record.shares or not fact.shares:
+                raise ValueError("quantity requires positive authoritative record and parent attribution")
+            if fact.stage == "list":
+                created = next((item for item in prior if item.stage == "create"), None)
+                if created is None or created.shares != fact.shares:
+                    raise ValueError("listed quantity differs from captured core entitlement")
+                parent = record.parent_lots[0]
+                identifier = stable_id("ca_lot", b.digest, parent.lot_id)
+                if any(item.lot_id == identifier for item in s.lots):
+                    raise ValueError("CA child lot identity conflict")
+                child = TaxLot(*key(fact), identifier, parent.acquired_settlement_date, fact.shares, fact.shares, b.digest)
+                self._state = replace(s, lots=tuple(sorted((*s.lots, child), key=lambda item: item.lot_id)))
+        self._append("ca_facts", fact)
 
     def add_dividend(self, event: DividendEvent) -> None:
         if type(event) is not DividendEvent:
@@ -191,9 +232,9 @@ def _obligation(lot: TaxLot, allocation: DividendAllocation, disposal: Disposal,
 
 def _dispose(lots: dict[str, TaxLot], allocations: dict[str, DividendAllocation],
              scope: tuple[str, str], amount: int, on: date, coverage: CoverageResult,
-             disposals: list[Disposal], obligations: list[TaxObligation],
-             binding: CalendarBinding | None = None) -> None:
-    ordered = sorted((lot for lot in lots.values() if key(lot) == scope and lot.remaining_shares),
+              disposals: list[Disposal], obligations: list[TaxObligation],
+              binding: CalendarBinding | None = None, excluded_lots: tuple[str, ...] = ()) -> None:
+    ordered = sorted((lot for lot in lots.values() if key(lot) == scope and lot.remaining_shares and lot.lot_id not in excluded_lots),
                      key=lambda lot: (lot.acquired_settlement_date or date.min, lot.lot_id))
     # Unknown acquisition dates make FIFO attribution itself unverifiable, not just the tax rate.
     if any(lot.acquired_settlement_date is None for lot in ordered):
@@ -275,7 +316,10 @@ def _close(s: LedgerSnapshot, closing: DayClose) -> LedgerSnapshot:
         elif quantity_ok and net < 0:
             start = len(obligations)
             binding = s.calendar_binding if type(s) is LedgerSnapshotV2 else None
-            _dispose(lots, allocations, scope, -net, on, result, disposals, obligations, binding)
+            close_listed = tuple(stable_id("ca_lot", fact.binding.digest, parent.lot_id)
+                                 for fact in s.ca_facts if fact.stage == "list" and fact.settlement_date == on
+                                 for parent in fact.parent_lots)
+            _dispose(lots, allocations, scope, -net, on, result, disposals, obligations, binding, close_listed)
             for item in obligations[start:]:
                 issues.update(item.issues)
         if quantity_ok:

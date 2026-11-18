@@ -1,7 +1,7 @@
 """Strict JSON-compatible checkpoints with candidate-only consistency validation."""
 
 from dataclasses import fields
-from datetime import date
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Protocol, cast
 
 from .contracts import (
@@ -46,16 +46,19 @@ def _decode(value: object) -> object:
         return parsed
     if set(value) == {"decimal"} and type(value["decimal"]) is str:
         return decimal_value(value["decimal"])
+    if set(value) == {"datetime"} and type(value["datetime"]) is str:
+        return datetime.fromisoformat(value["datetime"])
     tag = value.get("type")
     if not isinstance(tag, str) or tag not in RECORD_TYPES:
         raise ValueError("unknown checkpoint record type")
     kind = RECORD_TYPES[tag]
     names = {field.name for field in fields(kind)}
-    if set(value) != names | {"type"}:
+    optional = {"ca_facts"} if issubclass(kind, LedgerSnapshot) else set()
+    if set(value) not in (names | {"type"}, (names - optional) | {"type"}):
         raise ValueError("checkpoint record has missing or extra fields")
     # Field names are checked above; each whitelisted dataclass validates decoded values.
     constructor = cast(_RecordConstructor, kind)
-    return constructor(**{name: _decode(value[name]) for name in names})
+    return constructor(**{name: _decode(value[name]) for name in names if name in value})
 
 
 def validated_snapshot(payload: object) -> LedgerSnapshot:
@@ -73,6 +76,11 @@ def _replay(candidate: LedgerSnapshot, rebuilt: "HoldingTaxLedger") -> LedgerSna
         rebuilt.seed_opening(opening)
     for event in candidate.dividends:
         rebuilt.add_dividend(event)
+    def replay_ca(on: date, stages: tuple[str, ...]) -> None:
+        for stage in stages:
+            for fact in candidate.ca_facts:
+                if fact.settlement_date == on and fact.stage == stage:
+                    rebuilt.add_ca_fact(fact)
     closed_days = set()
     for closing in candidate.closes:
         on = closing.settlement_date
@@ -84,7 +92,9 @@ def _replay(candidate: LedgerSnapshot, rebuilt: "HoldingTaxLedger") -> LedgerSna
         for fact in candidate.receipts:
             if fact.actual_date == on:
                 rebuilt.record_payment(fact)
+        replay_ca(on, ("create", "list"))
         rebuilt.close_day(closing)
+        replay_ca(on, ("record",))
         closed_days.add(on)
     for fact in candidate.fills:
         if fact.settlement_date not in closed_days:
@@ -92,6 +102,8 @@ def _replay(candidate: LedgerSnapshot, rebuilt: "HoldingTaxLedger") -> LedgerSna
     for fact in candidate.receipts:
         if fact.actual_date not in closed_days:
             rebuilt.record_payment(fact)
+    for on in sorted({fact.settlement_date for fact in candidate.ca_facts} - closed_days):
+        replay_ca(on, ("create", "list", "record"))
     actual = rebuilt.snapshot()
     if canonical(actual) != canonical(candidate):
         raise ValueError("checkpoint references, conservation, coverage or derived state is inconsistent")
