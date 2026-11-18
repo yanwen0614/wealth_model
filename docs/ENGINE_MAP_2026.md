@@ -30,8 +30,9 @@
 
 ## 3. 文档（三层）
 
-- 入口契约：`AGENTS.md`、`README_TRAINING_CHAIN.md`、`pyproject.toml`
- （torch cu130/cu126，`wheels/*.whl` 为仓库内提交产物，别改路径）。
+- 当前入口契约：`AGENTS.md`、根 `README.md`、`pyproject.toml`
+  （torch cu130/cu126，`wheels/*.whl` 为仓库内提交产物，别改路径）。
+- `README_TRAINING_CHAIN.md` 是历史交付快照；当前学习能力、共同初始化未完成及经济未达边界见 [NEXT 当前优先级](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)。
 - 决策事实源：`docs/per_code_normalization_spec.md`（P/R/N/G+ColumnRule）、
   `docs/prediction_target_and_tree_2026.md`（α/m+损失+择时+树定位总收口）、
   `docs/archive/`（冻结A/七路关闭/大扫除编目`logs_manifest.csv`）。

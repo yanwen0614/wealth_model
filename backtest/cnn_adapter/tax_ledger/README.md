@@ -1,6 +1,6 @@
 # 股息税务账本 foundation
 
-此包生成日终净额数量、登记日享权及未舍入应税明细，不接生产 runner、core 现金操作或真实扣税。`FORMAL_ACTUAL=False`；扣收/冻结时点、分分钱位舍入层级、特殊自然月末/闰年算法仍未完整确认。
+此包生成日终净额数量、登记日享权及未舍入应税明细，本包本身不执行core现金操作。外部`tax_ca_runner`、`tax_cash_policy`及Calendar候选已形成限定合成/CPU工程链；真实来源覆盖、完整PIT及实际税后全窗尚未验收，`FORMAL_ACTUAL=False`。候选税率/日历与现金处理的实现不代表官方税务规则认证或真实税款现金闭环。
 
 ## 输入与顺序
 
@@ -18,7 +18,7 @@
 
 - `CoverageResult.quantity_complete` 与 `tax_detail_complete` 分列。历史缺口保留，不因后续某一天完整而消失。未知税额为 `None`＋`UNRESOLVED`；已确认免税为明确Decimal零。
 - 取得日期未知时不猜FIFO顺序；发生净减则数量状态不完整。日终持仓差异或未知送转/配股等保留事实，阻断可靠明细，不删除股票。
-- 仅支持101号政策，登记日2015-09-09起；9月8日及更早未实现。普通日历域为取得/处置日1–28日且周年对应日存在，边界当天属“以内”；特殊日期不回退30/365。
+- 登记日2015-09-09起支持101号政策候选；更早日期未实现。默认`classify_holding`仅接取得/处置日1–28日且周年对应日存在的保守日历域；显式`CalendarBinding`的`classify_holding_for`另支持对应日/月末截断候选算法，均不以30/365替代自然月/年，也不构成官方日历规则认证。
 - 金额接收有限非负Decimal或十进制字符串，拒绝float。规范系数最多128位、指数绝对值最多128；超域明确拒绝。计算/规范化/序列化使用整数系数与指数，不依赖外部Decimal context，无取分和金额汇总API。
 
 ## 重放与checkpoint
@@ -37,6 +37,6 @@
 
 [390永久补充manifest](D:/code/cnn_evidence/integration_components_9d386c2_20261115/supplements/integration_390c234_70/MANIFEST.json) SHA256为`9f09183be02785474dced29b5dc00a4554e8f3c1afabaf9a3571b73c61d82971`。其封存QG_PENDING不回写；QG会话`ses_e25845745ffeLGr4tFaYA1B5N2`正式消息`msg_1db7854e0001xol0EU0IfZk94Z`已确认有限组合回归PASS，补充绑定可另存。
 
-正常父包导入门现已通过；生产runner/core cash/debit仍未接入，三项未确认税务规则保持开放，formal_actual=false。70项不代表全仓或正式税后收益验收，也未在390重跑原29d金融账户。运行代码身份与文档版本分别记录。
+当前runner/core cash/debit的限定合成/CPU工程链已接；CA税务delegation仅限来源绑定的纯现金事件，送转字段须显式为零，字段未知、mixed送转、非现金及配股不在该委托支持域。真实来源/PIT、委托消费及税款现金闭环仍待真实运行验证，formal_actual=false。上述31/70项保留原foundation运行身份，不覆盖后续工程链的全部验证，也不代表全仓或正式税后收益验收；390未重跑原29d金融账户。
 
 决策依据见[Agent Note](../../../docs/agent/note/implemented/feature/2026-11-14-holding-tax-ledger.md)。
