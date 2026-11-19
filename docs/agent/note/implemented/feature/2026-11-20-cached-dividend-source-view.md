@@ -41,5 +41,6 @@ descriptor 和 CashSourceFact 使用同一 view file/row 身份，重建经 load
 ## Consequences
 
 detached 重建只证明 consumer 视图内部一致；原 bytes/SHA/pointer 的校验由构造入口完成。
+独立 native namespace 与新账户权利域见[原生 dividend/fresh reset](2026-11-20-native-dividend-fresh-reset.md)，不改变 cached 六身份规则。
 partial 原行不升级全域覆盖，source completeness 仍不由视图断言。原来源真实性/PIT、正式税务与经济目标未关闭。
 CA context 仍是唯一 core apply owner，既有 receipt/税账及 guard 时序沿用[接线决定](2026-11-17-tax-ca-context-integration.md)。

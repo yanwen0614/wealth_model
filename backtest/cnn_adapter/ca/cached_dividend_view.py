@@ -14,6 +14,7 @@ from .corporate_actions import CorporateActionEvent
 from .tax_binding import BindingScope, CashSourceFact
 
 NAMESPACE = "cached_dividend_view_v1"
+NATIVE_NAMESPACE = "source_native_dividend_view_v1"
 IDENTITY = ("event_id", "source_row_id", "source_table", "source_version", "source_snapshot_hash", "instrument_id")
 COMPONENTS = ("每股送股比例", "每股转增比例")
 EXTRAS = (*COMPONENTS, "每股送转", "方案进度")
@@ -77,6 +78,17 @@ class CachedDividendView:
     snapshot: CorporateActionSnapshot
     facts: tuple[CashSourceFact, ...]
     view_bytes: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class SourceNativeDividendReference:
+    source_authority_uri: str
+    raw26_ref: CachedRawEvidence
+
+    def __post_init__(self):
+        text(self.source_authority_uri, "source authority URI")
+        if type(self.raw26_ref) is not CachedRawEvidence:
+            raise ValueError("native source requires an explicit raw26 reference, not cached identities")
 
 
 def _canonical(value):
@@ -539,5 +551,149 @@ def build_cached_dividend_view(
                     | {r.columns_file_sha256 for r in raw_evidence if r.columns_file_sha256 is not None})],
                 "source_completeness": "not_asserted_by_view"}
     snapshot = CorporateActionSnapshot(descriptors, MappingProxyType({NAMESPACE + ".json": view_sha}),
+        hashlib.sha256(_canonical(metadata)).hexdigest(), MappingProxyType(metadata))
+    return CachedDividendView(snapshot, tuple(facts), encoded)
+
+
+def _native_row(authority, evidence):
+    text(authority, "source authority URI")
+    records = _raw_rows(evidence)
+    if not records or len({_raw_key(row) for row in records}) != 1:
+        raise ValueError("native evidence must identify one original id/code")
+    for name in set().union(*(set(raw) for raw in records)):
+        known = [raw[name] for raw in records if raw.get(name) is not None]
+        if known and any(type(value) is not type(known[0]) or value != known[0] for value in known):
+            raise ValueError("conflicting native raw26 typed source data")
+    identifier, code = _raw_key(records[0])
+    event_id = f"source-native-dividend-v1:{identifier}:{code}"
+    row = {"_consumer_namespace": NATIVE_NAMESPACE, "row_identity_kind": "consumer_canonical_row_sha256",
+           "source_snapshot_hash_kind": "consumer_view_sha256", "source_authority_uri": authority,
+           "source_table": "dividend", "source_version": NATIVE_NAMESPACE, "id": identifier, "证券代码": code,
+           "event_id": event_id, "raw_evidence": list(evidence)}
+    for name in ("每股派息税前", "每股送转", *COMPONENTS):
+        amount = _raw_amount(evidence, name)
+        row[name] = None if amount is None else 0 if amount == 0 else str(amount)
+    for name in ("股权登记日", "除权除息日", "派息日", "红股上市日", "公告日期"):
+        dates = {_raw_date(raw.get(name)) for raw in records if raw.get(name) is not None}
+        if len(dates) > 1:
+            raise ValueError("native raw date conflict")
+        value = next(iter(dates), None)
+        row[name] = None if value is None else int(value.replace("-", ""))
+    progress = [raw["方案进度"] for raw in records if raw.get("方案进度") is not None]
+    if progress and any(value != progress[0] for value in progress):
+        raise ValueError("native implementation progress conflict")
+    row["方案进度"] = None if not progress else _encode(progress[0])
+    total, cash = _raw_amount(evidence, "每股送转"), _raw_amount(evidence, "每股派息税前")
+    complete = any(raw.get("每股送转") is not None and _number(raw["每股送转"]) == 0 and all(
+        name in raw and (_number(raw[name]) is None or _number(raw[name]) == 0) for name in COMPONENTS) for raw in records)
+    zero = complete and total == 0 and all(_raw_amount(evidence, name) in (None, 0) for name in COMPONENTS)
+    row["share_action_rule"] = "aggregate_total_zero_no_share_action" if zero else None
+    unknown = ["implementation_not_certified", "known_at_unknown"]
+    if cash is None:
+        unknown.append("cash_amount_unknown")
+    elif cash:
+        unknown.append("cash_tax_unknown")
+        if any(row[name] is None for name in ("股权登记日", "除权除息日", "派息日", "公告日期")):
+            unknown.append("raw_cash_stage_evidence_missing")
+    if total or any(_raw_amount(evidence, name) for name in COMPONENTS):
+        unknown.extend(("share_tax_unknown", "fractional_rule_unknown"))
+    if progress and str(progress[0]) != "3":
+        unknown.append("raw_implementation_not_confirmed")
+    if any(raw.get("记录类型") == "touch" for raw in records):
+        unknown.append("raw_touch_not_dividend")
+    if row["除权除息日"] is None:
+        unknown.append("ex_date_missing")
+    row["unknown"] = sorted(unknown)
+    return {**row, "_row_hash": hashlib.sha256(_canonical(row)).hexdigest()}
+
+
+def descriptor_from_source_native_row(row, *, table, file_sha256):
+    _hash(file_sha256)
+    if row.get("_consumer_namespace") != NATIVE_NAMESPACE or table != "dividend":
+        raise ValueError("explicit source-native dividend namespace required")
+    expected = _native_row(row.get("source_authority_uri"), row.get("raw_evidence", ()))
+    if _canonical(dict(row)) != _canonical(expected):
+        raise ValueError("native canonical row identity/economics mismatch")
+    def on(name):
+        value = expected[name]
+        return None if value is None else _raw_date(value)
+    ex = on("除权除息日")
+    cash = _raw_amount(row["raw_evidence"], "每股派息税前")
+    total = _raw_amount(row["raw_evidence"], "每股送转")
+    event = None if ex is None else CorporateActionEvent(
+        expected["event_id"], expected["证券代码"], "capitalization" if total else "cash_dividend",
+        "dividend", expected["id"], file_sha256, NATIVE_NAMESPACE, ex_date=date.fromisoformat(ex),
+        record_date=None if on("股权登记日") is None else date.fromisoformat(on("股权登记日")),
+        pay_date=None if on("派息日") is None else date.fromisoformat(on("派息日")),
+        listing_date=None if on("红股上市日") is None else date.fromisoformat(on("红股上市日")),
+        announced_date=None if on("公告日期") is None else date.fromisoformat(on("公告日期")),
+        gross_cash_per_share=None if cash is None else float(cash), share_ratio=None if total is None else float(total))
+    return ActionDescriptor(expected["event_id"], expected["证券代码"], "dividend", file_sha256, MappingProxyType(expected),
+        expected["方案进度"], None if on("股权登记日") is None else date.fromisoformat(on("股权登记日")), event, tuple(expected["unknown"]))
+
+
+def build_source_native_dividend_view(
+    pinned_payloads: Mapping[str, bytes], references: Sequence[SourceNativeDividendReference], *,
+    scope: BindingScope, source_evidence: Sequence[CachedCashEvidence] = (),
+) -> CachedDividendView:
+    """Raw-only consumer identities; no cached or exporter identity is manufactured."""
+    if type(scope) is not BindingScope:
+        raise ValueError("exact frozen scope required")
+    documents, sizes = {}, {}
+    for sha, raw in pinned_payloads.items():
+        _hash(sha)
+        if type(raw) is not bytes or hashlib.sha256(raw).hexdigest() != sha:
+            raise ValueError("native raw payload SHA256 mismatch")
+        documents[sha] = json.loads(raw, parse_float=Decimal, parse_constant=_invalid_constant, object_pairs_hook=_pairs)
+        sizes[sha] = len(raw)
+    grouped = {}
+    for ref in references:
+        if type(ref) is not SourceNativeDividendReference:
+            raise ValueError("exact source-native reference required")
+        ref.__post_init__()
+        raw_ref = ref.raw26_ref
+        if not (raw_ref.pointer.startswith("/records/") and raw_ref.pointer.endswith("/v")):
+            raise ValueError("native source requires the closed raw26 chunk shape")
+        if any(getattr(raw_ref, name) is None for name in ("columns_pointer", "columns_file_sha256", "role_pointer",
+                "flags_pointer", "binary64_hex_pointer", "closed_eof_pointer")):
+            raise ValueError("native source requires every explicit raw26 evidence reference")
+        key, record = _raw_detail(documents, sizes, raw_ref)
+        event_id = f"source-native-dividend-v1:{key[0]}:{key[1]}"
+        previous = grouped.get(event_id)
+        if previous is None:
+            previous = (ref.source_authority_uri, {})
+            grouped[event_id] = previous
+        if previous[0] != ref.source_authority_uri:
+            raise ValueError("conflicting authorities for the same native event identity")
+        identity = (raw_ref.file_sha256, raw_ref.pointer, record["columns_file_sha256"], raw_ref.columns_pointer or "")
+        if identity in previous[1] and previous[1][identity] != record:
+            raise ValueError("conflicting native raw reference metadata")
+        previous[1][identity] = record
+    rows = [_native_row(authority, tuple(record for _, record in sorted(records.items())))
+            for _, (authority, records) in sorted(grouped.items())]
+    encoded = _canonical(rows)
+    view_sha = hashlib.sha256(encoded).hexdigest()
+    descriptors = tuple(descriptor_from_source_native_row(row, table="dividend", file_sha256=view_sha) for row in rows)
+    claims = {}
+    for evidence in source_evidence:
+        if type(evidence) is not CachedCashEvidence or evidence.event_id in claims or evidence.event_id not in grouped:
+            raise ValueError("duplicate, invalid or unmatched native source evidence")
+        claims[evidence.event_id] = evidence
+    facts = []
+    for item in descriptors:
+        cash = _raw_amount(item.raw_row["raw_evidence"], "每股派息税前")
+        evidence = claims.get(item.event_id)
+        source = None if cash is None else json.dumps({"kind": "cached_json_numeric_lexeme", "namespace": NATIVE_NAMESPACE,
+            "source_authority_uri": item.raw_row["source_authority_uri"], "field": "每股派息税前",
+            "raw_evidence": item.raw_row["raw_evidence"], "source_snapshot_hash_kind": "consumer_view_sha256",
+            "claim": "pinned raw JSON tokens; raw vendor version UNKNOWN_NOT_A_DB_COLUMN"}, sort_keys=True)
+        facts.append(CashSourceFact(scope, item.event_id, item.instrument_id, "dividend", view_sha, item.raw_row["_row_hash"],
+            cash, source, None if evidence is None else evidence.implementation_confirmed,
+            None if evidence is None else evidence.implementation_source, None if evidence is None else evidence.known_asof,
+            None if evidence is None else evidence.availability_source))
+    metadata = {"source_namespace": NATIVE_NAMESPACE, "source_snapshot_hash_kind": "consumer_view_sha256",
+                "view_file_sha256": view_sha, "source_completeness": "not_asserted_by_view",
+                "original_payloads": [{"sha256": sha, "bytes": sizes[sha]} for sha in sorted(documents)]}
+    snapshot = CorporateActionSnapshot(descriptors, MappingProxyType({NATIVE_NAMESPACE + ".json": view_sha}),
         hashlib.sha256(_canonical(metadata)).hexdigest(), MappingProxyType(metadata))
     return CachedDividendView(snapshot, tuple(facts), encoded)
