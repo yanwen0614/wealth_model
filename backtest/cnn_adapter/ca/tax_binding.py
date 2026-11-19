@@ -212,10 +212,13 @@ def _full_cash_issues(item: ActionDescriptor, *, mixed: bool = False) -> set[str
         issues.add("unsupported_or_missing_cash_event")
     elif item.event.kind != "cash_dividend" and not mixed:
         issues.add("mixed_or_non_cash_event")
+    aggregate_zero = (item.raw_row.get("_consumer_namespace") == "cached_dividend_view_v1"
+                      and item.raw_row.get("share_action_rule") == "aggregate_total_zero_no_share_action")
     for name in ("每股送转", "每股送股比例", "每股转增比例"):
         value = item.raw_row.get(name)
         if value is None:
-            issues.add("share_components_unknown")
+            if not aggregate_zero:
+                issues.add("share_components_unknown")
         elif _comparison_amount(value) != 0 and not mixed:
             issues.add("mixed_or_non_cash_event")
     if mixed:

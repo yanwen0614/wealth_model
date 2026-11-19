@@ -12,6 +12,8 @@ normal70保留[R5原范围结果](/D:/code/cnn_evidence/integration_98d6a64_qa_r
 
 ## 根级文档
 
+cached 现金来源接口见[cached dividend source view](agent/note/implemented/feature/2026-11-20-cached-dividend-source-view.md)：保留原身份/NULL，独立 raw 明示 T=0 才进入窄 cash 域；consumer rowSHA 不作 exporter 或完整性证明。
+
 | 文件 | 作用 | 维护状态 |
 |---|---|---|
 | `AGENTS.md` | 给 AI 代理的项目约定（命令、架构、数据契约、坑） | 活文档，改动前先读 |
