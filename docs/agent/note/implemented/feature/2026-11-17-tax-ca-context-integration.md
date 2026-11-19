@@ -83,3 +83,4 @@ CA 与数量完整性分别进入 DayClose 的对应公开字段；未知不会�
 
 相关基础：[纯身份绑定](2026-11-17-ca-tax-identity-binding.md)、
 [税 calendar](2026-11-17-tax-calendar-profile.md)、[持股税务账本](2026-11-14-holding-tax-ledger.md)。
+来源的 cached namespace 与独立原行 T=0 窄域由[cached source view 决定](2026-11-20-cached-dividend-source-view.md)拥有；不改变唯一 core owner 或原 guard 时序。
