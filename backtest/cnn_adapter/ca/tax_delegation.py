@@ -1,11 +1,13 @@
 """Frozen CA identity plan and bounded per-event cash-tax delegation."""
 import hashlib
 import json
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from types import MappingProxyType
+from zoneinfo import ZoneInfo
 
 from backtest_core.contracts.account import AccountState
 from backtest_core.contracts.account_actions import (
@@ -218,16 +220,10 @@ class CashTaxDelegation:
         bound = next(event for event in self.plan.binding.events if event.event_id == item.event_id)
         if bound.full_event_covered:
             return False
-        operation = self.record_operation(item)
-        if operation is not None and operation.effective_date > update.trading_date:
-            return False
-        if operation is not None and operation.operation_id in update.post_state.processed_action_operations:
-            if update.post_state.record_positions.get(operation.operation_id) == 0:
-                return False
-        return update.post_state.positions.get(item.instrument_id, 0) > 0 or any(
-            entry.instrument_id == item.instrument_id and entry.shares > 0
-            for entry in update.post_state.unlisted_entitlements.values()
-        )
+        guard = next(guard for guard in self.plan.guard_records if guard.event_id == item.event_id)
+        record_due = (self._last_update is not update or self._cutoff is None
+                      or self._cutoff.astimezone(ZoneInfo("Asia/Shanghai")).time() >= time(15))
+        return guard.exposure_status(update.post_state, update.trading_date, record_due=record_due) == "UNKNOWN"
 
     def _payment_has_receivable(self, context, item, payment: CashPayment, preceding, quantity: float) -> bool:
         declaration = next((entry for entry in self.plan.binding.declarations
@@ -270,6 +266,11 @@ class CashTaxDelegation:
             raise ValueError("policy attachment or operation window missing")
         operations = []
         guard_ids = {guard.record.operation_id for guard in self.plan.guard_records if guard.record is not None}
+        for guard in self.plan.guard_records:
+            if guard.record is not None and guard.record.effective_date >= day:
+                continue
+            if context.post_state is None or guard.exposure_status(context.post_state, day, record_due=False) == "UNKNOWN":
+                raise ValueError(f"{guard.event_id}: unknown corporate-action entitlement")
         for operation in self.plan.operations:
             if operation.effective_date != day:
                 continue
@@ -284,7 +285,13 @@ class CashTaxDelegation:
             if quantity is None:
                 context._issue(item, "missing_actual_record_for_delegation")
             assert quantity is not None
+            if type(quantity) not in (int, float) or not math.isfinite(quantity) or quantity < 0:
+                context._issue(item, "invalid_actual_record_for_delegation")
             if quantity == 0:
+                proof = GuardRecordMapping(self.plan.scope.account_id, item.event_id, item.instrument_id,
+                                           "frozen_delegation_zero_check", record)
+                if context.post_state is None or not proof.zero_proven(context.post_state):
+                    context._issue(item, "zero_record_conflicts_with_existing_rights")
                 continue
             context._validate_positive(item, quantity)
             if isinstance(operation, (CreateShareEntitlement, ListShareEntitlement)):
