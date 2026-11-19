@@ -16,8 +16,13 @@ CA context 的零暴露登记探针也不能冒充有税务享权的分红声明
 机械日期和数量检查仍由 context 执行。默认无委托的 strict context 仍拒绝正现金未知税务。
 
 未知、混合送转及配股继续保留 descriptor 和登记暴露检查。
-`GuardRecordMapping` 只允许相同计划/source 映射的权威登记数量 0 作为未暴露证据，
-同时用于税 reserve 暴露计算和日终 CA 覆盖；登记为正或缺登记不会获得此豁免。
+`GuardRecordMapping` 只允许相同账户/事件/计划/source 映射下，processed 登记的有效数值恰为 0，
+且相关事件或代码没有正未上市权益、现金应收等既存权利，作为未暴露证据。
+相同判定用于税 reserve、CA observer 和阶段操作的零数量 shortcut；登记为正或已到期却缺登记硬停。
+登记日 core 在开盘订单后、BEFORE_DECISION 前登记。未来登记及同日登记前为 PENDING_RECORD，
+不伪造零、不因尚未执行就 reserve 全部现金；BEFORE_DECISION、日终和次日仍无反馈为 UNKNOWN。
+observer 使用绑定的实际截止时钟，登记日 15:00 起必须有权威记录；时钟真实性仍是 caller claim。
+真实零登记后的新买入保留正常交易，不给该事件补造 CA 现金或税事实。
 已知零现金没有伪造的 DividendDeclaration 或经济现金阶段。
 登记后的部分或全部卖出不消灭历史享权；纯现金支付不要求当前持仓等于登记数量。
 同日除息和派息时，付款检查允许本批已经排在付款之前、与 binder 声明匹配的应收阶段。
@@ -59,6 +64,8 @@ V2 policy 缺调用方显式预期绑定、legacy policy 配 V2、绑定不匹�
 
 - 同时挂 provider 和 context hook：可能重复发送 CA，故只由 context 发冻结操作。
 - 为未知登记伪造税声明：混淆零暴露与免税，故保留独立 guard 映射。
+- 以当前可卖量、当前空仓或 record=0 的单字段判定未暴露：会漏掉锁定股、历史登记权利及正未上市权益。
+- 在同日第一个开盘 snapshot 就要求登记完成：早于 core 的登记阶段，会阻断正常 pending；故按真实阶段分辨等待与缺失。
 - 复用会过滤重复 update 的研究观察者：无法验证完整权威反馈，故直接使用透明 CompositeObserver。
 - 对所有新入口限制 legacy：稳定公开契约已支持显式 V2，故使用严格匹配而非额外限制。
 - 将 source claim 或合成现金闭环当作正式税后证明：缺真实完整性与 PIT 证据，故 formal_actual 恒 false。

@@ -120,19 +120,42 @@ class GuardRecordMapping:
             object.__setattr__(self, "record", replace(self.record))
 
     def zero_proven(self, account: AccountState) -> bool:
-        return self.record is not None and self.record.operation_id in account.processed_action_operations and (
-            account.record_positions.get(self.record.operation_id) == 0
-        )
+        if self.record is None or self.record.operation_id not in account.processed_action_operations:
+            return False
+        quantity = account.record_positions.get(self.record.operation_id)
+        if type(quantity) not in (int, float) or quantity != 0:
+            return False
+        for entry in account.unlisted_entitlements.values():
+            if (entry.event_id == self.event_id or entry.instrument_id == self.instrument_id) and (
+                type(entry.shares) not in (int, float) or entry.shares != 0
+            ):
+                return False
+        for entry in account.cash_receivables.values():
+            if (entry.event_id == self.event_id or entry.instrument_id == self.instrument_id) and (
+                type(entry.gross_amount) not in (int, float) or entry.gross_amount != 0
+            ):
+                return False
+        return True
+
+    def exposure_status(self, account: AccountState, day: date, *, record_due: bool) -> str:
+        if self.record is not None:
+            if self.record.operation_id in account.processed_action_operations:
+                return "PROVEN_ZERO" if self.zero_proven(account) else "UNKNOWN"
+            if self.record.effective_date > day or (self.record.effective_date == day and not record_due):
+                return "PENDING_RECORD"
+        return "UNKNOWN"
 
 
 def known_guard_actions(
     account: AccountState, guards: tuple[GuardRecordMapping, ...], day: date,
+    *, record_due: bool = True,
 ) -> tuple[set[str], set[str]]:
     known, issues = set(), set()
     for guard in guards:
-        if guard.record is not None and guard.record.effective_date > day:
+        status = guard.exposure_status(account, day, record_due=record_due)
+        if status == "PENDING_RECORD":
             continue
-        if guard.zero_proven(account):
+        if status == "PROVEN_ZERO":
             assert guard.record is not None
             known.add(guard.record.operation_id)
         else:
@@ -160,7 +183,10 @@ def _exposure(
     known_actions = {identifier for item in visible
                      for identifier in (item.record_operation_id, item.receivable_operation_id, item.payment_operation_id)
                      if identifier is not None}
-    guard_actions, guard_issues = known_guard_actions(context.state, guard_records, context.trading_date)
+    record_due = context.phase in (CashPhase.BEFORE_DECISION, CashPhase.AFTER_ALL_FILLS_AND_TERMINAL_ACTIONS)
+    guard_actions, guard_issues = known_guard_actions(context.state, guard_records, context.trading_date, record_due=record_due)
+    if guard_issues:
+        raise ValueError("unknown corporate-action entitlement: " + ",".join(sorted(guard_issues)))
     known_actions.update(guard_actions)
     quantity_ids = quantity_actions(context.state, quantity_bindings, known_asof)
     known_actions.update(quantity_ids)
