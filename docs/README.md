@@ -8,6 +8,8 @@ normal70保留[R5原范围结果](/D:/code/cnn_evidence/integration_98d6a64_qa_r
 
 股息税务账本[foundation源码](../backtest/cnn_adapter/tax_ledger/README.md)保留原验收证据身份。当前 core0.2.3、Calendar 及 CA 工程链提供来源绑定的 V1 纯现金、显式免税资本转增，以及默认关闭的 [TEST_ONLY mixed V2 现金/收入分离](agent/note/implemented/feature/2026-11-19-mixed-ca-income-allocation.md)。真实 mixed 的收入分配规则与配股不在已认证支持域。真实来源、完整 PIT 及实际税后全窗尚未验收，见 [NEXT](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)；formal_actual=false。
 
+有界股息来源读取采用 [validity CTE 物化](agent/note/implemented/bug-fix/2026-11-20-dividend-validity-materialization.md)，固定来源域已完成读取及原引用核对；未决事件、其他 CA 域、税务能力和策略验收仍分开保留。
+
 ## 根级文档
 
 | 文件 | 作用 | 维护状态 |
