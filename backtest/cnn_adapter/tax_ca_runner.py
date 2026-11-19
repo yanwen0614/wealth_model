@@ -66,9 +66,11 @@ def run_statutory_ca_backtest(
     execution_config: ExecutionConfig, portfolio_config: PortfolioConfig, cost_config: CostConfig,
     observers: Sequence[object] = (), calendar_binding: CalendarBinding | None = None,
     market_binding: "BoundEpisodeMarket | None" = None,
-    quantity_bindings: Sequence[CAQuantityBinding] = (), **kwargs: Any,
+    quantity_bindings: Sequence[CAQuantityBinding] = (), allow_test_only_mixed: bool = False, **kwargs: Any,
 ):
     """No buffer or old adapter hook; coverage/PIT authenticity remains a caller assertion."""
+    if type(allow_test_only_mixed) is not bool or (allow_test_only_mixed and market_binding is not None):
+        raise ValueError("TEST_ONLY mixed allocation requires explicit bool and cannot bind a production market episode")
     policy_binding = calendar_binding_for(policy.tax_state)
     if calendar_binding is None:
         if policy_binding is not None:
@@ -132,7 +134,8 @@ def run_statutory_ca_backtest(
                       run_id=binding.run_id, model_id="portfolio-market-binding", signal_dates=binding.decision_dates,
                       evaluation_end=binding.main_end, cost_config_resolver=binding.cost_resolver,
                       quantity_rule_resolver=resolve)
-    plan = build_tax_delegation_plan(snapshot, scope=binding_scope, source_facts=source_facts, quantity_bindings=quantity_bindings)
+    plan = build_tax_delegation_plan(snapshot, scope=binding_scope, source_facts=source_facts,
+                                     quantity_bindings=quantity_bindings, allow_test_only_mixed=allow_test_only_mixed)
     if {item.instrument_id for item in snapshot.descriptors} - {opening.code for opening in policy.tax_state.ledger.openings}:
         raise ValueError("CA snapshot contains codes outside declared tax opening scope")
     if any(days[0] <= op.effective_date <= days[-1] and op.effective_date not in days for op in plan.operations):
@@ -159,5 +162,6 @@ def run_statutory_ca_backtest(
                                       "execution_calendar_sha256": expected_calendar_sha256,
                                       "occupancy_peak": str(max((len(row.codes) for row in audit.records), default=0)),
                                       "occupancy_updates": str(len(audit.records)), "ca_execution_owner": "context",
-                                      "ca_observer_clock_source": observer_clock_source,
-                                      "formal_actual": "false"})
+                                       "ca_observer_clock_source": observer_clock_source,
+                                       "mixed_ca_allocation_scope": "TEST_ONLY" if allow_test_only_mixed else "no_test_only_opt_in",
+                                       "formal_actual": "false"})

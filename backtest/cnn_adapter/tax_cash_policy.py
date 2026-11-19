@@ -35,13 +35,18 @@ from .tax_execution import (
 )
 from .tax_ledger.contracts import (
     CAQuantityBinding,
+    CAQuantityBindingV2,
     CAQuantityFact,
     DayClose,
+    DividendAllocationV2,
     DividendEvent,
+    DividendEventV2,
     DividendReceipt,
     FillFact,
     PositionCoverage,
     exact_tax,
+    rational,
+    rational_cents,
     stable_id,
     text,
 )
@@ -221,9 +226,12 @@ def _exposure(
             issues.add("entitlement_amount_or_source_unknown")
             unknown = True
             continue
-        amounts[key] = amounts.get(key, 0) + allocation.remaining_shares * ceil_cents(
-            exact_tax(allocation.gross_per_share, 1, "0.2"),
-        )
+        if type(allocation) is DividendAllocationV2:
+            cents = 0 if not allocation.remaining_shares else allocation.remaining_shares * rational_cents(
+                rational(allocation) / allocation.remaining_shares / 5)
+        else:
+            cents = allocation.remaining_shares * ceil_cents(exact_tax(allocation.gross_per_share, 1, "0.2"))
+        amounts[key] = amounts.get(key, 0) + cents
     registered: dict[tuple[str, str, str], DividendDeclaration] = {}
     for declaration in declarations:
         if declaration.known_asof > known_asof:
@@ -263,7 +271,8 @@ def _exposure(
                 issues.add("declared_cash_dividend_amount_or_source_unknown")
                 unknown = True
             continue
-        amounts[key] = int(shares) * ceil_cents(exact_tax(event.gross_per_share, 1, "0.2"))
+        basis = event.taxable_base_per_record_share if type(event) is DividendEventV2 else event.gross_per_share
+        amounts[key] = int(shares) * ceil_cents(exact_tax(basis, 1, "0.2"))
     return sum(amounts.values()), issues, unknown
 
 
@@ -357,6 +366,19 @@ def plan_policy_cash(
                 raise ValueError("unbounded tax coverage blocks conditional buy commit")
             if candidate.available_cash:
                 emit(CashOperationKind.RESERVE, candidate.available_cash)
+            return
+        if any(type(item.event) is DividendEventV2 for item in declarations) or any(
+            type(item) is DividendAllocationV2 for item in state.ledger.allocations
+        ):
+            # Tax requirements are integer cents. Credit only actual whole cents;
+            # retain sub-cent reservation residue rather than emit a float tail.
+            delta = requirement() - _floor_cents(held)
+            if delta > 0:
+                cents = delta if context.phase == CashPhase.BEFORE_BUY_COMMIT else min(delta, _floor_cents(candidate.available_cash))
+                if cents:
+                    emit(CashOperationKind.RESERVE, cents / 100)
+            elif delta < 0:
+                emit(CashOperationKind.RELEASE, -delta / 100)
             return
         target = requirement() / 100
         if target > held:
@@ -456,11 +478,14 @@ class StatutoryTaxCashPolicy:
         self.ca_source_complete = ca_source_complete
         self.quantity_source_complete = quantity_source_complete
         self.quantity_bindings = tuple(quantity_bindings)
-        if any(type(b) is not CAQuantityBinding for b in self.quantity_bindings):
+        if any(type(b) not in (CAQuantityBinding, CAQuantityBindingV2) for b in self.quantity_bindings):
             raise ValueError("explicit immutable quantity bindings required")
         ids = [identifier for b in self.quantity_bindings for identifier in (b.record_id, b.create_id, b.list_id)]
-        if (any(type(b) is not CAQuantityBinding or (b.account_id, b.code) not in {(account_id, code) for code in codes}
-                for b in self.quantity_bindings) or len(ids) != len(set(ids)) or set(ids) & (set(identifiers) | set(guard_ids))):
+        shared = {b.record_id for b in self.quantity_bindings if type(b) is CAQuantityBindingV2
+                  for d in declarations if type(d.event) is DividendEventV2
+                  and (b.event_id, b.code, b.record_id) == (d.cash_event_id, d.event.code, d.record_operation_id)}
+        if (any((b.account_id, b.code) not in {(account_id, code) for code in codes} for b in self.quantity_bindings)
+                or len(ids) != len(set(ids)) or set(ids) & set(guard_ids) or set(ids) & set(identifiers) != shared):
             raise ValueError("quantity binding scope or operation identity conflict")
         self._receivables: dict[str, CashReceivable] = {}
         self._observer_active = False

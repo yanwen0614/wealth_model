@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, fields
 from datetime import date, datetime
 from decimal import Decimal
+from fractions import Fraction
 from hashlib import sha256
 
 SCHEMA_VERSION = "tax_ledger_v1"
@@ -80,6 +81,63 @@ def exact_tax(gross: Decimal | str, shares: int, rate: Decimal | str) -> Decimal
     a, ae = decimal_parts(gross)
     b, be = decimal_parts(rate)
     return decimal_value(f"{a * shares * b}e{ae + be}")
+
+
+MIXED_BASIS_FIELDS = ("taxable_base_per_record_share", "taxable_base_source", "taxable_base_rule", "taxable_base_unit",
+                      "tax_allocation_rule", "tax_allocation_source", "tax_allocation_stage", "test_only")
+
+
+def mixed_basis(record: object) -> dict:
+    return {name: getattr(record, name) for name in MIXED_BASIS_FIELDS}
+
+
+def validate_mixed_basis(record: object) -> None:
+    amount = decimal_value(getattr(record, "taxable_base_per_record_share"))
+    object.__setattr__(record, "taxable_base_per_record_share", amount)
+    source = getattr(record, "taxable_base_source")
+    text(source, "explicit aggregate taxable income source")
+    if source.strip().upper() in ("UNKNOWN", "UNCONFIRMED"):
+        raise ValueError("aggregate taxable income source unknown")
+    expected = ("disclosed_aggregate_per_record_share", "per_record_share", "TEST_ONLY_proportional_at_create_v1",
+                "TEST_ONLY:proportional_income_oracle_v1", "create", True)
+    actual = tuple(getattr(record, name) for name in MIXED_BASIS_FIELDS[2:])
+    if actual != expected or getattr(record, "test_only") is not True:
+        raise ValueError("unsupported income allocation source/rule/unit/stage; only explicit TEST_ONLY oracle exists")
+
+
+def rational(record: object, prefix: str = "income") -> Fraction:
+    numerator, denominator = getattr(record, prefix + "_numerator"), getattr(record, prefix + "_denominator")
+    if type(numerator) is not int or type(denominator) is not int or numerator < 0 or denominator <= 0:
+        raise ValueError("income requires nonnegative integer numerator and positive denominator")
+    if max(len(str(numerator)), len(str(denominator))) > 512:
+        raise ValueError("income representation exceeds supported range")
+    value = Fraction(numerator, denominator)
+    if (value.numerator, value.denominator) != (numerator, denominator):
+        raise ValueError("income rational must be reduced")
+    return value
+
+
+def rational_fields(value: Fraction, prefix: str = "income") -> dict[str, int]:
+    return {prefix + "_numerator": value.numerator, prefix + "_denominator": value.denominator}
+
+
+def exact_decimal(value: Fraction) -> Decimal | None:
+    """Return only terminating exact decimals; repeating amounts remain rational."""
+    denominator, twos, fives = value.denominator, 0, 0
+    while denominator % 2 == 0:
+        denominator //= 2
+        twos += 1
+    while denominator % 5 == 0:
+        denominator //= 5
+        fives += 1
+    if denominator != 1:
+        return None
+    power = max(twos, fives)
+    return decimal_value(f"{value.numerator * 2 ** (power - twos) * 5 ** (power - fives)}e{-power}")
+
+
+def rational_cents(value: Fraction) -> int:
+    return (value.numerator * 100 + value.denominator - 1) // value.denominator
 
 
 def stable_id(namespace: str, *parts: str) -> str:
@@ -185,13 +243,34 @@ class DividendEvent:
             object.__setattr__(self, "gross_per_share", decimal_value(self.gross_per_share))
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DividendEventV2(DividendEvent):
+    taxable_base_per_record_share: Decimal | str
+    taxable_base_source: str
+    taxable_base_rule: str
+    taxable_base_unit: str
+    tax_allocation_rule: str
+    tax_allocation_source: str
+    tax_allocation_stage: str
+    test_only: bool
+
+    def __post_init__(self) -> None:
+        DividendEvent.__post_init__(self)
+        if self.gross_per_share is None or self.source_id is None:
+            raise ValueError("V2 requires explicit actual cash and event source")
+        validate_mixed_basis(self)
+
+
 def key(record: object) -> tuple[str, str]:
     return getattr(record, "account_id"), getattr(record, "code")
 
 
 def checked_tuple(record: object, name: str, kind: type) -> None:
     raw = getattr(record, name)
-    if not isinstance(raw, (tuple, list)) or any(type(item) is not kind for item in raw):
+    allowed = {DividendEvent: (DividendEvent, DividendEventV2),
+               DividendAllocation: (DividendAllocation, DividendAllocationV2),
+               TaxObligation: (TaxObligation, TaxObligationV2)}.get(kind, (kind,))
+    if not isinstance(raw, (tuple, list)) or any(type(item) not in allowed for item in raw):
         raise ValueError(f"{name} requires a sequence of {kind.__name__}")
     object.__setattr__(record, name, tuple(raw))
 
@@ -296,6 +375,45 @@ class DividendAllocation:
             object.__setattr__(self, "gross_per_share", decimal_value(self.gross_per_share))
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DividendAllocationV2(DividendAllocation):
+    taxable_base_per_record_share: Decimal | str
+    taxable_base_source: str
+    taxable_base_rule: str
+    taxable_base_unit: str
+    tax_allocation_rule: str
+    tax_allocation_source: str
+    tax_allocation_stage: str
+    test_only: bool
+    record_parent_id: str
+    record_parent_shares: int
+    admitted_shares: int
+    income_numerator: int
+    income_denominator: int
+    released_income_numerator: int
+    released_income_denominator: int
+
+    def __post_init__(self) -> None:
+        identity(self)
+        for name in ("allocation_id", "event_id", "lot_id", "record_parent_id"):
+            text(getattr(self, name), name)
+        day(self.record_date, "record_date")
+        optional_day(self.pay_date, "pay_date")
+        for amount in (self.admitted_shares, self.record_parent_shares, self.registered_shares,
+                       self.disposed_shares, self.remaining_shares):
+            quantity(amount)
+        if self.admitted_shares != self.disposed_shares + self.remaining_shares:
+            raise ValueError("V2 lot allocation shares do not conserve")
+        if self.registered_shares != (self.record_parent_shares if self.lot_id == self.record_parent_id else 0):
+            raise ValueError("registered old shares cannot be attributed to child")
+        object.__setattr__(self, "gross_per_share", decimal_value(self.gross_per_share))
+        validate_mixed_basis(self)
+        rational(self)
+        rational(self, "released_income")
+        if self.remaining_shares == 0 and rational(self):
+            raise ValueError("disposed allocation cannot retain income")
+
+
 @dataclass(frozen=True, slots=True)
 class TaxObligation:
     account_id: str
@@ -327,10 +445,28 @@ class TaxObligation:
                 object.__setattr__(self, name, decimal_value(value))
         if self.rate not in (None, Decimal("0"), Decimal("0.1"), Decimal("0.2")):
             raise ValueError("unsupported rate")
-        if self.status == "DETAIL" and (self.issues or self.rate is None or self.unrounded_tax is None):
+        if self.status == "DETAIL" and (self.issues or self.rate is None or (self.unrounded_tax is None and type(self) is TaxObligation)):
             raise ValueError("DETAIL requires known rate/amount without gaps")
         if self.status == "UNRESOLVED" and (not self.issues or self.unrounded_tax is not None):
             raise ValueError("UNRESOLVED requires gaps and no reliable tax amount")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TaxObligationV2(TaxObligation):
+    income_numerator: int
+    income_denominator: int
+    tax_numerator: int | None
+    tax_denominator: int | None
+
+    def __post_init__(self) -> None:
+        TaxObligation.__post_init__(self)
+        income = rational(self)
+        if self.status == "DETAIL":
+            tax = rational(self, "tax")
+            if self.rate is None or tax != income * Fraction(self.rate) or self.unrounded_tax != exact_decimal(tax):
+                raise ValueError("released income/rate/exact tax mismatch")
+        elif self.tax_numerator is not None or self.tax_denominator is not None:
+            raise ValueError("unresolved tax cannot supply a reliable rational tax")
 
 
 @dataclass(frozen=True, slots=True)
@@ -383,13 +519,14 @@ class LedgerSnapshot:
 type LedgerRecord = (
     TaxLot | OpeningPosition | FillFact | DividendEvent | DividendReceipt | PositionCoverage
     | DayClose | Disposal | DividendAllocation | TaxObligation | CoverageResult | LedgerSnapshot | CalendarBinding
-    | CAQuantityBinding | CAQuantityFact
+    | CAQuantityBinding | CAQuantityFact | DividendEventV2 | DividendAllocationV2 | TaxObligationV2 | CAQuantityBindingV2
 )
 
 
 RECORD_TYPES: dict[str, type[LedgerRecord]] = {cls.__name__: cls for cls in (
     TaxLot, OpeningPosition, FillFact, DividendEvent, DividendReceipt, PositionCoverage,
     DayClose, Disposal, DividendAllocation, TaxObligation, CoverageResult, LedgerSnapshot,
+    DividendEventV2, DividendAllocationV2, TaxObligationV2,
 )}
 
 
@@ -480,6 +617,12 @@ class CAQuantityBinding:
     version: str = "ca_quantity_binding_v1"
 
     def __post_init__(self) -> None:
+        self._validate_identity()
+        rules = (self.tax_class, self.capital_source, self.tax_basis_rule, self.age_rule, self.fractional_rule, self.allocation_rule)
+        if rules != ("exempt_capitalization", "share_premium", "exempt_no_tax_basis", "inherit_parent", "reject_noninteger", "single_parent_only") or self.version != "ca_quantity_binding_v1":
+            raise ValueError("unsupported or unknown quantity tax/age/fractional rules")
+
+    def _validate_identity(self) -> None:
         for name in ("account_id", "code", "event_id", "source_id", "record_id", "create_id", "list_id", "file_sha256", "row_sha256"):
             text(getattr(self, name), name)
         for name in ("record_date", "effect_date", "listing_date"):
@@ -490,13 +633,39 @@ class CAQuantityBinding:
             raise ValueError("quantity knowledge requires an aware source clock")
         if self.implementation_confirmed is not True:
             raise ValueError("quantity implementation confirmation unknown")
-        rules = (self.tax_class, self.capital_source, self.tax_basis_rule, self.age_rule, self.fractional_rule, self.allocation_rule)
-        if rules != ("exempt_capitalization", "share_premium", "exempt_no_tax_basis", "inherit_parent", "reject_noninteger", "single_parent_only") or self.version != "ca_quantity_binding_v1":
-            raise ValueError("unsupported or unknown quantity tax/age/fractional rules")
 
     @property
     def digest(self) -> str:
         return stable_id("ca_quantity_binding", canonical(self))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CAQuantityBindingV2(CAQuantityBinding):
+    taxable_base_per_record_share: Decimal | str
+    taxable_base_source: str
+    taxable_base_rule: str
+    taxable_base_unit: str
+    tax_allocation_rule: str
+    tax_allocation_source: str
+    tax_allocation_stage: str
+    test_only: bool
+    bonus_ratio: Decimal | str
+    capitalization_ratio: Decimal | str
+    component_unit: str
+    version: str = "ca_quantity_binding_v2_income"
+
+    def __post_init__(self) -> None:
+        self._validate_identity()
+        validate_mixed_basis(self)
+        for name in ("bonus_ratio", "capitalization_ratio"):
+            object.__setattr__(self, name, decimal_value(getattr(self, name)))
+        rules = (self.tax_class, self.tax_basis_rule, self.age_rule, self.fractional_rule, self.allocation_rule, self.component_unit)
+        if rules != ("disclosed_aggregate", "disclosed_aggregate_per_record_share", "inherit_parent",
+                     "reject_noninteger", "per_parent_integer", "per_record_share") or self.version != "ca_quantity_binding_v2_income":
+            raise ValueError("unknown V2 quantity component/age/fractional rule")
+        text(self.capital_source, "capital source explicitly declared, including UNKNOWN")
+        if not self.bonus_ratio and not self.capitalization_ratio:
+            raise ValueError("V2 quantity binding requires an explicit positive component")
 
 
 @dataclass(frozen=True, slots=True)
@@ -508,7 +677,7 @@ class CAQuantityFact:
     parent_lots: tuple[TaxLot, ...]
 
     def __post_init__(self) -> None:
-        if type(self.binding) is not CAQuantityBinding or self.stage not in ("record", "create", "list"):
+        if type(self.binding) not in (CAQuantityBinding, CAQuantityBindingV2) or self.stage not in ("record", "create", "list"):
             raise ValueError("explicit quantity binding and stage required")
         self.binding.__post_init__()
         expected = {"record": self.binding.record_date, "create": self.binding.effect_date, "list": self.binding.listing_date}
@@ -530,4 +699,4 @@ class CAQuantityFact:
         return getattr(self.binding, {"record": "record_id", "create": "create_id", "list": "list_id"}[self.stage])
 
 
-RECORD_TYPES.update(CAQuantityBinding=CAQuantityBinding, CAQuantityFact=CAQuantityFact)
+RECORD_TYPES.update(CAQuantityBinding=CAQuantityBinding, CAQuantityBindingV2=CAQuantityBindingV2, CAQuantityFact=CAQuantityFact)
