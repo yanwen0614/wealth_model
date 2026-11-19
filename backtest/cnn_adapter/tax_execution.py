@@ -9,6 +9,7 @@ import math
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
+from fractions import Fraction
 
 from backtest_core.contracts.account import AccountState
 from backtest_core.contracts.cash import CashOperation, CashOperationKind, CashOperationRecord, cash_key
@@ -17,6 +18,7 @@ from backtest_core.engine.cash import apply_cash_operation
 from .tax_ledger.contracts import (
     CalendarBinding,
     DayClose,
+    DividendAllocationV2,
     DividendEvent,
     DividendReceipt,
     FillFact,
@@ -24,10 +26,14 @@ from .tax_ledger.contracts import (
     LedgerSnapshotV2,
     OpeningPosition,
     TaxObligation,
+    TaxObligationV2,
     canonical,
     decimal_parts,
     decimal_value,
+    exact_decimal,
     exact_tax,
+    rational,
+    rational_cents,
     stable_id,
     text,
 )
@@ -227,15 +233,20 @@ def _groups(snapshot: LedgerSnapshot, previous: tuple[TaxGroup, ...], payment_da
         if identifier in old:
             result.append(old[identifier])
             continue
-        amount = None if issues else exact_sum([_known(item.unrounded_tax) for item in members])
-        cents = None if amount is None else ceil_cents(amount)
+        if not issues and any(type(item) is TaxObligationV2 for item in members):
+            exact = sum((rational(item, "tax") if type(item) is TaxObligationV2 else Fraction(_known(item.unrounded_tax))
+                         for item in members), Fraction(0))
+            amount, cents = exact_decimal(exact), rational_cents(exact)
+        else:
+            amount = None if issues else exact_sum([_known(item.unrounded_tax) for item in members])
+            cents = None if amount is None else ceil_cents(amount)
         date_only = issues == ("special_calendar_unconfirmed",)
         upper = None
         if date_only:
-            upper = ceil_cents(exact_sum([
-                exact_tax(_known(allocations[item.allocation_id].gross_per_share), item.shares, "0.2")
-                for item in members
-            ]))
+            upper = rational_cents(sum((
+                rational(item) * Fraction(1, 5) if type(item) is TaxObligationV2 else
+                Fraction(exact_tax(_known(allocations[item.allocation_id].gross_per_share), item.shares, "0.2"))
+                for item in members), Fraction(0)))
         result.append(TaxGroup(
             identifier, ids, account, code, event, on, rate, amount, cents,
             upper if date_only else cents,
@@ -408,9 +419,13 @@ def _potential(state: TaxExecutionState) -> tuple[int, tuple[str, ...]]:
             issues.add("unbounded_entitlement_input_unknown")
             continue
         # Any future disposal partition's group-ceil sum is bounded by share/event atomic ceils.
-        upper_cents += allocation.remaining_shares * ceil_cents(exact_tax(
-            allocation.gross_per_share, 1, "0.2",
-        ))
+        if type(allocation) is DividendAllocationV2:
+            if allocation.remaining_shares:
+                upper_cents += allocation.remaining_shares * rational_cents(rational(allocation) / allocation.remaining_shares / 5)
+        else:
+            upper_cents += allocation.remaining_shares * ceil_cents(exact_tax(
+                allocation.gross_per_share, 1, "0.2",
+            ))
     # A day's date uncertainty is bounded only for its own identified obligations.
     for coverage in state.ledger.coverage:
         issues.update(issue for issue in coverage.issues

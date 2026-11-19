@@ -6,6 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time
 from decimal import Decimal
+from fractions import Fraction
 from types import MappingProxyType
 from zoneinfo import ZoneInfo
 
@@ -22,7 +23,7 @@ from backtest_core.contracts.execution_feedback import ExecutionUpdate
 
 from ..tax_cash_policy import GuardRecordMapping, StatutoryTaxCashPolicy
 from ..tax_execution import receipt_amount_matches_entitlement
-from ..tax_ledger.contracts import CAQuantityBinding, text
+from ..tax_ledger.contracts import CAQuantityBinding, CAQuantityBindingV2, DividendEventV2, mixed_basis, text
 from .corporate_action_context import CorporateActionContext
 from .corporate_action_snapshot_loader import CorporateActionSnapshot, descriptor_from_row
 from .corporate_actions import CorporateActionEvent, CorporateActionProvider
@@ -75,44 +76,69 @@ class TaxDelegationPlan:
 def build_tax_delegation_plan(
     snapshot: CorporateActionSnapshot, *, scope: BindingScope, source_facts: Sequence[CashSourceFact],
     quantity_bindings: Sequence[CAQuantityBinding] = (),
+    allow_test_only_mixed: bool = False,
 ) -> TaxDelegationPlan:
     if type(snapshot) is not CorporateActionSnapshot or type(scope) is not BindingScope:
         raise TypeError("exact public snapshot and binding scope required")
     source_facts = tuple(source_facts)
+    quantities = tuple(quantity_bindings)
+    if type(allow_test_only_mixed) is not bool:
+        raise ValueError("explicit TEST_ONLY mixed opt-in must be bool")
+    if any(type(q) is CAQuantityBindingV2 for q in quantities) and not allow_test_only_mixed:
+        raise ValueError("TEST_ONLY income allocation requires explicit opt-in; no real rule is certified")
+    mixed_ids = tuple(q.event_id for q in quantities if type(q) is CAQuantityBindingV2)
     candidates = []
     for item in snapshot.descriptors:
         event = item.event
-        if event is None or event.kind != "cash_dividend" or event.record_date is None or event.pay_date is None:
+        mixed = item.event_id in mixed_ids
+        if event is None or (event.kind != "cash_dividend" and not mixed) or event.record_date is None or (event.pay_date is None and event.gross_cash_per_share):
             continue
-        provider = CorporateActionProvider((event,))
-        for day in sorted({day for day in (event.record_date, event.ex_date, event.pay_date) if day is not None}):
+        operational = replace(event, ratio_denominator=1, rounding_rule="reject_noninteger") if mixed else event
+        provider = CorporateActionProvider((operational,))
+        stages = (event.record_date, event.ex_date, event.pay_date, *((event.listing_date,) if mixed else ()))
+        for day in sorted({day for day in stages if day is not None}):
             if scope.window_start <= day <= scope.window_end:
                 candidates.extend(provider.account_operations_for_day(day, period_id=scope.period_id, tax_policy="pretax"))
     from .tax_binding import ActionStream
     binding = bind_tax_declarations(snapshot.descriptors, scope=scope, facts=source_facts,
-                                    stream=ActionStream(scope, tuple(candidates)))
+                                    stream=ActionStream(scope, tuple(candidates)),
+                                    allow_test_only_mixed=allow_test_only_mixed, mixed_event_ids=mixed_ids)
     prototype = CorporateActionContext(snapshot, period_id=scope.period_id, reset_anchor=scope.window_start, empty_reset=True)
     operations = [op for op in candidates if op.event_id in binding.covered_event_ids]
-    quantities = tuple(quantity_bindings)
     if len({q.event_id for q in quantities}) != len(quantities):
         raise ValueError("duplicate quantity event binding")
     for q in quantities:
-        if type(q) is not CAQuantityBinding:
+        if type(q) not in (CAQuantityBinding, CAQuantityBindingV2):
             raise ValueError("explicit immutable quantity source binding required")
         q.__post_init__()
         item = next((item for item in snapshot.descriptors if item.event_id == q.event_id), None)
         e = None if item is None else item.event
-        if (item is None or e is None or e.kind != "capitalization" or e.gross_cash_per_share != 0 or not e.share_ratio
+        mixed = type(q) is CAQuantityBindingV2
+        if (item is None or e is None or e.kind != "capitalization" or (e.gross_cash_per_share != 0 and not mixed) or not e.share_ratio
                 or (q.account_id, q.code, q.file_sha256, q.row_sha256) != (scope.account_id, item.instrument_id, item.file_sha256, item.raw_row.get("_row_hash"))
                 or (q.record_date, q.effect_date, q.listing_date) != (e.record_date, e.ex_date, e.listing_date)
                 or not scope.window_start <= q.record_date < q.effect_date <= q.listing_date <= scope.window_end):
             raise ValueError("quantity source/event/window binding mismatch")
+        if mixed:
+            declaration = next((d for d in binding.declarations if d.event.event_id == q.event_id), None)
+            if (declaration is None or type(declaration.event) is not DividendEventV2
+                    or mixed_basis(declaration.event) != mixed_basis(q) or declaration.known_asof != q.known_asof
+                    or Fraction(q.bonus_ratio) != Fraction(str(item.raw_row.get("每股送股比例")))
+                    or Fraction(q.capitalization_ratio) != Fraction(str(item.raw_row.get("每股转增比例")))
+                    or Fraction(q.bonus_ratio) + Fraction(q.capitalization_ratio) != Fraction(str(item.raw_row.get("每股送转")))):
+                raise ValueError("whole mixed event income/component/knowledge evidence incomplete or mismatched")
         record = prototype.guard_record_operation(item)
         created = prototype._ex_actions(item, q.effect_date)
         listed = ListShareEntitlement(f"{scope.period_id}:{q.event_id}:share-list:{q.listing_date}", q.event_id, q.listing_date)
-        if record is None or len(created) != 1 or (record.operation_id, created[0].operation_id, listed.operation_id) != (q.record_id, q.create_id, q.list_id):
+        shares = [op for op in created if type(op) is CreateShareEntitlement]
+        if record is None or len(shares) != 1 or (not mixed and len(created) != 1) or (record.operation_id, shares[0].operation_id, listed.operation_id) != (q.record_id, q.create_id, q.list_id):
             raise ValueError("quantity operation identities differ from the unique CA context")
-        operations.extend((record, *created, listed))
+        for operation in (record, *created, listed):
+            previous = next((op for op in operations if op.operation_id == operation.operation_id), None)
+            if previous is None:
+                operations.append(operation)
+            elif previous != operation:
+                raise ValueError("mixed event stage identity/payload conflict")
     guards = []
     for item in snapshot.descriptors:
         if item.event_id in binding.covered_event_ids or item.event_id in {q.event_id for q in quantities}:

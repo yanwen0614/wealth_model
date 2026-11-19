@@ -6,7 +6,7 @@
 
 normal70保留[R5原范围结果](/D:/code/cnn_evidence/integration_98d6a64_qa_r5_attempt0001_20261115/FINAL_SUMMARY.json)：因果9＋税务31＋archive30，70项0F/0E/0S；它与d90的115项属于不同运行身份，不拼成当前全仓测试计数。工程验收不涵盖生产税务接入或策略经济晋级。
 
-股息税务账本[foundation源码](../backtest/cnn_adapter/tax_ledger/README.md)原52636b1的31项namespace测试、限定basic类型检查及源码审查通过；390正常父包导入另已验证，均保留原foundation证据身份。当前core0.2.3、Calendar及CA的限定合成/CPU工程链已接；税务delegation仅限来源绑定的纯现金事件，送转字段须显式为零，mixed/非现金/配股不在支持域。真实来源、完整PIT及实际税后全窗尚未验收，见[NEXT当前优先级](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)。[决策与证据边界](agent/note/implemented/feature/2026-11-14-holding-tax-ledger.md)，formal_actual=false。
+股息税务账本[foundation源码](../backtest/cnn_adapter/tax_ledger/README.md)保留原验收证据身份。当前 core0.2.3、Calendar 及 CA 工程链提供来源绑定的 V1 纯现金、显式免税资本转增，以及默认关闭的 [TEST_ONLY mixed V2 现金/收入分离](agent/note/implemented/feature/2026-11-19-mixed-ca-income-allocation.md)。真实 mixed 的收入分配规则与配股不在已认证支持域。真实来源、完整 PIT 及实际税后全窗尚未验收，见 [NEXT](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)；formal_actual=false。
 
 ## 根级文档
 

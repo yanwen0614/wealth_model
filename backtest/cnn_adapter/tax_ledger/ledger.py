@@ -2,16 +2,20 @@
 
 from dataclasses import replace
 from datetime import date
+from fractions import Fraction
 
 from .calendar import POLICY_RECORD_START, classify_holding, classify_holding_for
 from .contracts import (
     CalendarBinding,
+    CAQuantityBindingV2,
     CAQuantityFact,
     CoverageResult,
     DayClose,
     Disposal,
     DividendAllocation,
+    DividendAllocationV2,
     DividendEvent,
+    DividendEventV2,
     DividendReceipt,
     FillFact,
     LedgerSnapshot,
@@ -19,9 +23,14 @@ from .contracts import (
     OpeningPosition,
     TaxLot,
     TaxObligation,
+    TaxObligationV2,
     canonical,
+    exact_decimal,
     exact_tax,
     key,
+    mixed_basis,
+    rational,
+    rational_fields,
     stable_id,
 )
 
@@ -119,8 +128,15 @@ class HoldingTaxLedger:
             parents = tuple(item for item in s.lots if key(item) == key(fact) and item.remaining_shares)
             if not s.closes or s.closes[-1].settlement_date != fact.settlement_date or parents != fact.parent_lots:
                 raise ValueError("record requires the closed day's exact parent lots")
-            if sum(item.remaining_shares for item in parents) != fact.shares or (fact.shares and len(parents) != 1):
+            if sum(item.remaining_shares for item in parents) != fact.shares or (
+                type(b) is not CAQuantityBindingV2 and fact.shares and len(parents) != 1
+            ):
                 raise ValueError("record quantity or single-parent attribution unsupported")
+            if type(b) is CAQuantityBindingV2:
+                _component_shares(b, parents)
+                event = next((e for e in s.dividends if key(e) == key(fact) and e.event_id == b.event_id), None)
+                if type(event) is not DividendEventV2 or mixed_basis(event) != mixed_basis(b):
+                    raise ValueError("quantity record lacks the complete matching income declaration")
             if not any(key(item) == key(fact) and item.settlement_date == fact.settlement_date
                        and item.tax_detail_complete for item in s.coverage):
                 raise ValueError("record tax/quantity coverage unknown")
@@ -131,20 +147,29 @@ class HoldingTaxLedger:
             record = next((item for item in prior if item.stage == "record"), None)
             if record is None or record.parent_lots != fact.parent_lots or not record.shares or not fact.shares:
                 raise ValueError("quantity requires positive authoritative record and parent attribution")
+            amounts = _component_shares(b, record.parent_lots) if type(b) is CAQuantityBindingV2 else (fact.shares,)
+            if sum(amounts) != fact.shares:
+                raise ValueError("component quantities differ from authoritative core total")
+            candidate = s
+            if type(b) is CAQuantityBindingV2 and fact.stage == "create":
+                candidate = _split_income(s, b, record.parent_lots, amounts)
             if fact.stage == "list":
                 created = next((item for item in prior if item.stage == "create"), None)
                 if created is None or created.shares != fact.shares:
                     raise ValueError("listed quantity differs from captured core entitlement")
-                parent = record.parent_lots[0]
-                identifier = stable_id("ca_lot", b.digest, parent.lot_id)
-                if any(item.lot_id == identifier for item in s.lots):
-                    raise ValueError("CA child lot identity conflict")
-                child = TaxLot(*key(fact), identifier, parent.acquired_settlement_date, fact.shares, fact.shares, b.digest)
-                self._state = replace(s, lots=tuple(sorted((*s.lots, child), key=lambda item: item.lot_id)))
+                children = []
+                for parent, shares in zip(record.parent_lots, amounts, strict=True):
+                    identifier = stable_id("ca_lot", b.digest, parent.lot_id)
+                    if any(item.lot_id == identifier for item in s.lots):
+                        raise ValueError("CA child lot identity conflict")
+                    children.append(TaxLot(*key(fact), identifier, parent.acquired_settlement_date, shares, shares, b.digest))
+                candidate = replace(s, lots=tuple(sorted((*s.lots, *children), key=lambda item: item.lot_id)))
+            _assert_income(candidate)
+            self._state = candidate
         self._append("ca_facts", fact)
 
     def add_dividend(self, event: DividendEvent) -> None:
-        if type(event) is not DividendEvent:
+        if type(event) not in (DividendEvent, DividendEventV2):
             raise ValueError("expected DividendEvent")
         if self._duplicate("dividends", event, "event_id"):
             return
@@ -192,6 +217,58 @@ class HoldingTaxLedger:
         return tuple(item for item in candidate.coverage if item.settlement_date == closing.settlement_date)
 
 
+def _component_shares(binding: CAQuantityBindingV2, parents: tuple[TaxLot, ...]) -> tuple[int, ...]:
+    amounts = []
+    for parent in parents:
+        if parent.remaining_shares % 100:
+            raise ValueError("record parent is not a 100-share multiple")
+        pieces = [Fraction(ratio) * parent.remaining_shares for ratio in (binding.bonus_ratio, binding.capitalization_ratio)]
+        if any(piece.denominator != 1 for piece in pieces):
+            raise ValueError("fractional component per record parent unsupported")
+        amounts.append(sum(piece.numerator for piece in pieces))
+    return tuple(amounts)
+
+
+def _split_income(s, binding, parents, amounts):
+    allocations = {a.allocation_id: a for a in s.allocations}
+    for parent, shares in zip(parents, amounts, strict=True):
+        identifier = stable_id("allocation", binding.event_id, parent.lot_id)
+        original = allocations.get(identifier)
+        if type(original) is not DividendAllocationV2 or mixed_basis(original) != mixed_basis(binding):
+            raise ValueError("income split requires matching record-parent allocation")
+        child_id = stable_id("ca_lot", binding.digest, parent.lot_id)
+        allocation_id = stable_id("allocation", binding.event_id, child_id)
+        if allocation_id in allocations:
+            raise ValueError("income already split for this parent/stage")
+        outstanding = rational(original)
+        child_income = outstanding * Fraction(shares, original.remaining_shares + shares)
+        allocations[identifier] = replace(original, **rational_fields(outstanding - child_income))
+        allocations[allocation_id] = DividendAllocationV2(
+            *key(original), allocation_id, original.event_id, child_id, original.record_date,
+            0, 0, shares, original.gross_per_share, original.pay_date, original.source_id,
+            **mixed_basis(original), record_parent_id=parent.lot_id, record_parent_shares=parent.remaining_shares,
+            admitted_shares=shares, **rational_fields(child_income), **rational_fields(Fraction(0), "released_income"))
+    return replace(s, allocations=tuple(sorted(allocations.values(), key=lambda a: a.allocation_id)))
+
+
+def _assert_income(s) -> None:
+    groups = {}
+    for allocation in s.allocations:
+        if type(allocation) is DividendAllocationV2:
+            groups.setdefault((*key(allocation), allocation.event_id, allocation.record_parent_id), []).append(allocation)
+    for group, allocations in groups.items():
+        parent = next((a for a in allocations if a.lot_id == group[-1]), None)
+        if parent is None or any(mixed_basis(a) != mixed_basis(parent) or a.record_parent_shares != parent.record_parent_shares for a in allocations):
+            raise ValueError("income attribution identity/source mismatch")
+        total = Fraction(parent.taxable_base_per_record_share) * parent.record_parent_shares
+        released = sum((rational(a, "released_income") for a in allocations), Fraction(0))
+        outstanding = sum((rational(a) for a in allocations), Fraction(0))
+        ids = {a.allocation_id for a in allocations}
+        obligations = sum((rational(o) for o in s.obligations if type(o) is TaxObligationV2 and o.allocation_id in ids), Fraction(0))
+        if total != released + outstanding or released != obligations:
+            raise ValueError("record-parent income does not conserve released plus outstanding")
+
+
 def _initial_coverage(opening: OpeningPosition, on: date) -> CoverageResult:
     issues = set()
     if not opening.quantity_complete or opening.source_id is None:
@@ -208,7 +285,8 @@ def _initial_coverage(opening: OpeningPosition, on: date) -> CoverageResult:
 
 
 def _obligation(lot: TaxLot, allocation: DividendAllocation, disposal: Disposal,
-                coverage: CoverageResult, binding: CalendarBinding | None = None) -> TaxObligation:
+                coverage: CoverageResult, binding: CalendarBinding | None = None,
+                income: Fraction | None = None) -> TaxObligation:
     dates = allocation.record_date, lot.acquired_settlement_date, disposal.settlement_date
     rate, problems = classify_holding(*dates) if binding is None else classify_holding_for(binding, *dates)
     issues = set(problems)
@@ -219,11 +297,20 @@ def _obligation(lot: TaxLot, allocation: DividendAllocation, disposal: Disposal,
     if allocation.source_id is None:
         issues.add("dividend_source_unknown")
     amount = None
-    if not issues and allocation.gross_per_share is not None and rate is not None:
+    if type(allocation) is not DividendAllocationV2 and not issues and allocation.gross_per_share is not None and rate is not None:
         amount = exact_tax(allocation.gross_per_share, disposal.shares, rate)
     parts = (disposal.disposal_id, allocation.allocation_id)
     if binding is not None:
         parts = (binding.digest, *parts)
+    if type(allocation) is DividendAllocationV2:
+        if income is None:
+            raise ValueError("V2 disposal requires explicitly released income")
+        tax = None if issues or rate is None else income * Fraction(rate)
+        return TaxObligationV2(*key(lot), stable_id("tax", *parts), disposal.disposal_id, allocation.allocation_id,
+            disposal.shares, lot.acquired_settlement_date, disposal.settlement_date, rate,
+            None if tax is None else exact_decimal(tax), "UNRESOLVED" if issues else "DETAIL", tuple(sorted(issues)),
+            **rational_fields(income), tax_numerator=None if tax is None else tax.numerator,
+            tax_denominator=None if tax is None else tax.denominator)
     return TaxObligation(*key(lot), stable_id("tax", *parts),
                          disposal.disposal_id, allocation.allocation_id, disposal.shares,
                          lot.acquired_settlement_date, disposal.settlement_date, rate, amount,
@@ -253,11 +340,16 @@ def _dispose(lots: dict[str, TaxLot], allocations: dict[str, DividendAllocation]
                 continue
             if take > allocation.remaining_shares:
                 raise ValueError("allocation disposition would violate conservation")
+            income, extra = None, {}
+            if type(allocation) is DividendAllocationV2:
+                income = rational(allocation) * Fraction(take, allocation.remaining_shares)
+                extra = {**rational_fields(rational(allocation) - income),
+                         **rational_fields(rational(allocation, "released_income") + income, "released_income")}
             allocations[allocation.allocation_id] = replace(
                 allocation, disposed_shares=allocation.disposed_shares + take,
-                remaining_shares=allocation.remaining_shares - take,
+                remaining_shares=allocation.remaining_shares - take, **extra,
             )
-            obligations.append(_obligation(lot, allocation, disposal, coverage, binding))
+            obligations.append(_obligation(lot, allocation, disposal, coverage, binding, income))
         remaining -= take
     if remaining:
         raise ValueError("insufficient verified tax lots")
@@ -328,14 +420,23 @@ def _close(s: LedgerSnapshot, closing: DayClose) -> LedgerSnapshot:
                     if key(lot) != scope or not lot.remaining_shares:
                         continue
                     identifier = stable_id("allocation", event.event_id, lot.lot_id)
-                    allocations[identifier] = DividendAllocation(
+                    kind, extra = DividendAllocation, {}
+                    if type(event) is DividendEventV2:
+                        kind = DividendAllocationV2
+                        extra = {**mixed_basis(event), "record_parent_id": lot.lot_id,
+                                 "record_parent_shares": lot.remaining_shares, "admitted_shares": lot.remaining_shares,
+                                 **rational_fields(Fraction(event.taxable_base_per_record_share) * lot.remaining_shares),
+                                 **rational_fields(Fraction(0), "released_income")}
+                    allocations[identifier] = kind(
                         *scope, identifier, event.event_id, lot.lot_id, on, lot.remaining_shares,
-                        0, lot.remaining_shares, event.gross_per_share, event.pay_date, event.source_id,
+                        0, lot.remaining_shares, event.gross_per_share, event.pay_date, event.source_id, **extra,
                     )
         coverage_results.append(replace(result, tax_detail_complete=result.tax_detail_complete and not issues,
                                         issues=tuple(sorted(issues))))
-    return replace(s, closes=(*s.closes, closing), lots=tuple(sorted(lots.values(), key=lambda item: item.lot_id)),
+    candidate = replace(s, closes=(*s.closes, closing), lots=tuple(sorted(lots.values(), key=lambda item: item.lot_id)),
                    allocations=tuple(sorted(allocations.values(), key=lambda item: item.allocation_id)),
                    disposals=tuple(sorted(disposals, key=lambda item: item.disposal_id)),
                    obligations=tuple(sorted(obligations, key=lambda item: item.obligation_id)),
                    coverage=tuple(coverage_results))
+    _assert_income(candidate)
+    return candidate

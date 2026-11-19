@@ -15,7 +15,7 @@ from backtest_core.contracts.account_actions import (
 )
 
 from ..tax_cash_policy import DividendDeclaration
-from ..tax_ledger.contracts import DividendEvent, text
+from ..tax_ledger.contracts import DividendEvent, DividendEventV2, mixed_basis, text, validate_mixed_basis
 from .corporate_action_snapshot_loader import ActionDescriptor, descriptor_from_row
 from .corporate_actions import CorporateActionProvider
 
@@ -49,6 +49,14 @@ class CashSourceFact:
     implementation_source: str | None
     known_asof: datetime | None
     availability_source: str | None
+    taxable_base_per_record_share: Decimal | None = None
+    taxable_base_source: str | None = None
+    taxable_base_rule: str | None = None
+    taxable_base_unit: str | None = None
+    tax_allocation_rule: str | None = None
+    tax_allocation_source: str | None = None
+    tax_allocation_stage: str | None = None
+    test_only: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.scope, BindingScope):
@@ -66,6 +74,13 @@ class CashSourceFact:
         for value in (self.gross_source, self.implementation_source, self.availability_source):
             if value is not None:
                 text(value, "source evidence reference")
+        if self.taxable_base_per_record_share is not None and (
+            type(self.taxable_base_per_record_share) is not Decimal or not self.taxable_base_per_record_share.is_finite()
+            or self.taxable_base_per_record_share < 0
+        ):
+            raise ValueError("explicit income basis must be a finite nonnegative original Decimal")
+        if type(self.test_only) is not bool:
+            raise ValueError("TEST_ONLY assertion requires explicit bool")
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +116,7 @@ class BoundCashEvent:
     @property
     def full_event_covered(self) -> bool:
         """Whole-event full-cash identity scope, without tax/completeness certification."""
-        return self.status in ("BOUND_FULL_CASH", "ZERO_CASH")
+        return self.status in ("BOUND_FULL_CASH", "ZERO_CASH", "BOUND_MIXED_TEST_ONLY")
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,26 +196,40 @@ def _availability(item: ActionDescriptor, fact: CashSourceFact) -> tuple[str | N
     return kind, ()
 
 
-def _full_cash_issues(item: ActionDescriptor) -> set[str]:
+def _mixed_complete(fact: CashSourceFact | None, allowed: bool) -> bool:
+    if not allowed or fact is None:
+        return False
+    try:
+        validate_mixed_basis(replace(fact))
+    except ValueError:
+        return False
+    return True
+
+
+def _full_cash_issues(item: ActionDescriptor, *, mixed: bool = False) -> set[str]:
     issues = set(item.unknown) - {"implementation_not_certified", "known_at_unknown", "cash_tax_unknown", "cash_amount_unknown"}
     if item.source_table != "dividend" or item.event is None:
         issues.add("unsupported_or_missing_cash_event")
-    elif item.event.kind != "cash_dividend":
+    elif item.event.kind != "cash_dividend" and not mixed:
         issues.add("mixed_or_non_cash_event")
     for name in ("每股送转", "每股送股比例", "每股转增比例"):
         value = item.raw_row.get(name)
         if value is None:
             issues.add("share_components_unknown")
-        elif _comparison_amount(value) != 0:
+        elif _comparison_amount(value) != 0 and not mixed:
             issues.add("mixed_or_non_cash_event")
+    if mixed:
+        issues.difference_update(("share_tax_unknown", "fractional_rule_unknown"))
     return issues
 
 
 def _bind_event(
     item: ActionDescriptor, raw_json: str, fact: CashSourceFact | None,
     operations: tuple[CorporateActionOperation, ...], scope: BindingScope,
+    *, allow_mixed: bool = False,
 ) -> BoundCashEvent:
-    issues = _full_cash_issues(item)
+    mixed = _mixed_complete(fact, allow_mixed)
+    issues = _full_cash_issues(item, mixed=mixed)
     row_hash = item.raw_row["_row_hash"]
     original, kind, declaration = None, None, None
     if fact is None:
@@ -225,6 +254,8 @@ def _bind_event(
             if original != _comparison_amount(event.gross_cash_per_share) or original != _comparison_amount(item.raw_row.get("每股派息税前")):
                 raise ValueError("original decimal differs from source/normalized cash payload")
         stages = (event.record_date, event.ex_date, event.pay_date)
+        if mixed:
+            stages = (event.record_date, event.ex_date, event.listing_date, *((event.pay_date,) if original else ()))
         if event.record_date == event.ex_date:
             issues.add("same_day_record_ex_unsupported")
         if any(day is None for day in stages):
@@ -237,8 +268,9 @@ def _bind_event(
                 and fact.known_asof.astimezone(ZoneInfo("Asia/Shanghai")).date() > event.record_date):
             issues.add("availability_after_record_day")
         # Validate actual identities through the existing public generator, never duplicate its ID formula.
-        if not _full_cash_issues(item) and all(day is not None for day in stages):
-            provider = CorporateActionProvider((event,))
+        if not _full_cash_issues(item, mixed=mixed) and all(day is not None for day in stages):
+            operational = replace(event, ratio_denominator=1, rounding_rule="reject_noninteger") if mixed else event
+            provider = CorporateActionProvider((operational,))
             expected = {operation.operation_id: operation for day in sorted({day for day in stages if day is not None})
                         for operation in provider.account_operations_for_day(day, period_id=scope.period_id, tax_policy="pretax")}
             for operation in operations:
@@ -247,24 +279,29 @@ def _bind_event(
             if set(expected) - {operation.operation_id for operation in operations}:
                 issues.add("public_cash_operations_missing")
             if not issues and original is not None and fact is not None:
-                if original != 0:
+                if original != 0 or mixed:
                     record = next(operation for operation in operations if isinstance(operation, RecordPosition))
-                    receivable = next(operation for operation in operations if isinstance(operation, CreateCashReceivable))
-                    payment = next(operation for operation in operations if isinstance(operation, CashPayment))
+                    receivable = next((operation for operation in operations if isinstance(operation, CreateCashReceivable)), None)
+                    payment = next((operation for operation in operations if isinstance(operation, CashPayment)), None)
                     source = json.dumps({"file_sha256": item.file_sha256, "row_sha256": row_hash, "account_id": scope.account_id,
                                          "period_id": scope.period_id, "window": [str(scope.window_start), str(scope.window_end)],
                                          "provenance_id": scope.provenance_id, "gross_source": fact.gross_source,
                                          "original_gross": str(original),
                                          "implementation_source": fact.implementation_source,
-                                         "availability_source": fact.availability_source, "availability_kind": kind}, sort_keys=True)
+                                          "availability_source": fact.availability_source, "availability_kind": kind}, sort_keys=True)
+                    if mixed:
+                        source = json.dumps({"event_source": source, "income": mixed_basis(fact)}, sort_keys=True, default=str)
                     assert event.record_date is not None and fact.known_asof is not None
+                    kind_event = DividendEventV2 if mixed else DividendEvent
+                    income = mixed_basis(fact) if mixed else {}
                     declaration = DividendDeclaration(
-                        DividendEvent(scope.account_id, item.instrument_id, item.event_id, event.record_date,
-                                      original, event.pay_date, source), record.operation_id,
+                        kind_event(scope.account_id, item.instrument_id, item.event_id, event.record_date,
+                                   original, event.pay_date, source, **income), record.operation_id,
                         fact.known_asof.astimezone(ZoneInfo("Asia/Shanghai")), source,
-                        receivable.operation_id, payment.operation_id, event.event_id,
+                        None if receivable is None else receivable.operation_id,
+                        None if payment is None else payment.operation_id, event.event_id,
                     )
-    status = "UNRESOLVED" if issues else "ZERO_CASH" if original == 0 else "BOUND_FULL_CASH"
+    status = "UNRESOLVED" if issues else "BOUND_MIXED_TEST_ONLY" if mixed else "ZERO_CASH" if original == 0 else "BOUND_FULL_CASH"
     return BoundCashEvent(item.event_id, item.instrument_id, item.source_table, item.file_sha256, row_hash, raw_json,
                           original, declaration, status, tuple(sorted(issues)), tuple(item.unknown),
                           tuple(sorted(operation.operation_id for operation in operations)), kind)
@@ -273,6 +310,7 @@ def _bind_event(
 def bind_tax_declarations(
     descriptors: Sequence[ActionDescriptor], *, scope: BindingScope,
     facts: Sequence[CashSourceFact], stream: ActionStream,
+    allow_test_only_mixed: bool = False, mixed_event_ids: tuple[str, ...] = (),
 ) -> TaxBindingResult:
     """Bind supplied snapshots only; no source IO, account effects or completeness attestation.
 
@@ -311,6 +349,9 @@ def bind_tax_declarations(
         if getattr(operation, "instrument_id", item.instrument_id) != item.instrument_id:
             raise ValueError("operation code conflicts with source event")
         by_event.setdefault(operation.event_id, []).append(operation)
-    outcomes = tuple(_bind_event(item, raw_json, supplied.get(event_id), tuple(by_event.get(event_id, ())), scope)
+    if type(allow_test_only_mixed) is not bool:
+        raise ValueError("explicit TEST_ONLY mixed opt-in must be bool")
+    outcomes = tuple(_bind_event(item, raw_json, supplied.get(event_id), tuple(by_event.get(event_id, ())), scope,
+                                allow_mixed=allow_test_only_mixed and event_id in mixed_event_ids)
                      for event_id, (item, raw_json) in sorted(items.items()))
     return TaxBindingResult(scope, outcomes)
