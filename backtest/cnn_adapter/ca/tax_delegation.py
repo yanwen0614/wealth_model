@@ -50,6 +50,30 @@ class SourceCoverage:
 
 
 @dataclass(frozen=True, slots=True)
+class FreshAccountReset:
+    account_id: str
+    period_id: str
+    opening_as_of: date
+    reset_anchor: date
+    initial_cash: Decimal
+    declaration_ref: str
+
+    def __post_init__(self):
+        for name in ("account_id", "period_id", "declaration_ref"):
+            text(getattr(self, name), name)
+        if (type(self.opening_as_of) is not date or type(self.reset_anchor) is not date
+                or self.opening_as_of > self.reset_anchor):
+            raise ValueError("fresh reset requires explicit ordered opening/reset dates")
+        if type(self.initial_cash) is not Decimal or not self.initial_cash.is_finite() or self.initial_cash <= 0:
+            raise ValueError("fresh reset cash must be an explicit finite positive Decimal")
+
+    def validate_scope(self, scope):
+        self.__post_init__()
+        if (self.account_id, self.period_id, self.reset_anchor) != (scope.account_id, scope.period_id, scope.window_start):
+            raise ValueError("fresh reset account/period/anchor conflicts with source scope")
+
+
+@dataclass(frozen=True, slots=True)
 class TaxDelegationPlan:
     scope: BindingScope
     binding: TaxBindingResult
@@ -62,6 +86,8 @@ class TaxDelegationPlan:
     manifest_sha256: str
     metadata_json: str
     quantity_bindings: tuple[CAQuantityBinding, ...] = ()
+    opening_reset: FreshAccountReset | None = None
+    prior_record_event_ids: tuple[str, ...] = ()
 
     @property
     def snapshot(self) -> CorporateActionSnapshot:
@@ -77,10 +103,17 @@ def build_tax_delegation_plan(
     snapshot: CorporateActionSnapshot, *, scope: BindingScope, source_facts: Sequence[CashSourceFact],
     quantity_bindings: Sequence[CAQuantityBinding] = (),
     allow_test_only_mixed: bool = False,
+    opening_reset: FreshAccountReset | None = None,
 ) -> TaxDelegationPlan:
     if type(snapshot) is not CorporateActionSnapshot or type(scope) is not BindingScope:
         raise TypeError("exact public snapshot and binding scope required")
     source_facts = tuple(source_facts)
+    if opening_reset is not None:
+        if type(opening_reset) is not FreshAccountReset:
+            raise ValueError("exact frozen FreshAccountReset required")
+        opening_reset.validate_scope(scope)
+    prior_ids = tuple(item.event_id for item in snapshot.descriptors if opening_reset is not None
+                      and item.record_date is not None and item.record_date < opening_reset.reset_anchor)
     quantities = tuple(quantity_bindings)
     if type(allow_test_only_mixed) is not bool:
         raise ValueError("explicit TEST_ONLY mixed opt-in must be bool")
@@ -89,6 +122,8 @@ def build_tax_delegation_plan(
     mixed_ids = tuple(q.event_id for q in quantities if type(q) is CAQuantityBindingV2)
     candidates = []
     for item in snapshot.descriptors:
+        if item.event_id in prior_ids:
+            continue
         event = item.event
         mixed = item.event_id in mixed_ids
         if event is None or (event.kind != "cash_dividend" and not mixed) or event.record_date is None or (event.pay_date is None and event.gross_cash_per_share):
@@ -97,12 +132,15 @@ def build_tax_delegation_plan(
         provider = CorporateActionProvider((operational,))
         stages = (event.record_date, event.ex_date, event.pay_date, *((event.listing_date,) if mixed else ()))
         for day in sorted({day for day in stages if day is not None}):
-            if scope.window_start <= day <= scope.window_end:
+            terminal = opening_reset is not None and scope.window_start <= event.record_date <= scope.window_end
+            if scope.window_start <= day <= scope.window_end or (terminal and day > scope.window_end):
                 candidates.extend(provider.account_operations_for_day(day, period_id=scope.period_id, tax_policy="pretax"))
     from .tax_binding import ActionStream
     binding = bind_tax_declarations(snapshot.descriptors, scope=scope, facts=source_facts,
                                     stream=ActionStream(scope, tuple(candidates)),
-                                    allow_test_only_mixed=allow_test_only_mixed, mixed_event_ids=mixed_ids)
+                                    allow_test_only_mixed=allow_test_only_mixed, mixed_event_ids=mixed_ids,
+                                    allow_future_cash_stages=opening_reset is not None)
+    binding = replace(binding, events=tuple(event for event in binding.events if event.event_id not in prior_ids))
     prototype = CorporateActionContext(snapshot, period_id=scope.period_id, reset_anchor=scope.window_start, empty_reset=True)
     operations = [op for op in candidates if op.event_id in binding.covered_event_ids]
     if len({q.event_id for q in quantities}) != len(quantities):
@@ -111,6 +149,8 @@ def build_tax_delegation_plan(
         if type(q) not in (CAQuantityBinding, CAQuantityBindingV2):
             raise ValueError("explicit immutable quantity source binding required")
         q.__post_init__()
+        if q.event_id in prior_ids:
+            raise ValueError("prior-record event cannot carry an active quantity binding in the reset account")
         item = next((item for item in snapshot.descriptors if item.event_id == q.event_id), None)
         e = None if item is None else item.event
         mixed = type(q) is CAQuantityBindingV2
@@ -141,21 +181,23 @@ def build_tax_delegation_plan(
                 raise ValueError("mixed event stage identity/payload conflict")
     guards = []
     for item in snapshot.descriptors:
+        if item.event_id in prior_ids:
+            continue
         if item.event_id in binding.covered_event_ids or item.event_id in {q.event_id for q in quantities}:
             continue
         record = prototype.guard_record_operation(item)
-        if record is not None and not scope.window_start <= record.effective_date <= scope.window_end:
+        if record is not None and record.effective_date < scope.window_start:
             record = None
         source = json.dumps({"file": item.file_sha256, "row": item.raw_row.get("_row_hash"), "period": scope.period_id}, sort_keys=True)
         guards.append(GuardRecordMapping(scope.account_id, item.event_id, item.instrument_id, source, record))
-        if record is not None:
+        if record is not None and scope.window_start <= record.effective_date <= scope.window_end:
             operations.append(record)
     rows = tuple((item.source_table, item.file_sha256, json.dumps(dict(item.raw_row), sort_keys=True, ensure_ascii=False), tuple(item.unknown))
                  for item in snapshot.descriptors)
     return TaxDelegationPlan(scope, binding, tuple(operations), tuple(guards), tuple(source_facts), rows,
                              tuple(None if item.event is None else replace(item.event) for item in snapshot.descriptors),
                              tuple(sorted(snapshot.file_sha256.items())), snapshot.manifest_sha256,
-                             json.dumps(dict(snapshot.metadata), sort_keys=True), quantities)
+                             json.dumps(dict(snapshot.metadata), sort_keys=True), quantities, opening_reset, prior_ids)
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,8 +218,24 @@ class CashTaxDelegation:
         self._context: CorporateActionContext | None = None
         self._last_update: ExecutionUpdate | None = None
         self._cutoff: datetime | None = None
+        self._prior_prefixes = tuple(f"{plan.scope.period_id}:{event_id}:" for event_id in plan.prior_record_event_ids)
+
+    def _check_prior_rights(self, account):
+        if not self.plan.prior_record_event_ids:
+            return
+        if self.plan.opening_reset is None:
+            raise ValueError("prior-record exclusion lacks its frozen reset declaration")
+        ids = set(self.plan.prior_record_event_ids)
+        if (any(identifier.startswith(self._prior_prefixes) for identifier in account.record_positions)
+                or any(identifier.startswith(self._prior_prefixes) for identifier in account.record_costs)
+                or any(identifier.startswith(self._prior_prefixes) for identifier in account.processed_action_operations)
+                or any(entry.event_id in ids for entry in account.cash_receivables.values())
+                or any(entry.event_id in ids for entry in account.unlisted_entitlements.values())):
+            raise ValueError("actual prior-record rights/history contradict fresh account reset")
 
     def observe_update(self, update: ExecutionUpdate) -> None:
+        self._check_prior_rights(update.pre_state)
+        self._check_prior_rights(update.post_state)
         cutoff = self.observer_cutoff(update)
         if type(cutoff) is not datetime or cutoff.tzinfo is None or cutoff.utcoffset() is None or cutoff.date() != update.trading_date:
             raise ValueError("explicit actual observer cutoff required")
@@ -198,6 +256,9 @@ class CashTaxDelegation:
         scope = self.plan.scope
         if self._policy is None:
             raise ValueError("attach the actual tax policy before its CA context")
+        if (self._policy.declarations != self.plan.binding.declarations or self._policy.guard_records != self.plan.guard_records
+                or self._policy.quantity_bindings != self.plan.quantity_bindings):
+            raise ValueError("attached actual policy identity/source plan changed")
         if self._context is not None and self._context is not context:
             raise ValueError("CA execution context already registered")
         if (context.period_id, context.reset_anchor, context.window_end) != (scope.period_id, scope.window_start, scope.window_end):
@@ -209,10 +270,16 @@ class CashTaxDelegation:
         self._context = context
 
     def record_operation(self, item) -> RecordPosition | None:
+        if item.event_id in self.plan.prior_record_event_ids:
+            return None
         return next((operation for operation in self.plan.operations
-                     if isinstance(operation, RecordPosition) and operation.event_id == item.event_id), None)
+                     if isinstance(operation, RecordPosition) and operation.event_id == item.event_id),
+                    next((guard.record for guard in self.plan.guard_records if guard.event_id == item.event_id), None))
 
     def decision(self, item, account: AccountState, update: ExecutionUpdate) -> DelegationDecision:
+        if item.event_id in self.plan.prior_record_event_ids:
+            self._check_prior_rights(account)
+            return DelegationDecision("OUTSIDE_FRESH_ACCOUNT_RIGHTS")
         q = next((q for q in self.plan.quantity_bindings if q.event_id == item.event_id), None)
         if q is not None:
             if (self._policy is None or self._policy.quantity_bindings != self.plan.quantity_bindings
@@ -241,6 +308,9 @@ class CashTaxDelegation:
         return DelegationDecision("DELEGATED_FULL_CASH")
 
     def unresolved_position_exposure(self, item, update: ExecutionUpdate) -> bool:
+        if item.event_id in self.plan.prior_record_event_ids:
+            self._check_prior_rights(update.post_state)
+            return False
         if any(q.event_id == item.event_id for q in self.plan.quantity_bindings):
             return False
         bound = next(event for event in self.plan.binding.events if event.event_id == item.event_id)
@@ -291,6 +361,8 @@ class CashTaxDelegation:
         if self._policy is None or day > self.plan.scope.window_end:
             raise ValueError("policy attachment or operation window missing")
         operations = []
+        if context.post_state is not None:
+            self._check_prior_rights(context.post_state)
         guard_ids = {guard.record.operation_id for guard in self.plan.guard_records if guard.record is not None}
         for guard in self.plan.guard_records:
             if guard.record is not None and guard.record.effective_date >= day:

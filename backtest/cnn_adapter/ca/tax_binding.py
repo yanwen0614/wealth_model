@@ -212,7 +212,7 @@ def _full_cash_issues(item: ActionDescriptor, *, mixed: bool = False) -> set[str
         issues.add("unsupported_or_missing_cash_event")
     elif item.event.kind != "cash_dividend" and not mixed:
         issues.add("mixed_or_non_cash_event")
-    aggregate_zero = (item.raw_row.get("_consumer_namespace") == "cached_dividend_view_v1"
+    aggregate_zero = (item.raw_row.get("_consumer_namespace") in ("cached_dividend_view_v1", "source_native_dividend_view_v1")
                       and item.raw_row.get("share_action_rule") == "aggregate_total_zero_no_share_action")
     for name in ("每股送转", "每股送股比例", "每股转增比例"):
         value = item.raw_row.get(name)
@@ -230,6 +230,7 @@ def _bind_event(
     item: ActionDescriptor, raw_json: str, fact: CashSourceFact | None,
     operations: tuple[CorporateActionOperation, ...], scope: BindingScope,
     *, allow_mixed: bool = False,
+    allow_future_cash_stages: bool = False,
 ) -> BoundCashEvent:
     mixed = _mixed_complete(fact, allow_mixed)
     issues = _full_cash_issues(item, mixed=mixed)
@@ -263,7 +264,9 @@ def _bind_event(
             issues.add("same_day_record_ex_unsupported")
         if any(day is None for day in stages):
             issues.add("cash_stage_date_missing")
-        elif any(day < scope.window_start or day > scope.window_end for day in stages if day is not None):
+        elif any(day < scope.window_start or (day > scope.window_end and not (
+                allow_future_cash_stages and event.record_date is not None
+                and scope.window_start <= event.record_date <= scope.window_end)) for day in stages if day is not None):
             issues.add("event_stages_outside_window")
         if fact is not None and fact.known_asof is not None and fact.known_asof.astimezone(ZoneInfo("Asia/Shanghai")).date() > scope.window_end:
             issues.add("availability_after_window")
@@ -314,6 +317,7 @@ def bind_tax_declarations(
     descriptors: Sequence[ActionDescriptor], *, scope: BindingScope,
     facts: Sequence[CashSourceFact], stream: ActionStream,
     allow_test_only_mixed: bool = False, mixed_event_ids: tuple[str, ...] = (),
+    allow_future_cash_stages: bool = False,
 ) -> TaxBindingResult:
     """Bind supplied snapshots only; no source IO, account effects or completeness attestation.
 
@@ -346,7 +350,9 @@ def bind_tax_declarations(
         operation_ids.add(operation.operation_id)
         if operation.event_id not in items:
             raise ValueError("operation references an event outside the supplied snapshot")
-        if operation.effective_date < scope.window_start or operation.effective_date > scope.window_end:
+        terminal = (allow_future_cash_stages and items[operation.event_id][0].record_date is not None
+                    and scope.window_start <= items[operation.event_id][0].record_date <= scope.window_end)
+        if operation.effective_date < scope.window_start or (operation.effective_date > scope.window_end and not terminal):
             raise ValueError("operation outside binding window")
         item = items[operation.event_id][0]
         if getattr(operation, "instrument_id", item.instrument_id) != item.instrument_id:
@@ -354,7 +360,10 @@ def bind_tax_declarations(
         by_event.setdefault(operation.event_id, []).append(operation)
     if type(allow_test_only_mixed) is not bool:
         raise ValueError("explicit TEST_ONLY mixed opt-in must be bool")
+    if type(allow_future_cash_stages) is not bool:
+        raise ValueError("terminal cash stage binding requires explicit bool")
     outcomes = tuple(_bind_event(item, raw_json, supplied.get(event_id), tuple(by_event.get(event_id, ())), scope,
-                                allow_mixed=allow_test_only_mixed and event_id in mixed_event_ids)
+                                allow_mixed=allow_test_only_mixed and event_id in mixed_event_ids,
+                                allow_future_cash_stages=allow_future_cash_stages)
                      for event_id, (item, raw_json) in sorted(items.items()))
     return TaxBindingResult(scope, outcomes)

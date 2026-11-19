@@ -53,6 +53,9 @@ def descriptor_from_row(row: Mapping[str, Any], *, table: str,
     """复核抽取器原始行哈希，T 是唯一总权益比例，B/C 只留证。"""
     namespace = row.get("_consumer_namespace")
     if namespace is not None:
+        if namespace == "source_native_dividend_view_v1":
+            from .cached_dividend_view import descriptor_from_source_native_row
+            return descriptor_from_source_native_row(row, table=table, file_sha256=file_sha256)
         if namespace != "cached_dividend_view_v1":
             raise ValueError("unsupported consumer row namespace")
         from .cached_dividend_view import descriptor_from_cached_row
