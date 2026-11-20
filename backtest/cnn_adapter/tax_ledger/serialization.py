@@ -1,6 +1,6 @@
 """Strict JSON-compatible checkpoints with candidate-only consistency validation."""
 
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Protocol, cast
 
@@ -10,8 +10,10 @@ from .contracts import (
     LedgerRecord,
     LedgerSnapshot,
     LedgerSnapshotV2,
+    OpeningPosition,
     canonical,
     decimal_value,
+    key,
     wire,
 )
 
@@ -72,8 +74,32 @@ def validated_snapshot(payload: object) -> LedgerSnapshot:
 
 
 def _replay(candidate: LedgerSnapshot, rebuilt: "HoldingTaxLedger") -> LedgerSnapshot:
-    for opening in candidate.openings:
-        rebuilt.seed_opening(opening)
+    initial = rebuilt.snapshot()
+    collections = ("openings", "fills", "dividends", "receipts", "closes", "lots",
+                   "disposals", "allocations", "obligations", "coverage", "ca_facts")
+    if any(getattr(initial, name) for name in collections):
+        for opening in candidate.openings:
+            rebuilt.seed_opening(opening)
+    else:
+        openings, lots = {}, {}
+        for opening in candidate.openings:
+            if type(opening) is not OpeningPosition:
+                raise ValueError("expected OpeningPosition")
+            scope = key(opening)
+            prior = openings.get(scope)
+            if prior is not None:
+                if canonical(prior) != canonical(opening):
+                    raise ValueError("conflicting opening position")
+                continue
+            if any(lot.lot_id in lots for lot in opening.lots):
+                raise ValueError("opening lot IDs must be globally unique")
+            if any(lot.acquired_settlement_date is not None and lot.acquired_settlement_date > initial.as_of_date
+                   for lot in opening.lots):
+                raise ValueError("opening acquisition follows initial date")
+            openings[scope] = opening
+            lots.update((lot.lot_id, lot) for lot in opening.lots)
+        rebuilt._state = replace(initial, openings=tuple(sorted(openings.values(), key=key)),
+                                 lots=tuple(sorted(lots.values(), key=lambda item: item.lot_id)))
     for event in candidate.dividends:
         rebuilt.add_dividend(event)
     def replay_ca(on: date, stages: tuple[str, ...]) -> None:
