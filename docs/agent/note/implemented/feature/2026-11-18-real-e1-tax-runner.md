@@ -30,3 +30,5 @@ Before the first account run, all training and evaluation episodes are checked t
 ## Consequences
 
 Parameter validation, digest/GO binding, checkpoint hash binding and collector wiring can be exercised with synthetic inputs and zero optimizer updates. A real run reads the explicit source, market and tax assets only after the main authorization check. The runner does not grant RUN_GO or promote candidate tax accounting to formal actual tax results.
+
+The separately authorized [bounded pretax training experiment](../process/2026-11-20-f3-pretax-training-priority.md) uses a private core runner and explicit non-statutory receipts. Its development results do not satisfy this public statutory execution contract or the final actual-after-tax objective.
