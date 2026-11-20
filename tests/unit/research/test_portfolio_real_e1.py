@@ -321,7 +321,13 @@ class E1RunnerContractTests(unittest.TestCase):
         self.assertIs(kwargs["predecision_callback"], callback)
         self.assertEqual(kwargs["observers"], (observer,))
         self.assertEqual(kwargs["dates"], days)
-        self.assertEqual(kwargs["signal_time_of_day"].isoformat(), "15:00:00")
+        self.assertNotIn("signal_time_of_day", kwargs)
+        from inspect import signature
+
+        from backtest_core.engine import run_account_backtest_from_orders
+
+        clock = signature(run_account_backtest_from_orders).parameters["signal_time_of_day"]
+        self.assertEqual(clock.default.isoformat(), "15:00:00")
 
     def test_receipt_keeps_e_date_tax_obligations_and_nonformal_scope(self):
         tax_state = NS(required_reserve_cents=125, shortfall_cents=0,
