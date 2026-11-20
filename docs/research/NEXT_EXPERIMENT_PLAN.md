@@ -19,7 +19,7 @@ LGDW（亏损条件双弱退出）单F3已正式接收：技术PASS、机制PASS
 
 ## 当前优先级：学习型仓位动作规划
 
-既有工程验收核对基线为冻结main `47690bb63051d968dd2b27ea8da33a832d86201a`；当前执行状态核对至2026-11-20，以下验收均限各自声明范围。
+各项工程验收对应各自冻结基线。下文 F3 训练与验证状态核对至 2026-11-21。
 
 最终模型需求扩展到股票选择与每步仓位/交易动作的共同学习；K3、LGDW及固定分批继续作为规则baseline，评分加人工仓位配置不算完成该需求。详细学习范围、因果状态、执行边界、公平对照及分层验收以[学习型仓位动作提案](../agent/note/proposed/feature/2026-11-16-learned-position-actions.md#proposal)为单一规划入口；提案不是LGDW当前执行状态索引，当前状态以上述接收与停止决定为准。
 
@@ -37,7 +37,9 @@ shared core实际升级0.2.3已关闭，107项CPU回归0F/0E/0S，共享环境�
 
 合成GPU profile0003已获[main有限接收](/D:/code/cnn_evidence/synthetic_gpu_profile_20261117_0001/gpu_profile_0003/MAIN_ACCEPTANCE.json)：4次实际优化更新、4份completed receipt、checkpoint与best reload及1024样本零更新诊断完成；诊断前后RNG、receipt hash与globalstep一致。峰值allocated为1,162,265,600字节，观测最小free为6,027,214,848字节，真实源IO为0。此结果仅证明该合成范围的容量与运行闭环，不提供经济PASS或真实共同初始化信用。
 
-LEARN引用窗口更新链与collector均已合入main，分别获限定数学验证与合成账户收集验证；短程更新、critic缓存重放和原始窗口引用消费的通过不证明有效学习或半年ready。真实学习E1（F3开发窗）按[显式pretax口径](../agent/note/implemented/process/2026-11-20-f3-pretax-training-priority.md)完成0014的A4账户收集；终局失败，未发布A更新完成、B进入或优化步骤持久回执，终局学习状态UNKNOWN，尚无经济评分。经济仍6/10，val/test未授权。此处E1区别于下文原D0矩阵的E1。真实共同初始化0015已接受：完成12个epoch、4,788次监督更新，选轮记录为9，checkpoint及config已接收。共同初始化配置固定最多12 epoch、默认patience 10、RankIC max选轮；该接收不认证完整源PIT、默认legacy context因果性或真实税后收益。
+LEARN 引用窗口更新链与 collector 已合入 main，并有短程数学和合成账户收集验证。真实学习 E1（F3 开发窗）按[显式 pretax 口径](../agent/note/implemented/process/2026-11-20-f3-pretax-training-priority.md)执行。0015 完成 A 组四账户收集，随后触及资源上限。0016 已发布 A 组四账户返回回执，完整更新和策略交付仍待其运行回执。真实共同初始化完成 12 个 epoch、4,788 次监督更新，按验证 RankIC 选第 9 轮。完整半年学习、上游源数据 PIT 及该策略的经济表现仍待验证。
+
+[F3 税后验证入口](../../scripts/research/portfolio_f3_validation.py)校验训练交付的三臂策略、日历和同期沪深300，并在固定验证期评估 12 个独立账户。仍待正式策略交付及公司行动和股份数量的输入覆盖，验证与测试均未执行。固定终态策略的验证可提供该策略的样本外账户结果。学习型半年早停还需训练候选及其更新序号、逐候选验证结果和供独立测试消费的策略选择回执。
 
 `past_only_v1`已合入main，为显式opt-in的context成员规则，限定relative/seq60且不支持Dataset缓存；label-free路径要求此规则。监督默认仍为`legacy_future_live_v1`，以主窗出现的股票集合筛历史context，未来成员可能改变较早截面输入。显式past-only的限定工程验证不认证默认路径无泄漏、完整源PIT或真实训练完成，也不改写既定特征宇宙及其他业务约定。
 

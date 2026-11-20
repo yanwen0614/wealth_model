@@ -18,6 +18,8 @@ cached 现金来源接口见[cached dividend source view](agent/note/implemented
 
 F3 的有界训练采用显式 pretax 口径，保留真实公司行动与交易费用，个人股息所得税未计算；执行口径见[pretax 训练决策](agent/note/implemented/process/2026-11-20-f3-pretax-training-priority.md)，活动 attempt 以其独立 GO、消费与终局回执为准。该口径不构成真实税后目标验收。
 
+F3 [税后验证入口](../scripts/research/portfolio_f3_validation.py)读取训练交付的 A/B/C 完整策略，在同一半年市场、日历及沪深300基准上评估 12 个独立账户。验证仅评估固定策略。期末正数现金股息权益未与实际应收对账，或税额无法核定时，对应账户不发布收益和超额分数。真实验证和测试尚未执行。
+
 F3 私有执行包的普通限价状态使用[具来源的历史板别与日期规则绑定](agent/note/implemented/process/2026-11-20-f3-dated-price-rule-binding.md)；域外或未证的特殊状态保持 UNKNOWN，不通过删除股票或放宽执行守卫处理。
 
 | 文件 | 作用 | 维护状态 |
