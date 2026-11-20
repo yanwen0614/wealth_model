@@ -2,8 +2,9 @@ import hashlib
 import io
 import json
 import unittest
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
@@ -172,6 +173,7 @@ class ValidationCallerTests(unittest.TestCase):
         tax = NS(tax_cash_status="FUNDED", tax_cash_issues="none", required_reserve_cents=0,
                  shortfall_cents=0, tax_groups=())
         unresolved = NS(**(vars(tax) | {"tax_cash_status": "UNRESOLVED", "shortfall_cents": None}))
+        cash_issue = val.e1.TerminalCashIssue("dividend:7", "a", 100, "terminal_pre_ex_cash_unreconciled")
         inventory = NS(digest="new-digest", codes=rows.codes, schema=self.accepted["schema"], config_digest="cfg",
                        source_identity_json=self.accepted["source_identity_json"],
                        arrays=tuple((name, NS(data=raw)) for name, raw in self.payloads.items()))
@@ -184,7 +186,8 @@ class ValidationCallerTests(unittest.TestCase):
               patch.object(val.e1, "preflight_all_episodes") as preflight,
               patch.object(val.e1, "E1Episode", side_effect=lambda spec, rows, market, tax:
                            NS(collector_spec=spec, rows=rows, market=market, tax=tax)),
-              patch.object(val.e1, "evaluate_arm", return_value=((result, tax),) * 3 + ((result, unresolved),)) as evaluate,
+              patch.object(val.e1, "evaluate_arm", return_value=(
+                  (result, tax, ()), (result, tax, ()), (result, tax, (cash_issue,)), (result, unresolved, ()))) as evaluate,
               patch.object(torch.optim.Optimizer, "__init__", side_effect=AssertionError("optimizer forbidden"))):
             output = val.run_validation(**self.kwargs)
         load.assert_called_once()
@@ -197,7 +200,7 @@ class ValidationCallerTests(unittest.TestCase):
         for arm, call in zip(policy, evaluate.call_args_list, strict=True):
             actual_policy, episodes = call.args
             self.assertIs(actual_policy, policy[arm])
-            self.assertEqual(call.kwargs, {"chunk_windows": 128, "device": "cpu"})
+            self.assertEqual(call.kwargs, {"chunk_windows": 128, "device": "cpu", "include_terminal_cash_issues": True})
             self.assertEqual(tuple(item.tax for item in episodes), self.kwargs["accounts"][arm])
             for slot, episode in enumerate(episodes):
                 self.assertIs(episode.rows, rows)
@@ -206,6 +209,11 @@ class ValidationCallerTests(unittest.TestCase):
                 self.assertEqual(episode.collector_spec.owner_seed, 42)
                 self.assertEqual(len(episode.collector_spec.dates), 123)
             self.assertAlmostEqual(output["accounts"][arm][0]["excess"], .06)
+            unmarked = output["accounts"][arm][2]
+            self.assertIsNone(unmarked["return"])
+            self.assertIsNone(unmarked["excess"])
+            self.assertEqual(unmarked["terminal_cash_issues"], (cash_issue,))
+            self.assertEqual(unmarked["execution"].final_nav, 1_010_000)
             unscored = output["accounts"][arm][3]
             self.assertIsNone(unscored["return"])
             self.assertIsNone(unscored["excess"])
@@ -280,6 +288,90 @@ class ValidationCallerTests(unittest.TestCase):
 
 
 class TaxScoreTests(unittest.TestCase):
+    def test_terminal_cash_checks_actual_core_record_and_booked_receivable(self):
+        from backtest_core.contracts import Side
+        from backtest_core.contracts.order import OrderIntent
+
+        from backtest.cnn_adapter.ca.tax_delegation import FreshAccountReset, build_tax_delegation_plan
+        from backtest.cnn_adapter.tax_cash_policy import StatutoryTaxCashPolicy
+        from backtest.cnn_adapter.tax_ledger.contracts import CalendarBinding
+        from tests.unit.backtest.test_tax_ca_delegation import fixture
+        from tests.unit.backtest.test_tax_ca_runner import DAYS, Reader, Strategy, make_policy, run, same_day_fixture
+
+        for last, buy in ((1, True), (1, False), (2, True)):
+            with self.subTest(last=last, buy=buy):
+                make_fixture = same_day_fixture if last == 1 else fixture
+                snapshot, scope, facts, coverage = make_fixture(gross="0.50")
+                days = DAYS[:last + 1]
+                scope = replace(scope, window_end=days[-1])
+                facts = tuple(replace(fact, scope=scope) for fact in facts)
+                coverage = replace(coverage, scope=scope)
+                reset = FreshAccountReset(scope.account_id, scope.period_id, DAYS[0].replace(day=3),
+                                          days[0], Decimal("4000"), "TEST_ONLY")
+                plan = build_tax_delegation_plan(snapshot, scope=scope, source_facts=facts, opening_reset=reset)
+                calendar = CalendarBinding()
+                template = make_policy(snapshot, scope, facts, coverage, calendar=calendar)
+                policy = StatutoryTaxCashPolicy(template.tax_state, account_id=scope.account_id,
+                    declarations=plan.binding.declarations, phase_clock=template.phase_clock,
+                    settlement_day=template.settlement_day, settlement_source=template.settlement_source,
+                    next_execution_day=template.next_execution_day, guard_records=plan.guard_records,
+                    source_coverage_id=coverage.source_id, ca_source_complete=True, quantity_source_complete=True)
+                reader = Reader()
+                orders = {days[0]: (OrderIntent("AAA", Side.BUY, shares=100),)} if buy else {}
+                raw = run(snapshot, scope, facts, coverage, policy, Strategy(orders), days=days, observers=(reader,),
+                          opening_reset=reset, calendar_binding=calendar)
+                account, close = raw.final_account_state, raw.account_snapshots[-1]
+                tax_input = NS(snapshot=snapshot, binding_scope=scope, policy=policy, logical_start=None, logical_end=None)
+                receipt = val.e1.tax_episode_receipt(tax_input, raw)
+                declaration = policy.declarations[0]
+                self.assertEqual(account.record_positions[declaration.record_operation_id], 100 if buy else 0)
+                self.assertEqual(close.date, days[-1])
+                self.assertEqual(max(update.trading_date for update in reader.updates), days[-1])
+                self.assertFalse(policy.tax_state.ledger.receipts)
+                self.assertNotIn(declaration.payment_operation_id, account.processed_action_operations)
+                self.assertEqual(close.receivables_value, 50 if last == 2 else 0)
+                marked = NS(execution=NS(final_nav=close.nav), terminal_components=(
+                    ("receivables", close.receivables_value), ("liabilities", -close.cash_book.liability_value)))
+                issues = val.e1.terminal_cash_issues(tax_input, raw)
+                score = val._score_tax_mark(marked, receipt, policy.tax_state, 4000, terminal_cash_issues=issues)
+                if last == 1 and buy:
+                    self.assertEqual(issues, (val.e1.TerminalCashIssue(
+                        declaration.event.event_id, "AAA", 100, "terminal_pre_ex_cash_unreconciled"),))
+                    self.assertEqual(receipt.required_reserve_cents, 1000)
+                    self.assertEqual(close.nav, 3999)
+                    self.assertIsNone(score)
+                else:
+                    self.assertEqual(issues, ())
+                    self.assertEqual(score, close.nav / 4000 - 1)
+                if last == 2:
+                    key = declaration.receivable_operation_id
+                    booked = account.cash_receivables[key]
+                    for book, reason in (({}, "terminal_cash_receivable_missing"),
+                                         ({key: replace(booked, amount=49, gross_amount=49)},
+                                          "terminal_cash_receivable_mismatch")):
+                        bad = replace(raw, final_account_state=replace(account, cash_receivables=book))
+                        issues = val.e1.terminal_cash_issues(tax_input, bad)
+                        self.assertEqual(tuple(issue.reason for issue in issues), (reason,))
+                        self.assertIsNone(val._score_tax_mark(marked, receipt, policy.tax_state, 4000,
+                                                              terminal_cash_issues=issues))
+
+    def test_terminal_evidence_handoff_is_validation_opt_in(self):
+        from backtest.cnn_adapter import portfolio_collector
+
+        tax, raw, result, receipt = object(), object(), object(), object()
+        episode = NS(tax=tax, rows=object(), market=object(), collector_spec=NS(initial_nav=4000))
+        diagnostic = (val.e1.TerminalCashIssue("dividend:7", "AAA", 100, "terminal_pre_ex_cash_unreconciled"),)
+        with (patch.object(val.e1, "preflight_all_episodes"),
+              patch.object(val.e1, "statutory_account_runner", return_value=NS(result=raw)),
+              patch.object(portfolio_collector, "evaluate_bound_episode", return_value=result),
+              patch.object(val.e1, "tax_episode_receipt", return_value=receipt),
+              patch.object(val.e1, "terminal_cash_issues", return_value=diagnostic) as inspect):
+            self.assertEqual(val.e1.evaluate_arm(object(), (episode,), chunk_windows=1), ((result, receipt),))
+            inspect.assert_not_called()
+            self.assertEqual(val.e1.evaluate_arm(object(), (episode,), chunk_windows=1,
+                                                 include_terminal_cash_issues=True), ((result, receipt, diagnostic),))
+            inspect.assert_called_once_with(tax, raw)
+
     def test_retains_known_booked_liability_and_funding_status(self):
         from backtest_core.contracts.cash import CashOperationKind
 

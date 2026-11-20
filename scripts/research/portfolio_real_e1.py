@@ -821,8 +821,60 @@ def run_training_arm(updater: Any, batches: Sequence[tuple[str, Sequence[E1Episo
     return (collected,), (receipt,)
 
 
-def evaluate_arm(policy: Any, episodes: Sequence[E1Episode], *, chunk_windows: int, device: str = 'cpu') -> tuple[Any, ...]:
-    """Full-universe deterministic decode and one statutory account per episode."""
+@dataclass(frozen=True)
+class TerminalCashIssue:
+    event_id: str
+    code: str
+    record_shares: float
+    reason: str
+
+
+def terminal_cash_issues(tax: TaxAccountInputs, result: Any) -> tuple[TerminalCashIssue, ...]:
+    """Check scoped unpaid cash rights against the actual terminal core book."""
+    from backtest.cnn_adapter.tax_execution import receipt_amount_matches_entitlement
+
+    account = result.final_account_state
+    close = result.account_snapshots[-1]
+    if account is None or close.date != tax.binding_scope.window_end:
+        raise ValueError('Terminal cash evidence requires the actual bound account close')
+    events = {item.event_id: item.event for item in tax.snapshot.descriptors}
+    processed = set(account.processed_action_operations)
+    issues = []
+    for declaration in tax.policy.declarations:
+        event = declaration.event
+        if event.pay_date is None or event.pay_date <= close.date or not event.gross_per_share:
+            continue
+        record_id = declaration.record_operation_id
+        shares = account.record_positions.get(record_id, 0)
+        if record_id not in processed or shares <= 0:
+            continue
+        source = events.get(event.event_id)
+        receivable_id = declaration.receivable_operation_id
+        booked = account.cash_receivables.get(receivable_id)
+        if (source is None or source.ex_date is None
+                or (source.event_id, source.instrument_id, source.record_date, source.pay_date) != (
+                    declaration.cash_event_id, event.code, event.record_date, event.pay_date)):
+            reason = 'terminal_cash_stage_unverified'
+        elif source.ex_date > close.date:
+            # The raw listed mark may still be cum-div. Do not add gross cash to it.
+            reason = 'terminal_pre_ex_cash_unreconciled'
+        elif booked is None:
+            reason = 'terminal_cash_receivable_missing'
+        elif (not float(shares).is_integer() or receivable_id not in processed or declaration.payment_operation_id in processed
+              or (booked.event_id, booked.instrument_id, booked.pay_date) != (
+                  declaration.cash_event_id, event.code, event.pay_date)
+              or booked.withheld_amount != 0 or booked.amount != booked.gross_amount
+              or not receipt_amount_matches_entitlement(Decimal(str(booked.gross_amount)), event.gross_per_share, int(shares))):
+            reason = 'terminal_cash_receivable_mismatch'
+        else:
+            continue
+        issues.append(TerminalCashIssue(event.event_id, event.code, shares, reason))
+    return tuple(issues)
+
+
+def evaluate_arm(policy: Any, episodes: Sequence[E1Episode], *, chunk_windows: int, device: str = 'cpu',
+                 include_terminal_cash_issues: bool = False) -> tuple[Any, ...]:
+    """Evaluate each account and optionally append compact terminal cash issues to each result pair."""
     from backtest.cnn_adapter.portfolio_collector import evaluate_bound_episode
 
     if not episodes:
@@ -834,7 +886,9 @@ def evaluate_arm(policy: Any, episodes: Sequence[E1Episode], *, chunk_windows: i
         result = evaluate_bound_episode(policy, episode.rows, episode.market,
             initial_nav=episode.collector_spec.initial_nav, chunk_windows=chunk_windows,
             account_runner=account_runner, device=device)
-        output.append((result, tax_episode_receipt(episode.tax, account_runner.result)))
+        raw = account_runner.result
+        pair = (result, tax_episode_receipt(episode.tax, raw))
+        output.append((*pair, terminal_cash_issues(episode.tax, raw)) if include_terminal_cash_issues else pair)
     return tuple(output)
 
 
