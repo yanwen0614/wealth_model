@@ -395,6 +395,7 @@ class PortfolioActor(nn.Module):
                 if (current.shape != saved.shape or saved.requires_grad or not torch.isfinite(saved).all()
                         or not torch.allclose(current.detach(), saved, atol=1e-5, rtol=1e-5)):
                     raise ValueError('Trace probability mismatch')
+            return intent, replay, LogProbBreakdown(tuple(terms), joint)
         trace = ActionTrace(self._identity(obs), tuple(tokens), initial.detach().clone(), z.detach().clone(),
                             logw.detach().clone(), tuple(t.detach().clone() for t in terms), joint.detach().clone())
         trace = replace(trace, seal=self._seal(trace))

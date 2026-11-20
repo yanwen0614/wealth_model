@@ -265,6 +265,7 @@ class StreamingUpdater(MonteCarloUpdater):
             total_loss += float(loss.detach())
             if loss.requires_grad:
                 loss.backward()
+            del replay, loss
             if self.policy.arm == 'A' and latent.grad is not None:
                 direction = latent.grad.detach()
                 for start, windows in record.source.blocks(self.chunk_windows):
@@ -275,7 +276,7 @@ class StreamingUpdater(MonteCarloUpdater):
                     output.backward(direction[start:start + len(windows)])
                     del output, windows, model_windows
                 del direction
-            del replay, loss, latent
+            del latent
         referenced._check()
         parameters = [p for group in self.actor_optimizer.param_groups for p in group['params']]
         if any(p.grad is not None and not torch.isfinite(p.grad).all() for p in parameters):
