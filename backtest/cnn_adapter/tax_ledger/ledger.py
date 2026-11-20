@@ -45,6 +45,12 @@ class HoldingTaxLedger:
     def snapshot(self) -> LedgerSnapshot:
         return self._state
 
+    def _fork(self) -> "HoldingTaxLedger":
+        binding = self._state.calendar_binding if type(self._state) is LedgerSnapshotV2 else None
+        fork = HoldingTaxLedger(self._state.as_of_date, calendar_binding=binding)
+        fork._state = self._state
+        return fork
+
     def restore(self, payload: object) -> None:
         from .serialization import validated_snapshot
         if type(self._state) is LedgerSnapshotV2:
