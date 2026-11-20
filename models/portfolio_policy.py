@@ -335,7 +335,13 @@ class PortfolioActor(nn.Module):
                                     if len(occupied | {c}) <= 10))
 
             def stock_logits(codes: tuple[str, ...], head: nn.Linear, end: nn.Linear) -> torch.Tensor:
-                values = [head(torch.cat((rows[indices[c]], state))).squeeze(-1) for c in codes]
+                if not codes:
+                    return torch.stack((end(state).squeeze(-1),))
+                # Gather once so backward scatters to the full row table once per token.
+                # Keep the scalar linear calls to preserve their FP32 logits.
+                row_indices = torch.tensor([indices[code] for code in codes], dtype=torch.long, device=rows.device)
+                candidates = rows.index_select(0, row_indices).unbind(0)
+                values = [head(torch.cat((row, state))).squeeze(-1) for row in candidates]
                 return torch.stack((*values, end(state).squeeze(-1)))
 
             while True:

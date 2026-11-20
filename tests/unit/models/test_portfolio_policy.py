@@ -3,6 +3,7 @@ import math
 import unittest
 from copy import deepcopy
 from dataclasses import replace
+from unittest.mock import patch
 
 import torch
 
@@ -155,6 +156,37 @@ class TestTokenPolicy(unittest.TestCase):
         obs = replace(obs, carry=('A',) + tuple(f'X{i}' for i in range(9)))
         intent = self.actor.decode(obs)
         self.assertEqual(tuple(c for c, _ in intent.targets), ('A',))
+
+    def test_replay_gathers_candidate_rows_once_per_nonempty_token(self):
+        self.retarget(keep=True)
+        obs = replace(observation(6, held=2), codes=('Z', 'B', 'X', 'A', 'M', 'D'))
+        with torch.no_grad():
+            self.actor.keep_head.weight.normal_(std=.01)
+            self.actor.selection_head.weight.normal_(std=.01)
+            _, trace = self.actor.sample(obs, generator=torch.Generator().manual_seed(9))
+        ordered_indices = [tuple(obs.codes.index(code) for code in token.legal[:-1])
+                           for token in trace.tokens if token.stage in ('keep', 'stock') and not token.forced]
+        self.assertEqual(ordered_indices[0], (1, 0))
+        self.assertIn((3, 5, 4, 2), ordered_indices)
+
+        gathered = []
+        index_select = torch.Tensor.index_select
+
+        def record_gather(rows, dim, indices):
+            self.assertEqual(dim, 0)
+            self.assertEqual(indices.dtype, torch.long)
+            gathered.append(tuple(indices.tolist()))
+            return index_select(rows, dim, indices)
+
+        obs.embeddings.requires_grad_()
+        with patch.object(torch.Tensor, 'index_select', record_gather):
+            replay = self.actor.evaluate_actions(obs, trace)
+        self.assertEqual(gathered, ordered_indices)
+        torch.testing.assert_close(replay.joint.detach(), trace.joint, atol=0, rtol=0)
+        replay.joint.backward()
+        gradient = obs.embeddings.grad
+        assert gradient is not None
+        self.assertTrue(torch.isfinite(gradient).all())
 
     def test_same_code_listed_and_unlisted_equity(self):
         for keep in (False, True):
