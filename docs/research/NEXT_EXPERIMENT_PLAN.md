@@ -41,6 +41,8 @@ LEARN 引用窗口更新链与 collector 已合入 main，并有短程数学和�
 
 [F3 税后验证入口](../../scripts/research/portfolio_f3_validation.py)校验训练交付的三臂策略、日历和同期沪深300，并在固定验证期评估 12 个独立账户。仍待正式策略交付及公司行动和股份数量的输入覆盖，验证与测试均未执行。固定终态策略的验证可提供该策略的样本外账户结果。学习型半年早停还需训练候选及其更新序号、逐候选验证结果和供独立测试消费的策略选择回执。
 
+当前生产财务因子已发现时点可得性反例。`000004.SZ` 的两个提前切换点进入 F3 共同初始化和 0016 A0 输入，其中 2021-01-04 也进入验证样本的前置窗口。0016 的冻结结果带有这项限制。无前视 F3 验收需重新生成训练和验证输入，含验证前置窗口，重算受影响的截面排名，并重新训练共同初始化及依赖它的策略。对应财报分别于 2020-10-30 和 2021-04-28 披露。 [三季报](https://static.cninfo.com.cn/finalpage/2020-10-30/1208652455.PDF) · [年报](https://static.cninfo.com.cn/finalpage/2021-04-28/1209838945.PDF)
+
 `past_only_v1`已合入main，为显式opt-in的context成员规则，限定relative/seq60且不支持Dataset缓存；label-free路径要求此规则。监督默认仍为`legacy_future_live_v1`，以主窗出现的股票集合筛历史context，未来成员可能改变较早截面输入。显式past-only的限定工程验证不认证默认路径无泄漏、完整源PIT或真实训练完成，也不改写既定特征宇宙及其他业务约定。
 
 真实4col endpoint已获main接受683checks、PASS_WITH_SCOPE，覆盖407,764个prospective窗及完整贡献者说明；不是旧H525训练绑定、Dataset parity、整体PIT或实际Dataset消费信用。历史训练身份H525的training_binding仍UNKNOWN，唯一checkpoint候选保留；其关联五份metadata一致仅为声明一致，不是历史训练来源或逐位重训证明。未来preflight只为相应newrun建立信用，不回补H525历史binding，也不据此宣布已具备真实训练条件。
