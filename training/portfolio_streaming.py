@@ -19,6 +19,7 @@ from training.portfolio_updater import (
     _owned,
     _runtime_check,
     content_identity,
+    module_identity,
 )
 
 STREAM_VERSION = 'referenced_f80_fixed_chunk_nograd_latent_vjp_v1'
@@ -230,10 +231,14 @@ class StreamingUpdater(MonteCarloUpdater):
         batch._check()
         return batch
 
-    def _replay(self, record: ReferencedDecision, *, connected=False, leaf=False):
+    def _replay(self, record: ReferencedDecision, *, connected=False, leaf=False, validate=False):
         latent, digest = self.encode_reference(record.source, connected=connected)
         if digest != record.window_digest:
             raise ValueError('Window bytes or source reference changed')
+        if validate:
+            with torch.no_grad():
+                self.policy.actor.evaluate_actions(record.state.materialize(latent), record.trace)
+            _runtime_check(self.policy, self.critic, self.device, check_tensors=False)
         if leaf:
             latent = latent.detach().requires_grad_(self.policy.arm == 'A')
         replay = self.policy.actor.evaluate_actions(record.state.materialize(latent), record.trace)
@@ -255,10 +260,13 @@ class StreamingUpdater(MonteCarloUpdater):
         validation = content_identity(referenced.collection_id, tuple((r.identity, g) for r, g in steps))
         if referenced._validated != validation:
             self.preflight(referenced)
+        return self._accumulate_steps(referenced, steps)
+
+    def _accumulate_steps(self, referenced: ReferencedBatch, steps, *, validate=False) -> tuple[float, bool]:
         self.actor_optimizer.zero_grad(set_to_none=True)
         total_loss = 0.
         for record, target in steps:
-            latent, replay = self._replay(record, leaf=True)
+            latent, replay = self._replay(record, leaf=True, validate=validate)
             loss = -replay.joint * (target - record.baseline) / 4
             if not torch.isfinite(loss):
                 raise ValueError('Nonfinite streaming actor loss')
@@ -270,18 +278,45 @@ class StreamingUpdater(MonteCarloUpdater):
                 direction = latent.grad.detach()
                 for start, windows in record.source.blocks(self.chunk_windows):
                     model_windows = windows if self.device.type == 'cpu' else windows.to(self.device)
+                    if validate:
+                        # Actor or previous encoder chunk hooks can change mode before this forward.
+                        _runtime_check(self.policy, self.critic, self.device, check_tensors=False)
                     output = self.policy.encoder.encode(model_windows)
                     if not torch.equal(output.detach(), latent.detach()[start:start + len(windows)]):
                         raise ValueError('No-grad/grad encoder bytes differ; no straight-through or relaxed hash allowed')
                     output.backward(direction[start:start + len(windows)])
                     del output, windows, model_windows
                 del direction
+            if validate:
+                # The final chunk or a backward hook can change mode before the next decision.
+                _runtime_check(self.policy, self.critic, self.device, check_tensors=False)
             del latent
         referenced._check()
         parameters = [p for group in self.actor_optimizer.param_groups for p in group['params']]
         if any(p.grad is not None and not torch.isfinite(p.grad).all() for p in parameters):
             raise ValueError('Nonfinite accumulated VJP gradient')
         return total_loss, any(p.grad is not None for p in parameters)
+
+    def _prepare_update(self, batch: CollectionBatch):
+        referenced = self._require(batch)
+        steps = referenced.referenced_steps()
+        validation = content_identity(referenced.collection_id, tuple((r.identity, g) for r, g in steps))
+        policy_before, critic_before = module_identity(self.policy), module_identity(self.critic)
+        parameters = [p for group in self.actor_optimizer.param_groups for p in group['params']]
+        # Accumulate into fresh buffers so any precommit failure can restore the original gradients.
+        saved_grads = [p.grad for p in parameters]
+        prepared = False
+        try:
+            actor_loss, any_path = self._accumulate_steps(referenced, steps, validate=True)
+            norm, clipped = self._clip_actor(referenced, any_path)
+            result = steps, policy_before, critic_before, actor_loss, any_path, norm, clipped
+            referenced._validated = validation
+            prepared = True
+        finally:
+            if not prepared:
+                for parameter, grad in zip(parameters, saved_grads, strict=True):
+                    parameter.grad = grad
+        return result
 
     def connected_loss(self, batch: CollectionBatch, *, max_oracle_stocks=32, max_oracle_decisions=32):
         """Tiny complete-connected-graph oracle, using original sealed traces unchanged."""

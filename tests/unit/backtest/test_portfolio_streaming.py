@@ -47,8 +47,8 @@ class TestReferencedConsumer(unittest.TestCase):
         owner = make_owner(policy, critic, 'A')
         record = SimpleNamespace(stamp=SimpleNamespace(token='unit-dispatch-only'), baseline=0., critic_features=torch.zeros(16))
         batch = Mock(episode_ids=('unit-0', 'unit-1', 'unit-2', 'unit-3'))
-        with patch.object(owner, 'preflight', return_value=((record, .1),)), \
-                patch.object(owner, 'accumulate_actor', return_value=(0., True)), \
+        preparation = (((record, .1),), 'policy-before', 'critic-before', 0., True, 0., 0.)
+        with patch.object(owner, '_prepare_update', return_value=preparation), \
                 patch.object(owner.actor_optimizer, 'step') as step, \
                 patch.object(owner, '_fit_critic', side_effect=ValueError('unit-declared post-actor failure')):
             with self.assertRaises(PartialUpdateError) as raised:
@@ -57,5 +57,6 @@ class TestReferencedConsumer(unittest.TestCase):
             self.assertEqual((raised.exception.receipt.actor_steps, raised.exception.receipt.critic_steps), (1, 0))
             step.assert_called_once()
         self.assertTrue(owner._halted)
+        self.assertEqual(batch.phase, 'consumed')
         with self.assertRaises(ValueError):
             owner.begin_batch('cannot-restart')
