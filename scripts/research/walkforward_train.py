@@ -73,6 +73,7 @@ from backtest.cnn_adapter.predictions import PREDICTED_HORIZON
 from config.defaults import DEFAULT_CENTERS, make_default_config
 from data.dataset import ParquetDataset
 from data.labels import rank_ic
+from data.schema import APPROVED_RAW_FEATURES, DEFAULT_CS_RANK_FEATURES
 from scripts.research.protocol_identity import (
     assert_out_root_writable,
     assert_run_dir_identity,
@@ -99,6 +100,7 @@ __all__ = ["apply_loss_device", "build_fold_args", "train_fold"]
 
 CENTERS = np.asarray(DEFAULT_CENTERS, dtype=np.float64)
 DEFAULT_PARQUET = train_entry.config["PARQUET_PATH"]
+FINANCIAL_FEATURES = frozenset({"gross_margin", "net_margin", "roe", "roa", "debt_to_equity"})
 # RankIC 逐日截面最小样本数：低于此值的日子跳过（退化截面 RankIC 无意义）。
 MIN_CROSS_SECTION = 30
 # 预注册 §3.1：每股票训练窗口均匀下采样上限（纯算力约束；None = 全量）。
@@ -142,6 +144,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="产物根目录；默认按折集 + 协议取（d0=logs/walkforward，"
                         "v2=logs/walkforward_v2，v2+half_year=logs/walkforward_v2_halfyear），"
                         "避免不同折集/协议产物混在同一目录")
+    p.add_argument("--no-financial-features", action="store_true",
+                   help="F71 开发对照，移除财报 raw 和对应 cs 列，须指定独立 --out-root")
     p.add_argument("--train_protocol", choices=list(TRAIN_PROTOCOLS), default="expanding",
                    help="训练窗协议：expanding=2013-01-01 膨胀（默认，历史口径）；"
                         "half_year=train_end 前 6 个日历月（NEXT_EXPERIMENT_PLAN §8.1）")
@@ -218,7 +222,8 @@ def build_fold_args(base: argparse.Namespace, fold: Fold, *, seed: int, patience
                     epochs: int, lr: float, batch_size: int, num_workers: int,
                     max_codes: int | None = None,
                     max_windows_per_code: int | None = DEFAULT_MAX_WINDOWS_PER_CODE,
-                    label_mode: str = "excess") -> argparse.Namespace:
+                    label_mode: str = "excess",
+                    no_financial_features: bool = False) -> argparse.Namespace:
     """在 train 参数基础上写死单折窗口与预注册超参（生产口径）。
 
     ``label_mode`` 缺省 ``excess``（v2 预注册口径）；仅诊断实验显式传 ``absolute``。
@@ -249,6 +254,11 @@ def build_fold_args(base: argparse.Namespace, fold: Fold, *, seed: int, patience
     args.mkt_factors = True
     args.feature_cols = None
     args.featurenum = None
+    if no_financial_features:
+        args.feature_cols = [col for col in APPROVED_RAW_FEATURES if col not in FINANCIAL_FEATURES]
+        args.cs_rank_features = [col for col in DEFAULT_CS_RANK_FEATURES if col not in FINANCIAL_FEATURES]
+        args.mkt_factor_list = None
+        args.featurenum = 71
     args.smoke = False
     args.no_val = False
     args.dual_head = False
@@ -420,6 +430,13 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     # --out-root 缺省时按折集 + 协议取默认目录（d0 / v2+expanding 保持原值）。
     out_root = resolve_out_root(fold_set, protocol, opts.out_root)
     run_dir = Path(out_root) / fold.name / f"run{suffix}"
+    no_financial_features = getattr(opts, "no_financial_features", False)
+    if no_financial_features:
+        default_root = Path(resolve_out_root(fold_set, protocol, None))
+        if not opts.out_root or Path(out_root).resolve() == default_root.resolve():
+            raise ValueError("F71 开发对照须显式指定独立 --out-root")
+        if run_dir.exists() or run_dir.is_symlink():
+            raise ValueError(f"F71 开发对照拒绝覆盖现有路径: {run_dir}，请选择新的运行目录")
     # 写路径身份保护：任何写入之前先核对目录既有身份，拒绝跨协议覆写与无身份目录。
     # d0 的 half_year 与 expanding 共用 logs/walkforward（历史现状、产物自带身份），
     # 故只有 v2 传自己的 expanding 默认根，交给 run 目录身份保护兜底。
@@ -435,7 +452,8 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
                            epochs=opts.epochs, lr=opts.lr, batch_size=opts.batch_size,
                            num_workers=opts.num_workers, max_codes=opts.max_codes,
                            max_windows_per_code=windows_cap,
-                           label_mode=getattr(opts, "label_mode", "excess"))
+                           label_mode=getattr(opts, "label_mode", "excess"),
+                           no_financial_features=no_financial_features)
 
     cfg = make_default_config()
     train_entry.apply_args_to_config(cfg, args)
@@ -491,7 +509,13 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
                   f"{RISK_MIN_WINDOWS:,}，样本量不足以支撑本次训练，需显式确认后再跑")
         return None
 
-    run_dir.mkdir(parents=True, exist_ok=True)
+    if no_financial_features:
+        try:
+            run_dir.mkdir(parents=True, exist_ok=False)
+        except FileExistsError as exc:
+            raise ValueError(f"F71 运行目录已存在: {run_dir}，请选择新的运行目录") from exc
+    else:
+        run_dir.mkdir(parents=True, exist_ok=True)
     logger = _setup_logging(run_dir)
     train_entry.set_all_seeds(opts.seed)
     train_entry.apply_cudnn_settings(opts.cudnn_benchmark)
