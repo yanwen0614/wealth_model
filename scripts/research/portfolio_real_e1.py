@@ -706,6 +706,7 @@ class StatutoryAccountRunner:
                     "signal_time_of_day", "initial_capital", "execution_config", "portfolio_config", "cost_config"}
         if reserved & fixed.keys():
             raise ValueError("engine kwargs cannot override tax-runner-owned bindings")
+        # The bound runner owns the signal clock and uses the core's 15:00 default.
         self.result = run_statutory_ca_backtest(
             snapshot=tax.snapshot, binding_scope=tax.binding_scope, source_facts=tax.source_facts,
             source_coverage=tax.source_coverage, policy=tax.policy, dates=bound_market.calendar,
@@ -714,7 +715,7 @@ class StatutoryAccountRunner:
             execution_config=tax.execution_config, portfolio_config=tax.portfolio_config,
             cost_config=tax.cost_config, observers=(observer,), calendar_binding=tax.calendar_binding,
             market_binding=bound_market, strategy=strategy, predecision_callback=predecision_callback,
-            initial_capital=initial_cash, signal_time_of_day=time(15, 0), **fixed)
+            initial_capital=initial_cash, **fixed)
         return self.result
 
 
