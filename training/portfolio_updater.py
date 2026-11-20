@@ -174,7 +174,8 @@ def execution_device(device: str | torch.device = 'cpu') -> torch.device:
     return torch.device(device)
 
 
-def _runtime_check(policy: EncoderPolicy, critic: nn.Module, device: str | torch.device = 'cpu') -> None:
+def _runtime_check(policy: EncoderPolicy, critic: nn.Module, device: str | torch.device = 'cpu',
+                   *, check_tensors: bool = True) -> None:
     device = execution_device(device)
     if (not torch.is_grad_enabled() or torch.is_inference_mode_enabled() or torch.is_autocast_enabled('cpu')
             or device.type == 'cuda' and torch.is_autocast_enabled('cuda')):
@@ -184,6 +185,8 @@ def _runtime_check(policy: EncoderPolicy, critic: nn.Module, device: str | torch
     for module in (policy, critic):
         if any(m.training for m in module.modules()):
             raise ValueError('All policy/critic modules must remain eval')
+        if not check_tensors:
+            continue
         for value in (*module.parameters(), *module.buffers()):
             if value.device != device or (value.is_floating_point() and value.dtype != torch.float32):
                 message = 'CPU FP32 parameters/buffers required' if device.type == 'cpu' else f'{device} FP32 parameters/buffers required'
@@ -475,14 +478,22 @@ class MonteCarloUpdater:
         self.critic_optimizer.step()
         return float(loss.detach())
 
-    def update(self, batch: CollectionBatch) -> UpdateReceipt:
-        steps = self.preflight(batch)
-        policy_before, critic_before = module_identity(self.policy), module_identity(self.critic)
-        actor_loss, any_path = self.accumulate_actor(batch)
+    def _clip_actor(self, batch: CollectionBatch, any_path: bool) -> tuple[float, float]:
         parameters = [p for group in self.actor_optimizer.param_groups for p in group['params']]
         norm = float(nn.utils.clip_grad_norm_(parameters, 1., error_if_nonfinite=True)) if any_path else 0.
         clipped = math.sqrt(sum(float(p.grad.detach().double().square().sum()) for p in parameters if p.grad is not None))
         batch._check()
+        return norm, clipped
+
+    def _prepare_update(self, batch: CollectionBatch):
+        steps = self.preflight(batch)
+        policy_before, critic_before = module_identity(self.policy), module_identity(self.critic)
+        actor_loss, any_path = self.accumulate_actor(batch)
+        norm, clipped = self._clip_actor(batch, any_path)
+        return steps, policy_before, critic_before, actor_loss, any_path, norm, clipped
+
+    def update(self, batch: CollectionBatch) -> UpdateReceipt:
+        steps, policy_before, critic_before, actor_loss, any_path, norm, clipped = self._prepare_update(batch)
 
         def receipt(status: str, actor_steps: int, critic_steps: int, critic_loss: float | None) -> UpdateReceipt:
             targets = tuple(target for _, target in steps)
