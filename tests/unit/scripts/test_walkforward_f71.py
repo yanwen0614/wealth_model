@@ -19,7 +19,6 @@ from scripts.research.walkforward_folds_v2 import get_fold_v2_for_protocol
 FINANCIAL = {"gross_margin", "net_margin", "roe", "roa", "debt_to_equity"}
 RAW = [col for col in APPROVED_RAW_FEATURES if col not in FINANCIAL]
 RANK = [col for col in DEFAULT_CS_RANK_FEATURES if col not in FINANCIAL]
-OUTPUT = [*RAW, "g9_observed_mask", *(f"cs_{col}" for col in RANK), *DEFAULT_MKT_FACTOR_FEATURES]
 
 
 class TestWalkforwardF71(unittest.TestCase):
@@ -71,28 +70,42 @@ class TestWalkforwardF71(unittest.TestCase):
         self.assertTrue(args.cs_rank and args.mkt_factors)
 
     def test_cli_config_checkpoint_and_inference_agree(self):
-        class LoaderWithoutBatches(list):
-            dataset = type("Dataset", (), {
-                "feature_cols": RAW, "feature_cols_out": OUTPUT, "num_features": 71,
-                "cs_rank_features": RANK, "mkt_factor_features": DEFAULT_MKT_FACTOR_FEATURES,
-                "__len__": lambda self: 1,
-            })()
+        for f71 in (False, True):
+            for past_only in (False, True):
+                with self.subTest(f71=f71, past_only=past_only):
+                    self._check_checkpoint(f71, past_only)
+
+    def _check_checkpoint(self, f71, past_only):
+        raw = RAW if f71 else list(APPROVED_RAW_FEATURES)
+        ranks = RANK if f71 else list(DEFAULT_CS_RANK_FEATURES)
+        output = [*raw, "g9_observed_mask", *(f"cs_{col}" for col in ranks), *DEFAULT_MKT_FACTOR_FEATURES]
+        width = 71 if f71 else 80
+        membership = "past_only_v1" if past_only else "legacy_future_live_v1"
+        dataset = type("Dataset", (), {
+            "feature_cols": raw, "feature_cols_out": output, "num_features": width,
+            "cs_rank_features": ranks, "mkt_factor_features": DEFAULT_MKT_FACTOR_FEATURES,
+            "__len__": lambda self: 1,
+        })()
+        loader = type("LoaderWithoutBatches", (list,), {"dataset": dataset})()
+        options = ["--no-financial-features"] if f71 else []
+        if past_only:
+            options += ["--context-membership", membership, "--no_cache"]
 
         with tempfile.TemporaryDirectory() as root:
-            opts, base = self._parse("--no-financial-features", "--out-root", root)
+            opts, base = self._parse("--out-root", root, *options)
             fold = get_fold_v2_for_protocol("F3", "half_year")
             cpu_config = wf.make_default_config()
             cpu_config["DEVICE"] = "cpu"
             cpu_config["CNNTransformerConfig"]["DEVICE"] = "cpu"
             model = torch.nn.Linear(1, 1)
-            model_cfg = SimpleNamespace(featurenum=71, seq_len=60, num_classes=52)
+            model_cfg = SimpleNamespace(featurenum=width, seq_len=60, num_classes=52)
             optimizer = SimpleNamespace(param_groups=[{"lr": 0.001}], state_dict=dict)
             with (patch.object(wf, "make_default_config", return_value=cpu_config),
                   patch.object(wf, "_setup_logging"),
                   patch.object(wf, "build_model", return_value=(model, model_cfg)),
                   patch.object(wf, "build_optimizer_scheduler", return_value=(optimizer, None)),
                   patch.object(wf.ParquetDataset, "create_dataloaders", return_value=(
-                      LoaderWithoutBatches(), LoaderWithoutBatches(), RelativeScaler(RAW))) as loaders,
+                      loader, loader, RelativeScaler(raw))) as loaders,
                   patch.object(wf, "_val_targets", return_value=(np.array([]), np.array([]))),
                   patch.object(wf, "_validate", return_value={"rank_ic": .1, "ic_days": 1,
                                                             "loss": .2, "accuracy": .3}),
@@ -102,20 +115,25 @@ class TestWalkforwardF71(unittest.TestCase):
 
             assert run is not None
             dataset_config = loaders.call_args.args[0]
-            self.assertEqual(dataset_config.feature_cols, RAW)
-            self.assertEqual(dataset_config.cs_rank_features, RANK)
+            self.assertEqual(dataset_config.feature_cols, raw if f71 else None)
+            self.assertEqual(dataset_config.cs_rank_features, ranks if f71 else None)
             self.assertTrue(dataset_config.mkt_factors)
+            self.assertEqual(dataset_config.context_membership, membership)
             config = json.loads((run / "config.json").read_text(encoding="utf-8"))
-            self.assertEqual(config["FEATURE_COLS"], RAW)
-            self.assertEqual(config["CS_RANK_FEATURES"], RANK)
+            self.assertEqual(config["FEATURE_COLS"], raw if f71 else None)
+            self.assertEqual(config["CS_RANK_FEATURES"], ranks if f71 else None)
             self.assertIsNone(config["TEST_START"])
             self.assertIsNone(config["TEST_END"])
-            self.assertEqual(len(OUTPUT), 71)
+            self.assertEqual(len(output), width)
             checkpoint = str(run / "best_model.pth")
             saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
-            self.assertEqual(saved["config"]["preprocessing"]["feature_cols_out"], OUTPUT)
-            self.assertEqual(saved["config"]["CS_RANK_FEATURES"], RANK)
+            self.assertEqual(saved["config"], config)
+            self.assertEqual(config["preprocessing"]["feature_cols_out"], output)
+            self.assertEqual(config.get("CONTEXT_MEMBERSHIP"), membership if past_only else None)
+            self.assertEqual(config["preprocessing"].get("context_membership"), membership if past_only else None)
+            identity = json.loads((run / "run_identity.json").read_text(encoding="utf-8"))
+            self.assertEqual(identity.get("context_membership"), membership if past_only else None)
             preprocessing = eval_bins_mapping.load_eval_preprocessing(checkpoint)
             eval_bins_mapping.validate_preprocessing_dimensions(
                 preprocessing, eval_bins_mapping.load_run_model_cfg(checkpoint), 60, None)
-            self.assertEqual(preprocessing.feature_cols_out, OUTPUT)
+            self.assertEqual(preprocessing.feature_cols_out, output)

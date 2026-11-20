@@ -146,6 +146,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         "避免不同折集/协议产物混在同一目录")
     p.add_argument("--no-financial-features", action="store_true",
                    help="F71 开发对照，移除财报 raw 和对应 cs 列，须指定独立 --out-root")
+    p.add_argument("--context-membership", choices=[train_entry.PAST_ONLY_CONTEXT_MEMBERSHIP],
+                   help="按历史成员构造预热截面，须使用 seq_len=60 和 --no_cache")
     p.add_argument("--train_protocol", choices=list(TRAIN_PROTOCOLS), default="expanding",
                    help="训练窗协议：expanding=2013-01-01 膨胀（默认，历史口径）；"
                         "half_year=train_end 前 6 个日历月（NEXT_EXPERIMENT_PLAN §8.1）")
@@ -212,6 +214,8 @@ def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, argparse.Namespa
     """拆成 (本脚本参数, train.parse_args 参数)。"""
     ours, rest = _build_parser().parse_known_args(argv)
     extra = list(rest) + list(ours.extra)
+    if ours.context_membership is not None:
+        extra = [*extra, "--context-membership", ours.context_membership]
     if "--parquet" not in extra:
         extra = ["--parquet", ours.parquet, *extra]
     base = train_entry.parse_args(extra)
@@ -471,6 +475,7 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     cfg["run_log_dir"] = str(run_dir)
     cfg["TEST_START"] = None
     cfg["TEST_END"] = None
+    parquet_cfg = train_entry.build_parquet_data_config(cfg)
 
     print("=" * 78)
     print(f"[{fold.name}] fold_set={fold_set} protocol={protocol} train "
@@ -520,7 +525,6 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     train_entry.set_all_seeds(opts.seed)
     train_entry.apply_cudnn_settings(opts.cudnn_benchmark)
 
-    parquet_cfg = train_entry.build_parquet_data_config(cfg)
     train_loader, val_loader, scaler_stats = ParquetDataset.create_dataloaders(
         parquet_cfg,
         train_start=cfg["TRAIN_START"],
@@ -549,6 +553,8 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     if cfg["MKT_FACTORS"]:
         metadata["mkt_factors"] = True
         metadata["mkt_factor_list"] = list(train_dataset.mkt_factor_features)
+    if "CONTEXT_MEMBERSHIP" in cfg:
+        metadata["context_membership"] = parquet_cfg.context_membership
     cfg["preprocessing"] = metadata
     cfg["CNNTransformerConfig"]["featurenum"] = actual_featurenum
     log_config = {k: _json_safe(v) for k, v in cfg.items()}
@@ -688,6 +694,8 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
         "git_head": _git_head(),
         "train_script_sha256": _script_sha256(),
     }
+    if "CONTEXT_MEMBERSHIP" in cfg:
+        identity["context_membership"] = parquet_cfg.context_membership
     _write_json(run_dir / "run_identity.json", identity)
     logger.info("训练完成: %s（best_epoch=%d）", run_dir, best_epoch)
     return run_dir
