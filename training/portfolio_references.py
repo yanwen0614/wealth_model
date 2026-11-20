@@ -62,12 +62,18 @@ class ObservationState:
             raise ValueError('Immutable tuple observation metadata required')
         metadata = tuple((f.name, getattr(observation, f.name)) for f in fields(observation)
                          if f.name not in (*STATE_TENSORS, 'embeddings'))
+        device = observation.embeddings.device
+        if device.type not in ('cpu', 'cuda') or device.type == 'cuda' and device.index is None:
+            raise ValueError('Explicit CPU/CUDA observation device required')
+        if device.type == 'cuda':
+            metadata += (('__source_device__', str(device)),)
         arrays = []
         for name in STATE_TENSORS:
             value = getattr(observation, name)
-            if value.device.type != 'cpu' or value.requires_grad:
-                raise ValueError('Owned CPU pre-action state required')
-            array = value.detach().contiguous().numpy()
+            if value.device != device or value.requires_grad:
+                raise ValueError('Detached pre-action state must share the observation device')
+            value = value.detach() if device.type == 'cpu' else value.detach().cpu()
+            array = value.contiguous().numpy()
             arrays.append((name, array.dtype.str, array.shape, array.tobytes()))
         return cls(metadata, tuple(arrays))
 
@@ -85,6 +91,10 @@ class ObservationState:
 
     def materialize(self, embeddings: torch.Tensor) -> Observation:
         values = dict(self.metadata)
+        device = values.pop('__source_device__', 'cpu')
+        if str(embeddings.device) != device:
+            raise ValueError('Embedding device differs from the sealed observation device')
         for name, dtype, shape, payload in self.arrays:
-            values[name] = torch.from_numpy(np.frombuffer(payload, dtype=dtype).copy().reshape(shape))
+            value = torch.from_numpy(np.frombuffer(payload, dtype=dtype).copy().reshape(shape))
+            values[name] = value if device == 'cpu' else value.to(embeddings.device)
         return Observation(embeddings=embeddings, **values)

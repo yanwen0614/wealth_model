@@ -315,23 +315,27 @@ def _observation(values: DecisionInputs, policy: EncoderPolicy) -> Observation:
     from models.portfolio_policy import UNIT_SCHEMA, FixedEquity, Observation
 
     parameter = next(policy.parameters())
-    if (parameter.device.type != 'cpu' or parameter.dtype != torch.float32
+    device = parameter.device
+    if (device.type not in ('cpu', 'cuda') or parameter.dtype != torch.float32
+            or device.type == 'cuda' and device.index is None
             or any(module.training for module in policy.modules())
             or policy.encoder.config.featurenum != 80 or policy.encoder.config.seq_len != 60
             or policy.actor.account_dim != 2):
-        raise ValueError('CPU FP32 eval/F80/T60 and explicit two-field account schema required')
-    tensor = lambda value: torch.tensor(value, dtype=parameter.dtype, device='cpu')
+        message = ('CPU FP32 eval/F80/T60 and explicit two-field account schema required' if device.type == 'cpu'
+                   else 'CUDA FP32 eval/F80/T60 and explicit two-field account schema required')
+        raise ValueError(message)
+    tensor = lambda value: torch.tensor(value, dtype=parameter.dtype, device=device)
     rows = values.rows
     inventory = [(r.shares, r.sellable, r.locked, r.shares*r.mark, r.cost,
                   r.shares*(r.mark-r.cost), r.pending_shares) for r in rows]
     return Observation(tuple(r.code for r in rows),
-        torch.zeros((len(rows), policy.actor.embedding_dim), dtype=parameter.dtype),
-        tensor(inventory).reshape(len(rows), 7), torch.tensor([r.eligible for r in rows], dtype=torch.bool),
-        torch.tensor([r.shares > 0 for r in rows], dtype=torch.bool), values.carry,
+        torch.zeros((len(rows), policy.actor.embedding_dim), dtype=parameter.dtype, device=device),
+        tensor(inventory).reshape(len(rows), 7), torch.tensor([r.eligible for r in rows], dtype=torch.bool, device=device),
+        torch.tensor([r.shares > 0 for r in rows], dtype=torch.bool, device=device), values.carry,
         tensor([values.cash, values.blocked_cash]), values.nav,
         tuple(FixedEquity(kind, amount, code) for kind, code, amount in values.fixed_equity),
         values.available_cash, values.commitments, UNIT_SCHEMA, tensor([r.mark for r in rows]),
-        torch.ones(len(rows), dtype=torch.bool), ('cash_total', 'blocked_cash'), ('amount', 'amount'))
+        torch.ones(len(rows), dtype=torch.bool, device=device), ('cash_total', 'blocked_cash'), ('amount', 'amount'))
 
 
 @dataclass(frozen=True)
@@ -360,7 +364,7 @@ class _Collector:
         import torch
         self.policy, self.store, self.market, self.batch, self.spec = policy, store, market, batch, spec
         self.source_factory = source_factory
-        self.generator = torch.Generator(device='cpu').manual_seed(spec.seed)
+        self.generator = torch.Generator(device=next(policy.parameters()).device).manual_seed(spec.seed)
         self.audit = OccupancyAudit(market.calendar)
         self.decisions: list[CollectorDecision] = []
         self.commitments: dict[str, float] = {}
@@ -436,7 +440,11 @@ def collect_bound_episode(policy: EncoderPolicy, episode_rows: EpisodeRowStore,
         raise TypeError('Actual public ReferencedBatch and owned EpisodeRowStore required')
     if not isinstance(bound_market, BoundEpisodeMarket):
         raise TypeError('Actual public bound market required')
-    if (not torch.is_grad_enabled() or torch.is_inference_mode_enabled() or torch.is_autocast_enabled('cpu')):
+    device = sampling_batch.owner.device
+    if next(policy.parameters()).device != device:
+        raise ValueError('Collection policy device differs from the registered owner device')
+    if (not torch.is_grad_enabled() or torch.is_inference_mode_enabled() or torch.is_autocast_enabled('cpu')
+            or device.type == 'cuda' and torch.is_autocast_enabled('cuda')):
         raise ValueError('Caller must remain in ordinary autograd; the sampler controls internal no_grad')
     _check_schedule(collector_spec, episode_rows, bound_market)
     collector = _Collector(policy, episode_rows, bound_market, sampling_batch, collector_spec, WindowReference)
@@ -509,12 +517,14 @@ def _fixed_decode(policy: EncoderPolicy, values: DecisionInputs, chunk_windows: 
             inventory=observation.inventory[start:end], eligible=observation.eligible[start:end],
             listed_held=observation.listed_held[start:end], reference_mark=observation.reference_mark[start:end],
             reference_mark_known=observation.reference_mark_known[start:end])
-        encoded = policy(windows, chunk).embeddings
+        device = observation.embeddings.device
+        model_windows = windows if device.type == 'cpu' else windows.to(device)
+        encoded = policy(model_windows, chunk).embeddings
         if (encoded.shape != (end-start, policy.actor.embedding_dim) or encoded.dtype != torch.float32
-                or encoded.device.type != 'cpu' or encoded.requires_grad or not torch.isfinite(encoded).all()):
-            raise ValueError('Fixed evaluation requires finite detached CPU FP32 chunk latents')
+                or encoded.device != device or encoded.requires_grad or not torch.isfinite(encoded).all()):
+            raise ValueError('Fixed evaluation requires finite detached same-device FP32 chunk latents')
         latent[start:end].copy_(encoded)
-        del array, windows, chunk, encoded
+        del array, windows, model_windows, chunk, encoded
     return policy.actor.decode(observation), observation
 
 
@@ -562,18 +572,21 @@ class _FixedEvaluator:
 
 
 def evaluate_bound_episode(policy: EncoderPolicy, episode_rows: EpisodeRowStore,
-                           bound_market: BoundEpisodeMarket, *, initial_nav: float,
-                           chunk_windows: int, account_runner: Any | None = None) -> FixedEvaluationResult:
+                            bound_market: BoundEpisodeMarket, *, initial_nav: float,
+                            chunk_windows: int, account_runner: Any | None = None,
+                            device: str = 'cpu') -> FixedEvaluationResult:
     """Fixed argmax/z=mu eval; no batch/RNG/update/accepted-episode protocol.
 
-    CPU FP32/eval is required, never coerced. Only this evaluation entry owns
+    Explicit-device FP32/eval is required, never coerced. Only this evaluation entry owns
     no_grad; training collection keeps its ordinary-autograd ABI untouched.
     """
     import torch
 
     from backtest.cnn_adapter.portfolio_market_binding import BoundEpisodeMarket, run_bound_market_account
     from data.portfolio_episode_inputs import EpisodeRowStore
+    from training.portfolio_updater import execution_device
 
+    requested_device = execution_device(device)
     if type(episode_rows) is not EpisodeRowStore or not isinstance(bound_market, BoundEpisodeMarket):
         raise TypeError('Actual public owned rows and bound market required')
     if type(chunk_windows) is not int or chunk_windows <= 0:
@@ -583,12 +596,17 @@ def evaluate_bound_episode(policy: EncoderPolicy, episode_rows: EpisodeRowStore,
             or episode_rows.spec.end_date != bound_market.main_end.isoformat()
             or not bound_market.decision_dates or bound_market.decision_dates[-1] >= bound_market.main_end):
         raise ValueError('Complete main-window source/schedule and a later terminal date required')
-    if torch.is_autocast_enabled('cpu') or any(module.training for module in policy.modules()):
-        raise ValueError('Fixed evaluation requires CPU FP32 eval without autocast')
+    if (torch.is_autocast_enabled('cpu') or requested_device.type == 'cuda' and torch.is_autocast_enabled('cuda')
+            or any(module.training for module in policy.modules())):
+        message = ('Fixed evaluation requires CPU FP32 eval without autocast' if requested_device.type == 'cpu'
+                   else 'Fixed evaluation requires CUDA FP32 eval without autocast')
+        raise ValueError(message)
     for value in (*policy.parameters(), *policy.buffers()):
-        if (value.device.type != 'cpu' or value.is_complex() or value.is_floating_point() and value.dtype != torch.float32
+        if (value.device != requested_device or value.is_complex() or value.is_floating_point() and value.dtype != torch.float32
                 or not torch.isfinite(value).all()):
-            raise ValueError('Fixed evaluation cannot change non-CPU/non-FP32/nonfinite policy values')
+            message = ('Fixed evaluation cannot change non-CPU/non-FP32/nonfinite policy values'
+                       if requested_device.type == 'cpu' else 'Fixed evaluation cannot change device/non-FP32/nonfinite policy values')
+            raise ValueError(message)
     evaluator = _FixedEvaluator(policy, episode_rows, bound_market, chunk_windows)
     with torch.no_grad():
         if account_runner is None:

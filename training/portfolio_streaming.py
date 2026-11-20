@@ -118,8 +118,11 @@ class ReferencedBatch(CollectionBatch):
             raise ValueError('Unregistered, reordered or mismatched reference decision')
         slot = tuple(self.registrations).index(name)
         seed = self.owner.seed + 4 * self.owner._updates + slot
+        if not isinstance(generator, torch.Generator) or generator.device != self.owner.device:
+            raise ValueError('Sampling generator must match the bound owner device')
         before = generator.get_state().clone()
-        expected = previous[-1].rng_after if previous else torch.Generator().manual_seed(seed).get_state()
+        seeded = torch.Generator() if self.owner.device.type == 'cpu' else torch.Generator(device=self.owner.device)
+        expected = previous[-1].rng_after if previous else seeded.manual_seed(seed).get_state()
         if generator.initial_seed() != seed or not torch.equal(before, expected):
             raise ValueError('Paired RNG stream changed')
         self.owner.policy.actor._validate(observation)
@@ -134,8 +137,10 @@ class ReferencedBatch(CollectionBatch):
         if not math.isfinite(baseline):
             raise ValueError('Nonfinite old baseline')
         after = generator.get_state().clone()
-        token = content_identity(self.collection_id, name, ordinal, source.identity, state.identity,
-                                 digest, trace, baseline, features, before, after)
+        token_parts = (self.collection_id, name, ordinal, source.identity, state.identity,
+                       digest, trace, baseline, features, before, after)
+        token = content_identity(*token_parts) if self.owner.device.type == 'cpu' else content_identity(
+            *token_parts, str(generator.device))
         stamp = SamplingStamp(self.batch_id, self.collection_id, name, ordinal, token)
         record = ReferencedDecision(stamp, source, state, raw, _owned(trace), baseline, features,
                                     digest, before, after)
@@ -181,20 +186,21 @@ class ReferencedBatch(CollectionBatch):
 
 
 class StreamingUpdater(MonteCarloUpdater):
-    def __init__(self, policy, critic, *, init_identity, seed=42, chunk_windows=2, max_decisions=7, read_only=False):
+    def __init__(self, policy, critic, *, init_identity, seed=42, chunk_windows=2, max_decisions=7,
+                 read_only=False, device='cpu'):
         if type(chunk_windows) is not int or chunk_windows < 1 or type(max_decisions) is not int or max_decisions < 1:
             raise ValueError('Explicit positive gather and episode bounds required')
         self.chunk_windows, self.max_decisions = chunk_windows, max_decisions
         self.read_only = read_only
         self.peak_encoder_windows = 0
         self.peak_actor_stocks = 0
-        super().__init__(policy, critic, init_identity=init_identity, seed=seed)
+        super().__init__(policy, critic, init_identity=init_identity, seed=seed, device=device)
 
     def _state_id(self):
         return content_identity(super()._state_id(), STREAM_VERSION, self.chunk_windows, self.max_decisions, self.read_only)
 
     def begin_batch(self, batch_id, *, role='training') -> ReferencedBatch:
-        _runtime_check(self.policy, self.critic)
+        _runtime_check(self.policy, self.critic, self.device)
         if (role != 'training' or not batch_id or batch_id in self._batch_names or self._halted
                 or self._active is not None or self._updates >= 2 or self._state_id() != self._expected):
             raise ValueError('New unchanged training owner and bounded update allowance required')
@@ -210,7 +216,9 @@ class StreamingUpdater(MonteCarloUpdater):
             for start, windows in source.blocks(self.chunk_windows):
                 self.peak_encoder_windows = max(self.peak_encoder_windows, len(windows))
                 digest.update(content_identity(start, windows).encode())
-                pieces.append(self.policy.encoder.encode(windows))
+                model_windows = windows if self.device.type == 'cpu' else windows.to(self.device)
+                pieces.append(self.policy.encoder.encode(model_windows))
+                del windows, model_windows
             latent = torch.cat(pieces, dim=0)
         self.peak_actor_stocks = max(self.peak_actor_stocks, len(latent))
         return latent, digest.hexdigest()
@@ -260,11 +268,12 @@ class StreamingUpdater(MonteCarloUpdater):
             if self.policy.arm == 'A' and latent.grad is not None:
                 direction = latent.grad.detach()
                 for start, windows in record.source.blocks(self.chunk_windows):
-                    output = self.policy.encoder.encode(windows)
+                    model_windows = windows if self.device.type == 'cpu' else windows.to(self.device)
+                    output = self.policy.encoder.encode(model_windows)
                     if not torch.equal(output.detach(), latent.detach()[start:start + len(windows)]):
                         raise ValueError('No-grad/grad encoder bytes differ; no straight-through or relaxed hash allowed')
                     output.backward(direction[start:start + len(windows)])
-                    del output, windows
+                    del output, windows, model_windows
                 del direction
             del replay, loss, latent
         referenced._check()

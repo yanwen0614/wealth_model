@@ -25,6 +25,41 @@ from scripts.research.portfolio_real_e1 import (
 
 
 class E1RunnerContractTests(unittest.TestCase):
+    def test_device_selector_is_explicit_without_runtime_or_source_probe(self):
+        import sys
+
+        present = 'torch' in sys.modules
+        defaults = dict(source_path='unread.parquet', common_checkpoint='unread.pth',
+                        output_dir='unread-out', common_init_identity='same-init')
+        self.assertEqual(E1RunSpec(**defaults).device, 'cpu')
+        self.assertEqual(E1RunSpec(**defaults, device='cuda:0').device, 'cuda:0')
+        for device in ('cuda', 'auto', 'cuda:01', 'cuda:-1', 'cpu:0', '', None):
+            with self.subTest(device=device), self.assertRaises(ValueError):
+                E1RunSpec(**defaults, device=device)
+        self.assertEqual('torch' in sys.modules, present)
+
+    def test_cuda_opt_in_reaches_all_policies_and_both_updaters_without_gpu(self):
+        from scripts.research.portfolio_real_e1 import build_common_arm_policies
+
+        class Policy:
+            def __init__(self, _encoder, _actor, *, arm):
+                self.arm = arm
+                self.moves = []
+
+            def to(self, device):
+                self.moves.append(str(device))
+                return self
+
+        spec = E1RunSpec('unread.parquet', 'unread.pth', 'unread-out', 'same-init', device='cuda:0')
+        with patch('models.portfolio_policy.EncoderPolicy', Policy), \
+                patch('training.portfolio_streaming.StreamingUpdater') as updater:
+            policies, updaters = build_common_arm_policies(object(), object(), object(), spec,
+                                                           loaded_identity='same-init')
+        self.assertEqual(set(policies), {'A', 'B', 'C'})
+        self.assertEqual(set(updaters), {'A', 'B'})
+        self.assertTrue(all(policy.moves == ['cuda:0'] for policy in policies.values()))
+        self.assertEqual([call.kwargs['device'] for call in updater.call_args_list], ['cuda:0', 'cuda:0'])
+
     def test_freshness_allows_shared_immutable_baseline_but_not_policy_reuse(self):
         state = NS(as_of=date(2020, 9, 30), ledger=NS(as_of_date=date(2020, 9, 30),
             openings=(NS(account_id="acct"),), fills=(), dividends=(), receipts=(), closes=(),

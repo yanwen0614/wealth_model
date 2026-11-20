@@ -5,6 +5,7 @@ does not load initializations, run accounts, or project/price orders.
 """
 import hashlib
 import math
+import re
 from copy import deepcopy
 from dataclasses import dataclass, fields, is_dataclass, replace
 from typing import Protocol, cast
@@ -165,15 +166,28 @@ def _critic_features(policy: EncoderPolicy, observation: Observation) -> torch.T
     return result
 
 
-def _runtime_check(policy: EncoderPolicy, critic: nn.Module) -> None:
-    if not torch.is_grad_enabled() or torch.is_inference_mode_enabled() or torch.is_autocast_enabled('cpu'):
-        raise ValueError('CPU FP32 eval with autograd and no autocast required')
+def execution_device(device: str | torch.device = 'cpu') -> torch.device:
+    """Resolve an explicit device without querying availability or changing defaults."""
+    requested = str(device)
+    if re.fullmatch(r'cpu|cuda:(0|[1-9][0-9]*)', requested) is None:
+        raise ValueError('Use cpu or a canonical explicit cuda:N device')
+    return torch.device(device)
+
+
+def _runtime_check(policy: EncoderPolicy, critic: nn.Module, device: str | torch.device = 'cpu') -> None:
+    device = execution_device(device)
+    if (not torch.is_grad_enabled() or torch.is_inference_mode_enabled() or torch.is_autocast_enabled('cpu')
+            or device.type == 'cuda' and torch.is_autocast_enabled('cuda')):
+        message = ('CPU FP32 eval with autograd and no autocast required' if device.type == 'cpu'
+                   else 'CUDA FP32 eval with autograd and no autocast required')
+        raise ValueError(message)
     for module in (policy, critic):
         if any(m.training for m in module.modules()):
             raise ValueError('All policy/critic modules must remain eval')
         for value in (*module.parameters(), *module.buffers()):
-            if value.device.type != 'cpu' or (value.is_floating_point() and value.dtype != torch.float32):
-                raise ValueError('CPU FP32 parameters/buffers required')
+            if value.device != device or (value.is_floating_point() and value.dtype != torch.float32):
+                message = 'CPU FP32 parameters/buffers required' if device.type == 'cpu' else f'{device} FP32 parameters/buffers required'
+                raise ValueError(message)
             if not torch.isfinite(value).all():
                 raise ValueError('Nonfinite parameters/buffers')
 
@@ -203,7 +217,7 @@ class CollectionBatch:
         updater = self._updater
         if updater._halted or updater._active is not self or self.phase not in ('collecting', 'ready'):
             raise ValueError('Inactive, consumed or stopped collection batch')
-        _runtime_check(updater.policy, updater.critic)
+        _runtime_check(updater.policy, updater.critic, updater.device)
         if (updater._state_id() != self.collection_id or module_identity(self._old_critic) != self._old_id
                 or self._baseline_ready != (updater._updates > 0)):
             raise ValueError('Collection policy/critic/optimizer/computation identity changed')
@@ -313,11 +327,23 @@ class CollectionBatch:
 
 class MonteCarloUpdater:
     """A bounded synthetic optimizer; callers must collect before any update."""
-    def __init__(self, policy: EncoderPolicy, critic: ValueCritic, *, init_identity: str, seed: int = 42):
+    def __init__(self, policy: EncoderPolicy, critic: ValueCritic, *, init_identity: str, seed: int = 42,
+                 device: str | torch.device = 'cpu'):
         if (not isinstance(init_identity, str) or not init_identity or type(seed) is not int
                 or not 0 <= seed < 2 ** 63 - 8):
             raise ValueError('Explicit initialization identity and seed required')
-        _runtime_check(policy, critic)
+        self.device = execution_device(device)
+        if self.device.type == 'cuda':
+            if type(self) is MonteCarloUpdater:
+                raise ValueError('CUDA execution requires the referenced StreamingUpdater backend')
+            index = self.device.index
+            if index is None:
+                raise ValueError('An explicit CUDA ordinal is required')
+            if not torch.cuda.is_available() or index >= torch.cuda.device_count():
+                raise RuntimeError(f'Requested CUDA device is unavailable: {self.device}')
+            policy.to(self.device)
+            critic.to(self.device)
+        _runtime_check(policy, critic, self.device)
         if policy.arm not in ('A', 'B') or critic.feature_dim != policy.actor.embedding_dim + policy.actor.account_dim + 6:
             raise ValueError('Compatible A/B policy and independent critic required')
         if {id(p) for p in policy.parameters()} & {id(p) for p in critic.parameters()}:
@@ -372,15 +398,22 @@ class MonteCarloUpdater:
 
     def _state_id(self) -> str:
         self._assert_bindings()
-        return content_identity(COMPUTATION, self.init_identity, self.seed, self.policy.arm, self._updates,
+        identity = (COMPUTATION, self.init_identity, self.seed, self.policy.arm, self._updates,
                                 (self.policy.actor.embedding_dim, self.policy.actor.inventory_dim, self.policy.actor.account_dim),
                                 vars(self.policy.encoder.config), module_identity(self.policy), module_identity(self.critic),
                                 self.actor_optimizer.state_dict(), self.critic_optimizer.state_dict(),
                                 str(torch.__version__), torch.get_default_dtype(), torch.get_num_threads(),
                                 torch.get_float32_matmul_precision(), torch.are_deterministic_algorithms_enabled(),
                                 torch.backends.mkldnn.enabled)
+        if self.device.type == 'cpu':
+            return content_identity(*identity)
+        return content_identity('referenced_cuda_fp32_v1', str(self.device), *identity[1:],
+            torch.version.cuda, torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32,
+            torch.backends.cudnn.benchmark, torch.backends.cudnn.deterministic)
 
     def begin_batch(self, batch_id: str, *, role: str = 'training') -> CollectionBatch:
+        if self.device.type != 'cpu':
+            raise ValueError('Legacy tensor collection remains CPU-only')
         _runtime_check(self.policy, self.critic)
         if (role != 'training' or not isinstance(batch_id, str) or not batch_id or batch_id in self._batch_names
                 or self._halted or self._active is not None or self._updates >= 2):
@@ -474,10 +507,10 @@ class MonteCarloUpdater:
             self._halted = True
             raise PartialUpdateError(receipt('partial_actor_step_failed', 0, 0, None)) from exc
         try:
-            _runtime_check(self.policy, self.critic)
+            _runtime_check(self.policy, self.critic, self.device)
             actor_after = module_identity(self.policy)
             critic_loss = self._fit_critic(steps)
-            _runtime_check(self.policy, self.critic)
+            _runtime_check(self.policy, self.critic, self.device)
             if module_identity(self.policy) != actor_after:
                 raise ValueError('Critic fitting changed policy state')
         except Exception as exc:  # noqa: BLE001
