@@ -6,12 +6,12 @@ only a SHA-pinned main authorization and explicit source, market and tax contrac
 from __future__ import annotations
 
 import argparse
-import re
 import hashlib
 import json
 import os
+import re
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -789,7 +789,7 @@ def register_training_episodes(batch: Any, episodes: Sequence[E1Episode]) -> Non
 
 
 def run_training_batch(updater: Any, batch_id: str, episodes: Sequence[E1Episode], *,
-                       common_init_identity: str) -> tuple[tuple[Any, ...], Any]:
+                       common_init_identity: str, retain_decision_inputs: bool = True) -> tuple[tuple[Any, ...], Any]:
     """Collect four single-pass statutory accounts, then consume exactly one update."""
     from backtest.cnn_adapter.portfolio_collector import collect_bound_episode
 
@@ -805,19 +805,19 @@ def run_training_batch(updater: Any, batch_id: str, episodes: Sequence[E1Episode
         account_runner = statutory_account_runner(episode.tax)
         collected = collect_bound_episode(updater.policy, episode.rows, episode.market,
             sampling_batch=batch, collector_spec=episode.collector_spec,
-            account_runner=account_runner)
+             account_runner=account_runner, retain_decision_inputs=retain_decision_inputs)
         results.append((collected, tax_episode_receipt(episode.tax, account_runner.result)))
     return tuple(results), updater.update(batch)
 
 
 def run_training_arm(updater: Any, batches: Sequence[tuple[str, Sequence[E1Episode]]], *,
-                     spec: E1RunSpec) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+                     spec: E1RunSpec, retain_decision_inputs: bool = True) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
     """Run one complete four-account batch and one updater call for this A/B arm."""
     if len(batches) != spec.training_batches_per_arm:
         raise ValueError("exactly one registered four-episode batch per arm is authorized")
     batch_id, episodes = batches[0]
     collected, receipt = run_training_batch(updater, batch_id, episodes,
-        common_init_identity=spec.common_init_identity)
+         common_init_identity=spec.common_init_identity, retain_decision_inputs=retain_decision_inputs)
     return (collected,), (receipt,)
 
 
@@ -858,18 +858,44 @@ def _json_value(value: Any) -> Any:
     raise TypeError(f"unsupported run receipt value: {type(value).__name__}")
 
 
+@dataclass(frozen=True)
+class _ReceiptArray:
+    items: Iterator[Any]
+
+
+def _receipt_chunks(value: Any, encode: Callable[[Any], str]) -> Iterator[str]:
+    """Encode ordered object fields and lazy arrays with canonical JSON leaves."""
+    if isinstance(value, dict) and any(isinstance(item, _ReceiptArray) for item in value.values()):
+        yield "{"
+        for index, key in enumerate(sorted(value)):
+            if index:
+                yield ","
+            yield encode(key) + ":"
+            yield from _receipt_chunks(value[key], encode)
+        yield "}"
+    elif isinstance(value, _ReceiptArray):
+        yield "["
+        for index, item in enumerate(value.items):
+            if index:
+                yield ","
+            yield from _receipt_chunks(item, encode)
+        yield "]"
+    else:
+        yield encode(value)
+
+
 def _episode_json(result: Any, tax: TaxEpisodeReceipt) -> dict[str, Any]:
     episode = getattr(result, "episode", None)
     if episode is not None:
-        decisions = [{"stamp": record.stamp.token, "source": record.source.identity,
+        decisions = _ReceiptArray({"stamp": record.stamp.token, "source": record.source.identity,
                       "window_digest": record.window_digest, "raw": _json_value(record.raw),
-                      "trace": _json_value(record.trace)} for record in episode.records]
+                      "trace": _json_value(record.trace)} for record in episode.records)
         return {"kind": "sampled_training", "episode_identity": episode.identity,
                 "final_nav": episode.final_nav, "initial_reward": episode.initial_reward,
                 "rewards": episode.rewards, "decisions": decisions, "tax": _json_value(tax)}
     return {"kind": "fixed_full_universe_evaluation", "version": result.version,
             "execution": _json_value(result.execution),
-            "decisions": [_json_value(item) for item in result.decisions],
+            "decisions": _ReceiptArray(_json_value(item) for item in result.decisions),
             "terminal_components": result.terminal_components,
             "unresolved_orders": result.unresolved_orders, "tax": _json_value(tax)}
 
@@ -897,21 +923,25 @@ def write_run_receipt(path: str | Path, spec: E1RunSpec, *, split: str, arm: str
                     "row_store_identity": source.rows.identity},
         "market": {"run_id": market.run_id, "codes_sha256": codes_digest,
                    "row_store_identity": source.rows.identity, "inventory_digest": source.inventory.digest},
-        "episodes": [_episode_json(result, tax) for result, tax in episodes],
-        "updates": [_json_value(item) for item in update_receipts], "formal_actual": False}
+         "episodes": _ReceiptArray(_episode_json(result, tax) for result, tax in episodes),
+         "updates": _ReceiptArray(_json_value(item) for item in update_receipts), "formal_actual": False}
     if spec.device != 'cpu':
         payload['computation'] = {'backend': 'referenced_cuda_fp32_v1', 'device': spec.device,
                                   'chunk_windows': spec.chunk_windows, 'generator_device': spec.device}
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     target = Path(path)
     if not target.parent.is_dir():
         raise FileNotFoundError(f"explicit receipt directory missing: {target.parent}")
     temporary = None
+    digest = sha256()
+    encode = json.JSONEncoder(sort_keys=True, separators=(",", ":"), allow_nan=False).encode
     try:
         with tempfile.NamedTemporaryFile(dir=target.parent, prefix=f".{target.name}.",
                                          suffix=".tmp", delete=False) as stream:
             temporary = Path(stream.name)
-            stream.write(encoded)
+            for chunk in _receipt_chunks(payload, encode):
+                encoded = chunk.encode()
+                stream.write(encoded)
+                digest.update(encoded)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, target)
@@ -919,7 +949,7 @@ def write_run_receipt(path: str | Path, spec: E1RunSpec, *, split: str, arm: str
         if temporary is not None:
             temporary.unlink(missing_ok=True)
         raise
-    return sha256(encoded).hexdigest()
+    return digest.hexdigest()
 
 
 def _main() -> int:

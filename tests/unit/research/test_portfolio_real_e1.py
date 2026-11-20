@@ -719,6 +719,56 @@ class PhaseLocalAssemblyTests(unittest.TestCase):
                 write_run_receipt(path, spec, split="train", arm="A", source=source,
                                   market=self.episode("test")[2], episodes=((object(), tax),))
 
+    def test_receipt_streams_canonical_full_trace_and_preserves_target_on_late_failure(self):
+        from hashlib import sha256
+        from tempfile import TemporaryDirectory
+
+        import torch
+
+        import scripts.research.portfolio_real_e1 as runner
+        from models.portfolio_policy import ActionTrace, RawIntent, Token
+
+        rows = NS(identity="rows", codes=("a", "股"))
+        source = NS(rows=rows, inventory=NS(digest="i", source_identity_json='{"b":2,"a":1}'),
+                    projection_digest="p")
+        market = NS(run_id="bound", input_identity=json.dumps({"split": "train", "codes": rows.codes}),
+                    codes=frozenset(rows.codes))
+        tax = TaxEpisodeReceipt("bound", "2021-03-31", 1000., 1000., 0, "FUNDED", "none", 0, 0, (), ())
+        raw = RawIntent("RETARGET", targets=(("股", .75),), residual_cash=.25)
+        trace = ActionTrace("obs", (Token("buy", "股", rows.codes, False),), torch.tensor([.5]),
+                            torch.tensor([-.25]), torch.tensor([0.]), (torch.tensor(-.5),), torch.tensor(-.5), "seal")
+        record = NS(stamp=NS(token="token"), source=NS(identity="ref"), window_digest="windows", raw=raw, trace=trace)
+        episode = NS(identity="episode", final_nav=1000., initial_reward=0., rewards=(0.,), records=(record, record))
+        fixed = NS(version="fixed", execution={"day": date(2021, 3, 31)}, decisions=({"note": "\n"},),
+                   terminal_components=(("receivable", 0.),), unresolved_orders="[]")
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "receipt.json"
+            spec = E1RunSpec("synthetic.parquet", "synthetic.pth", tmp, "init")
+            args = {"split": "train", "arm": "A", "source": source, "market": market,
+                    "episodes": ((NS(episode=episode), tax), (fixed, tax)), "update_receipts": ({"ok": True},)}
+            normalize = runner._json_value
+
+            def during_write(value):
+                if value is trace:
+                    self.assertEqual(len(list(Path(tmp).glob(".receipt.json.*.tmp"))), 1)
+                return normalize(value)
+
+            with patch.object(runner, "_json_value", side_effect=during_write):
+                digest = write_run_receipt(path, spec, **args)
+            encoded = path.read_bytes()
+            payload = json.loads(encoded)
+            expected_record = {"stamp": "token", "source": "ref", "window_digest": "windows",
+                "raw": normalize(raw), "trace": normalize(trace)}
+            self.assertEqual(payload["episodes"][0]["decisions"], [expected_record, expected_record])
+            self.assertEqual(payload["episodes"][1]["decisions"], [{"note": "\n"}])
+            self.assertEqual(encoded, json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode())
+            self.assertEqual(digest, sha256(encoded).hexdigest())
+            episode.records = (record, NS(**{**vars(record), "trace": {"invalid": float("nan")}}))
+            with self.assertRaisesRegex(ValueError, "Out of range float"):
+                write_run_receipt(path, spec, **args)
+            self.assertEqual(path.read_bytes(), encoded)
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
+
     def test_reference_store_cutoff_codes_and_rng_guards_remain_fail_closed(self):
         import torch
 
@@ -727,7 +777,7 @@ class PhaseLocalAssemblyTests(unittest.TestCase):
         store = object()
         registration = NS(source=store, dates=("2021-03-01",))
         batch = NS(_check=lambda: None, registrations={"ep": registration, "b": None, "c": None, "d": None},
-            records={}, episodes={}, phase="collecting", owner=NS(seed=42, _updates=0))
+            records={}, episodes={}, phase="collecting", owner=NS(seed=42, _updates=0, device=torch.device('cpu')))
         for bad in ("store", "cutoff", "codes", "rng"):
             source = NS(store=object() if bad == "store" else store,
                 cutoff="2021-03-02" if bad == "cutoff" else "2021-03-01", codes=("a",))
