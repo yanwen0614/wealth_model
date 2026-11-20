@@ -160,13 +160,14 @@ def _check_fresh_source(source: Any, accepted: dict) -> None:
         raise ValueError("fresh validation row selection differs from VAL0001")
 
 
-def _score_tax_mark(result: Any, tax: e1.TaxEpisodeReceipt, state: Any, initial_nav: float) -> float | None:
+def _score_tax_mark(result: Any, tax: e1.TaxEpisodeReceipt, state: Any, initial_nav: float, *,
+                    terminal_cash_issues: tuple[e1.TerminalCashIssue, ...] = ()) -> float | None:
     from backtest_core.contracts.cash import CashOperationKind
 
     from backtest.cnn_adapter.tax_execution import OWNER, ceil_cents
 
     shortfall = tax.shortfall_cents
-    if (tax.required_reserve_cents is None or shortfall is None or shortfall < 0
+    if (terminal_cash_issues or tax.required_reserve_cents is None or shortfall is None or shortfall < 0
             or tax.tax_cash_status != ("UNDERFUNDED" if shortfall else "FUNDED")
             or "core_liability_precision_mismatch" in tax.tax_cash_issues.split(",")):
         return None
@@ -254,13 +255,16 @@ def run_validation(*, train_result: Path, result_sha256: str, train_manifest: Pa
     benchmark_return = benchmark["cumulative"]
     summaries = {}
     for arm in e1.SUPPORTED_ARMS:
-        results = e1.evaluate_arm(policies[arm], episodes[arm], chunk_windows=128, device=device)
+        results = e1.evaluate_arm(policies[arm], episodes[arm], chunk_windows=128, device=device,
+                                  include_terminal_cash_issues=True)
         arm_summaries = []
-        for episode, (result, tax) in zip(episodes[arm], results, strict=True):
-            net_return = _score_tax_mark(result, tax, episode.tax.policy.tax_state, initial_nav)
+        for episode, (result, tax, cash_issues) in zip(episodes[arm], results, strict=True):
+            net_return = _score_tax_mark(result, tax, episode.tax.policy.tax_state, initial_nav,
+                                         terminal_cash_issues=cash_issues)
             arm_summaries.append({"account_id": episode.tax.binding_scope.account_id,
                 "execution": result.execution, "terminal_components": result.terminal_components,
-                "unresolved_orders": result.unresolved_orders, "tax": tax, "return": net_return,
+                "unresolved_orders": result.unresolved_orders, "tax": tax, "terminal_cash_issues": cash_issues,
+                "return": net_return,
                 "excess": None if net_return is None else net_return - benchmark_return})
         summaries[arm] = tuple(arm_summaries)
         del results
