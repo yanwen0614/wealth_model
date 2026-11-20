@@ -6,6 +6,7 @@ only a SHA-pinned main authorization and explicit source, market and tax contrac
 from __future__ import annotations
 
 import argparse
+import re
 import hashlib
 import json
 import os
@@ -46,8 +47,11 @@ class E1RunSpec:
     config_sha256: str | None = None
     model_config: dict[str, Any] | None = None
     runtime: dict[str, Any] | None = None
+    device: str = 'cpu'
 
     def __post_init__(self) -> None:
+        if type(self.device) is not str or re.fullmatch(r'cpu|cuda:(0|[1-9][0-9]*)', self.device) is None:
+            raise ValueError('device must be cpu or an explicit canonical cuda:N selector')
         for name in ("source_path", "common_checkpoint", "output_dir", "common_init_identity"):
             value = getattr(self, name)
             if (type(value) is not str or not value.strip() or any(c in value for c in "*?")
@@ -542,7 +546,7 @@ def execute_run_spec(spec: E1RunSpec, *, spec_path: str | Path) -> dict[str, Any
                 continue
             if split == "validation" or split == "test":
                 episode_group = episodes_for(arm)
-                result = evaluate_arm(policies[arm], episode_group, chunk_windows=spec.chunk_windows)
+                result = evaluate_arm(policies[arm], episode_group, chunk_windows=spec.chunk_windows, device=spec.device)
                 receipt_hashes[f"{split}-{arm}"] = write_run_receipt(
                     Path(spec.output_dir) / f"{split}-{arm}.json", spec, split=split, arm=arm,
                     source=source, market=markets[split], episodes=result)
@@ -568,9 +572,15 @@ def build_common_arm_policies(encoder: Any, actor: Any, critic: Any, spec: E1Run
         raise ValueError("loaded common checkpoint identity differs from the run spec")
     policies = {arm: EncoderPolicy(deepcopy(encoder), deepcopy(actor), arm="B" if arm == "C" else arm)
                 for arm in SUPPORTED_ARMS}
+    if spec.device != 'cpu':
+        from training.portfolio_updater import execution_device
+
+        device = execution_device(spec.device)
+        for policy in policies.values():
+            policy.to(device)
     updaters = {arm: StreamingUpdater(policies[arm], deepcopy(critic),
         init_identity=spec.common_init_identity, seed=spec.seed,
-        chunk_windows=spec.chunk_windows, max_decisions=spec.max_decisions) for arm in ("A", "B")}
+        chunk_windows=spec.chunk_windows, max_decisions=spec.max_decisions, device=spec.device) for arm in ("A", "B")}
     return policies, updaters
 
 
@@ -810,7 +820,7 @@ def run_training_arm(updater: Any, batches: Sequence[tuple[str, Sequence[E1Episo
     return (collected,), (receipt,)
 
 
-def evaluate_arm(policy: Any, episodes: Sequence[E1Episode], *, chunk_windows: int) -> tuple[Any, ...]:
+def evaluate_arm(policy: Any, episodes: Sequence[E1Episode], *, chunk_windows: int, device: str = 'cpu') -> tuple[Any, ...]:
     """Full-universe deterministic decode and one statutory account per episode."""
     from backtest.cnn_adapter.portfolio_collector import evaluate_bound_episode
 
@@ -822,7 +832,7 @@ def evaluate_arm(policy: Any, episodes: Sequence[E1Episode], *, chunk_windows: i
         account_runner = statutory_account_runner(episode.tax)
         result = evaluate_bound_episode(policy, episode.rows, episode.market,
             initial_nav=episode.collector_spec.initial_nav, chunk_windows=chunk_windows,
-            account_runner=account_runner)
+            account_runner=account_runner, device=device)
         output.append((result, tax_episode_receipt(episode.tax, account_runner.result)))
     return tuple(output)
 
@@ -888,6 +898,9 @@ def write_run_receipt(path: str | Path, spec: E1RunSpec, *, split: str, arm: str
                    "row_store_identity": source.rows.identity, "inventory_digest": source.inventory.digest},
         "episodes": [_episode_json(result, tax) for result, tax in episodes],
         "updates": [_json_value(item) for item in update_receipts], "formal_actual": False}
+    if spec.device != 'cpu':
+        payload['computation'] = {'backend': 'referenced_cuda_fp32_v1', 'device': spec.device,
+                                  'chunk_windows': spec.chunk_windows, 'generator_device': spec.device}
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     target = Path(path)
     if not target.parent.is_dir():

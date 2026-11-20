@@ -15,7 +15,11 @@ these boundaries independently of the account bridge described in
 MonteCarloUpdater owns independent Adam optimizers and CollectionBatch owns the
 collection lifecycle. begin_batch binds policy/critic parameter and buffer
 contents, modes, gradient flags, dtype/device, arm, initialization declaration,
-optimizer state and the CPU FP32 eval/autograd single-block computation contract.
+optimizer state and the selected-device FP32 eval/autograd computation contract.
+The default CPU identity is retained. Referenced streaming also accepts an explicit
+canonical `cuda:N` selector; policy and critic transfer before optimizer binding.
+Unavailable devices, dtype/device mismatches and autocast fail without fallback.
+The legacy tensor collector remains CPU-only.
 The owner retains strong references to original named parameters/buffers and
 intended ordered optimizer members. The unified identity check requires the live
 modules, named objects and optimizer bindings to remain those exact objects;
@@ -63,6 +67,9 @@ still follows the normal Adam step; previous momentum can change parameters.
   definition inside one batch. Detached sampling-time features remain owned.
 - Treating a post-actor critic failure as a clean transaction hides a changed
   policy. The owner records partial status and forbids further collection.
+- Automatic CUDA selection or CPU fallback would silently change the execution
+  contract. CUDA requires a declared ordinal and a matching device-bound generator;
+  CPU and CUDA RNG state encodings are never treated as interchangeable.
 
 ## Consequences
 
@@ -94,3 +101,28 @@ chunks by the chain rule. Cached pre-action critic features remain detached.
 One encoder chunk graph is live at a time; latent/actor memory is O(Nd), and
 metadata grows with episode length. Read-only paired owners cannot update.
 No new real-data, initialization, account or economic qualification is implied.
+
+## Explicit device binding
+
+`portfolio_real_e1.E1RunSpec.device` defaults to `cpu` and accepts `cuda:N` without
+probing hardware during spec validation. The accepted common checkpoint still
+loads and verifies on CPU; fresh cloned A/B/C policies transfer only for explicit
+CUDA execution. Both A/B updaters and the independent fixed evaluation receive the
+same device. The real collector creates same-device observation tensors and a
+same-device paired generator, while owned rows, references and compact sealed
+observation bytes remain on CPU. CUDA receipts declare backend, device, generator
+device and chunk bound; CPU receipt serialization is retained.
+
+Each canonical CPU chunk is still hashed before transfer, and the full candidate
+universe is encoded before the actor runs. CUDA computation identities also bind
+TF32/cuDNN execution flags. No flags are silently changed. Critic features remain
+detached sampling-time tensors on the critic device. Strong ownership, seals,
+global clipping, Adam order, update bounds and original ActionTrace replay remain
+unchanged. Strict same-device `torch.equal` checks reject no-grad/VJP latent
+differences; sequence-first attention excludes the batch-first MHA inference
+fastpath but does not prove CUDA forward/backward equality.
+
+Static implementation does not qualify GPU execution, full-universe throughput or
+economic learning. Target-device exact latent checks, per-parameter fullgraph/VJP,
+global clip, first-Adam and cached-critic oracles require a separately authorized
+bounded execution. No CPU/GPU bitwise equality is asserted.
