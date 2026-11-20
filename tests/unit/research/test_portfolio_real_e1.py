@@ -727,7 +727,7 @@ class PhaseLocalAssemblyTests(unittest.TestCase):
         store = object()
         registration = NS(source=store, dates=("2021-03-01",))
         batch = NS(_check=lambda: None, registrations={"ep": registration, "b": None, "c": None, "d": None},
-            records={}, episodes={}, phase="collecting", owner=NS(seed=42, _updates=0))
+            records={}, episodes={}, phase="collecting", owner=NS(seed=42, _updates=0, device=torch.device('cpu')))
         for bad in ("store", "cutoff", "codes", "rng"):
             source = NS(store=object() if bad == "store" else store,
                 cutoff="2021-03-02" if bad == "cutoff" else "2021-03-01", codes=("a",))

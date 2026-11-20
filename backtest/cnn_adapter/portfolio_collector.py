@@ -350,25 +350,34 @@ class CollectorDecision:
 
 
 @dataclass(frozen=True)
+class CollectorDecisionSummary:
+    core_ordinal: int
+    registered_ordinal: int
+    occupied: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class CollectorResult:
     episode: ReferencedEpisode
     execution: ExecutionSummary
-    decisions: tuple[CollectorDecision, ...]
+    decisions: tuple[CollectorDecision | CollectorDecisionSummary, ...]
     unresolved_orders: str
     terminal_state: object
 
 
 class _Collector:
     def __init__(self, policy: EncoderPolicy, store: EpisodeRowStore, market: BoundEpisodeMarket,
-                 batch: ReferencedSampling, spec: CollectorSpec, source_factory: Any):
+                 batch: ReferencedSampling, spec: CollectorSpec, source_factory: Any, *,
+                 retain_decision_inputs: bool):
         import torch
         self.policy, self.store, self.market, self.batch, self.spec = policy, store, market, batch, spec
         self.source_factory = source_factory
+        self.retain_decision_inputs = retain_decision_inputs
         self.generator = torch.Generator(device=next(policy.parameters()).device).manual_seed(spec.seed)
         self.audit = OccupancyAudit(market.calendar)
-        self.decisions: list[CollectorDecision] = []
+        self.decisions: list[CollectorDecision | CollectorDecisionSummary] = []
         self.commitments: dict[str, float] = {}
-        self.pending: tuple[Any, Any, Any] | None = None
+        self.pending: tuple[date, Any, Any, tuple] | None = None
 
     def predecision(self, snapshot: PredecisionSnapshot) -> None:
         ordinal = len(self.decisions)
@@ -387,16 +396,20 @@ class _Collector:
         raw, trace, stamp = self.batch.sample_referenced((self.spec.name, ordinal), source, observation,
             generator=self.generator)
         projection = _project_raw(raw, observation, snapshot, self.market)
-        self.decisions.append(CollectorDecision(snapshot.decision_ordinal, ordinal, values, raw, trace, stamp, projection))
+        if self.retain_decision_inputs:
+            self.decisions.append(CollectorDecision(snapshot.decision_ordinal, ordinal, values, raw, trace, stamp, projection))
+        else:
+            self.decisions.append(CollectorDecisionSummary(snapshot.decision_ordinal, ordinal, values.occupied))
         self.commitments.update(projection.commitments)
-        self.pending = (snapshot.trading_date, snapshot.signal_time, snapshot.account)
+        self.pending = (snapshot.trading_date, snapshot.signal_time, snapshot.account, projection.orders)
 
     def orders_for(self, *, trading_date: date, signal_time: Any, account: Any, market: Any) -> tuple:
         if (self.pending is None or self.pending[:2] != (trading_date, signal_time)
                 or self.pending[2] is not account):
             raise ValueError('Orders must consume this actual same-point callback AccountView exactly once')
+        orders = self.pending[3]
         self.pending = None
-        return self.decisions[-1].projection.orders
+        return orders
 
     def on_update(self, update: ExecutionUpdate) -> None:
         self.audit.on_update(update)
@@ -417,12 +430,15 @@ class _Collector:
 def collect_bound_episode(policy: EncoderPolicy, episode_rows: EpisodeRowStore,
                            bound_market: BoundEpisodeMarket, *, sampling_batch: ReferencedSampling,
                            collector_spec: CollectorSpec,
-                           account_runner: Any | None = None) -> CollectorResult:
+                           account_runner: Any | None = None,
+                           retain_decision_inputs: bool = True) -> CollectorResult:
     """Collect one preregistered episode; never register late or execute an update.
 
     Four complete schedules must already have been registered through the public
     batch API. Runtime capacity/budgets are separate from this signature; a larger
     real schedule must be explicitly bound to an authorized owner max_decisions.
+    Set retain_decision_inputs=False to keep per-decision ordinals and occupancy
+    summaries alongside the same sealed learning episode and terminal evidence.
     """
     import torch
 
@@ -447,7 +463,8 @@ def collect_bound_episode(policy: EncoderPolicy, episode_rows: EpisodeRowStore,
             or device.type == 'cuda' and torch.is_autocast_enabled('cuda')):
         raise ValueError('Caller must remain in ordinary autograd; the sampler controls internal no_grad')
     _check_schedule(collector_spec, episode_rows, bound_market)
-    collector = _Collector(policy, episode_rows, bound_market, sampling_batch, collector_spec, WindowReference)
+    collector = _Collector(policy, episode_rows, bound_market, sampling_batch, collector_spec, WindowReference,
+        retain_decision_inputs=retain_decision_inputs)
     if account_runner is None:
         result = run_bound_market_account(bound_market, strategy=collector,
             predecision_callback=collector.predecision, observer=collector, initial_cash=collector_spec.initial_nav)

@@ -789,7 +789,7 @@ def register_training_episodes(batch: Any, episodes: Sequence[E1Episode]) -> Non
 
 
 def run_training_batch(updater: Any, batch_id: str, episodes: Sequence[E1Episode], *,
-                       common_init_identity: str) -> tuple[tuple[Any, ...], Any]:
+                       common_init_identity: str, retain_decision_inputs: bool = True) -> tuple[tuple[Any, ...], Any]:
     """Collect four single-pass statutory accounts, then consume exactly one update."""
     from backtest.cnn_adapter.portfolio_collector import collect_bound_episode
 
@@ -805,19 +805,19 @@ def run_training_batch(updater: Any, batch_id: str, episodes: Sequence[E1Episode
         account_runner = statutory_account_runner(episode.tax)
         collected = collect_bound_episode(updater.policy, episode.rows, episode.market,
             sampling_batch=batch, collector_spec=episode.collector_spec,
-            account_runner=account_runner)
+             account_runner=account_runner, retain_decision_inputs=retain_decision_inputs)
         results.append((collected, tax_episode_receipt(episode.tax, account_runner.result)))
     return tuple(results), updater.update(batch)
 
 
 def run_training_arm(updater: Any, batches: Sequence[tuple[str, Sequence[E1Episode]]], *,
-                     spec: E1RunSpec) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+                     spec: E1RunSpec, retain_decision_inputs: bool = True) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
     """Run one complete four-account batch and one updater call for this A/B arm."""
     if len(batches) != spec.training_batches_per_arm:
         raise ValueError("exactly one registered four-episode batch per arm is authorized")
     batch_id, episodes = batches[0]
     collected, receipt = run_training_batch(updater, batch_id, episodes,
-        common_init_identity=spec.common_init_identity)
+         common_init_identity=spec.common_init_identity, retain_decision_inputs=retain_decision_inputs)
     return (collected,), (receipt,)
 
 

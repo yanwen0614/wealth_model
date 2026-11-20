@@ -212,8 +212,12 @@ class CollectorPublicObjectsTest(unittest.TestCase):
         self.assertEqual(summary.final_nav, spec.initial_nav)
 
     def test_real_referenced_batch_four_registered_episodes_no_update(self):
+        from unittest.mock import patch
+        from weakref import ref
+
         import torch
 
+        import backtest.cnn_adapter.portfolio_collector as collector
         from backtest.cnn_adapter.portfolio_collector import collect_bound_episode, register_bound_episodes
         from models.cnn_transformer.config import ModelConfig
         from models.cnn_transformer.model import CNNTransformer
@@ -240,8 +244,10 @@ class CollectorPublicObjectsTest(unittest.TestCase):
         owner.critic_optimizer.step = lambda *args, **kwargs: critic_steps.append((args, kwargs))
         before = tuple(parameter.detach().clone() for parameter in policy.parameters())
         critic_before = tuple(parameter.detach().clone() for parameter in critic.parameters())
+        full = []
         for spec, store, market in plans:
             collected = collect_bound_episode(policy, store, market, sampling_batch=batch, collector_spec=spec)
+            full.append(collected)
             self.assertIsNotNone(collected.episode)
             self.assertEqual(len(collected.decisions), 4)
             self.assertEqual([decision.core_ordinal for decision in collected.decisions], [1, 2, 3, 4])
@@ -265,3 +271,37 @@ class CollectorPublicObjectsTest(unittest.TestCase):
         self.assertEqual((actor_steps, critic_steps), ([], []))
         self.assertTrue(all(torch.equal(saved, parameter) for saved, parameter in zip(before, policy.parameters(), strict=True)))
         self.assertTrue(all(torch.equal(saved, parameter) for saved, parameter in zip(critic_before, critic.parameters(), strict=True)))
+
+        lean_owner = StreamingUpdater(policy, critic, init_identity=owner.init_identity,
+            seed=42, chunk_windows=1, max_decisions=4, read_only=True)
+        lean_batch = lean_owner.begin_batch('collector-public-four', role='training')
+        register_bound_episodes(lean_batch, plans)
+        row_refs = []
+
+        def track_rows(*args, **kwargs):
+            self.assertTrue(all(row() is None for row in row_refs[-2:]))
+            values = prepare_decision_inputs(*args, **kwargs)
+            row_refs.extend(ref(row) for row in values.rows)
+            return values
+
+        with patch.object(collector, 'prepare_decision_inputs', new=track_rows):
+            lean = [collect_bound_episode(policy, store, market, sampling_batch=lean_batch,
+                collector_spec=spec, retain_decision_inputs=False) for spec, store, market in plans]
+
+        self.assertEqual(len(row_refs), 32)
+        self.assertTrue(all(row() is None for row in row_refs))
+        self.assertEqual(sum(len(dec.inputs.rows) for result in full for dec in result.decisions), len(row_refs))
+        self.assertEqual(lean_batch.phase, 'ready')
+        for spec, old, new in zip((plan[0] for plan in plans), full, lean, strict=True):
+            self.assertIs(new.episode, lean_batch.episodes[spec.name])
+            self.assertEqual(old.episode.identity, new.episode.identity)
+            self.assertEqual((old.execution, old.unresolved_orders, old.terminal_state),
+                             (new.execution, new.unresolved_orders, new.terminal_state))
+            for before_dec, after_dec in zip(old.decisions, new.decisions, strict=True):
+                self.assertEqual((before_dec.core_ordinal, before_dec.registered_ordinal, before_dec.inputs.occupied),
+                                 (after_dec.core_ordinal, after_dec.registered_ordinal, after_dec.occupied))
+        for (old_record, old_target), (new_record, new_target) in zip(
+                batch.referenced_steps(), lean_batch.referenced_steps(), strict=True):
+            self.assertIs(old_record.source.store, new_record.source.store)
+            self.assertEqual((old_record.source.identity, old_record.window_digest, old_record.identity, old_target),
+                             (new_record.source.identity, new_record.window_digest, new_record.identity, new_target))
