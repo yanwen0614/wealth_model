@@ -360,10 +360,24 @@ def _close(s: LedgerSnapshot, closing: DayClose) -> LedgerSnapshot:
     lots = {item.lot_id: item for item in s.lots}
     allocations = {item.allocation_id: item for item in s.allocations}
     disposals, obligations, coverage_results = list(s.disposals), list(s.obligations), list(s.coverage)
+    opening_by_scope = {}
+    for item in s.openings:
+        opening_by_scope.setdefault(key(item), item)
+    remaining_scopes = {key(item) for item in closing.coverage}
+    latest_by_scope = {}
+    for item in reversed(s.coverage):
+        scope = key(item)
+        if scope in remaining_scopes:
+            latest_by_scope[scope] = item
+            remaining_scopes.remove(scope)
+            if not remaining_scopes:
+                break
     for current in closing.coverage:
         scope = key(current)
-        opening = next(item for item in s.openings if key(item) == scope)
-        prior = next((item for item in reversed(s.coverage) if key(item) == scope), _initial_coverage(opening, on))
+        opening = opening_by_scope.get(scope)
+        if opening is None:
+            opening = next(item for item in s.openings if key(item) == scope)
+        prior = latest_by_scope.get(scope, _initial_coverage(opening, on))
         issues = set(prior.issues)
         quantity_ok = prior.quantity_complete
         if current.quantity_facts_complete is not True:
