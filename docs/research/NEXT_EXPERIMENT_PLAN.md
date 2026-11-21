@@ -43,7 +43,7 @@ LEARN 引用窗口更新链与 collector 已合入 main，并有短程数学和�
 
 当前生产财务因子已发现时点可得性反例。`000004.SZ` 的两个提前切换点进入 F3 共同初始化和 0016 A0 输入，其中 2021-01-04 也进入验证样本的前置窗口。0016 的冻结结果带有这项限制。Quant 主分支 `1969625` 已修正未知或非法实际公告日的处理，当前生产 parquet 仍待重建。无前视 F3 验收需从新产物重建训练和验证输入，含验证前置窗口，重算受影响的截面排名，并重新训练共同初始化及依赖它的策略。对应财报分别于 2020-10-30 和 2021-04-28 披露。 [三季报](https://static.cninfo.com.cn/finalpage/2020-10-30/1208652455.PDF) · [年报](https://static.cninfo.com.cn/finalpage/2021-04-28/1209838945.PDF)
 
-`past_only_v1`已合入main，为显式opt-in的context成员规则，限定relative/seq60且不支持Dataset缓存；label-free路径要求此规则。监督默认仍为`legacy_future_live_v1`，以主窗出现的股票集合筛历史context，未来成员可能改变较早截面输入。显式past-only的限定工程验证不认证默认路径无泄漏、完整源PIT或真实训练完成，也不改写既定特征宇宙及其他业务约定。
+滚动训练可为 F80 和 F71 显式指定 `--context-membership past_only_v1 --no_cache`，使用独立 `--out-root`。该规则适用于 `relative` 和 60 日窗口，记录在训练配置中，全日历推理据此恢复。旧配置沿用 `legacy_future_live_v1`，其预热截面可能受窗口后段证券成员影响。合成 Parquet 回归已验证相同早期窗口不受追加未来记录影响，生产源的时点可得性仍需独立核验。
 
 真实4col endpoint已获main接受683checks、PASS_WITH_SCOPE，覆盖407,764个prospective窗及完整贡献者说明；不是旧H525训练绑定、Dataset parity、整体PIT或实际Dataset消费信用。历史训练身份H525的training_binding仍UNKNOWN，唯一checkpoint候选保留；其关联五份metadata一致仅为声明一致，不是历史训练来源或逐位重训证明。未来preflight只为相应newrun建立信用，不回补H525历史binding，也不据此宣布已具备真实训练条件。
 
