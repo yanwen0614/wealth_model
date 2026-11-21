@@ -45,6 +45,7 @@ from training.preprocessing import (
     DEFAULT_ROLLING_SCOPE,
     ROLLING_SCOPES,
     EvalPreprocessing,
+    resolve_eval_context_membership,
 )
 from training.preprocessing import default_scaler_path as _default_scaler_path_canonical
 from training.preprocessing import load_run_config as _load_run_config_canonical
@@ -289,6 +290,7 @@ def build_val_loader(args, preprocessing: EvalPreprocessing) -> tuple[DataLoader
         role="evaluation",
         label_mode=run_cfg.get("LABEL_MODE", "absolute"),
         require_labels=not getattr(args, "inference_only", False),
+        context_membership=resolve_eval_context_membership(run_cfg),
     )
     scaler_stats = preprocessing.scaler_stats
     if scaler_stats is not None:

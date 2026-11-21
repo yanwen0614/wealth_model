@@ -35,6 +35,7 @@ import torch
 from config.defaults import make_default_config
 from data.dataset import ParquetDataConfig, ParquetDataset, _RollingDatasetState
 from data.feature_cache import resolve_cache_root
+from data.reader import LEGACY_CONTEXT_MEMBERSHIP
 from log_manager import LoggerManager
 from training import Trainer, load_model_state
 from training.factory import build_criterion, build_model, build_optimizer_scheduler
@@ -324,6 +325,7 @@ def build_parquet_data_config(cfg: dict) -> ParquetDataConfig:
         cache_enabled=cfg.get('CACHE_ENABLED', False),
         cache_dir=cfg.get('CACHE_DIR'),
         rebuild_cache=cfg.get('REBUILD_CACHE', False),
+        context_membership=cfg.get("CONTEXT_MEMBERSHIP", LEGACY_CONTEXT_MEMBERSHIP),
         prefetch_factor=cfg.get('PREFETCH_FACTOR'),
         sample_weight=cfg.get('SAMPLE_WEIGHT', False),
         sample_weight_threshold=cfg.get('SAMPLE_WEIGHT_THRESHOLD', -0.02),

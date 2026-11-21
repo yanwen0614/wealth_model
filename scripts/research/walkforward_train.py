@@ -73,6 +73,7 @@ from backtest.cnn_adapter.predictions import PREDICTED_HORIZON
 from config.defaults import DEFAULT_CENTERS, make_default_config
 from data.dataset import ParquetDataset
 from data.labels import rank_ic
+from data.reader import PAST_ONLY_CONTEXT_MEMBERSHIP
 from data.schema import APPROVED_RAW_FEATURES, DEFAULT_CS_RANK_FEATURES
 from scripts.research.protocol_identity import (
     assert_out_root_writable,
@@ -146,6 +147,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         "避免不同折集/协议产物混在同一目录")
     p.add_argument("--no-financial-features", action="store_true",
                    help="F71 开发对照，移除财报 raw 和对应 cs 列，须指定独立 --out-root")
+    p.add_argument("--context-membership", choices=[PAST_ONLY_CONTEXT_MEMBERSHIP],
+                   help="按历史成员构造预热截面，须使用 seq_len=60 和 --no_cache")
     p.add_argument("--train_protocol", choices=list(TRAIN_PROTOCOLS), default="expanding",
                    help="训练窗协议：expanding=2013-01-01 膨胀（默认，历史口径）；"
                         "half_year=train_end 前 6 个日历月（NEXT_EXPERIMENT_PLAN §8.1）")
@@ -431,12 +434,14 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     out_root = resolve_out_root(fold_set, protocol, opts.out_root)
     run_dir = Path(out_root) / fold.name / f"run{suffix}"
     no_financial_features = getattr(opts, "no_financial_features", False)
-    if no_financial_features:
+    membership = getattr(opts, "context_membership", None)
+    isolated_output = no_financial_features or membership is not None
+    if isolated_output:
         default_root = Path(resolve_out_root(fold_set, protocol, None))
         if not opts.out_root or Path(out_root).resolve() == default_root.resolve():
-            raise ValueError("F71 开发对照须显式指定独立 --out-root")
+            raise ValueError("F71 或 past_only_v1 须显式指定独立 --out-root")
         if run_dir.exists() or run_dir.is_symlink():
-            raise ValueError(f"F71 开发对照拒绝覆盖现有路径: {run_dir}，请选择新的运行目录")
+            raise ValueError(f"拒绝覆盖现有运行目录: {run_dir}，请选择新的运行目录")
     # 写路径身份保护：任何写入之前先核对目录既有身份，拒绝跨协议覆写与无身份目录。
     # d0 的 half_year 与 expanding 共用 logs/walkforward（历史现状、产物自带身份），
     # 故只有 v2 传自己的 expanding 默认根，交给 run 目录身份保护兜底。
@@ -457,6 +462,8 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
 
     cfg = make_default_config()
     train_entry.apply_args_to_config(cfg, args)
+    if membership is not None:
+        cfg["CONTEXT_MEMBERSHIP"] = membership
     cfg["CNNTransformerConfig"]["seq_len"] = cfg["SEQ_LEN"]
     model_overrides = apply_model_overrides(
         cfg,
@@ -471,6 +478,7 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     cfg["run_log_dir"] = str(run_dir)
     cfg["TEST_START"] = None
     cfg["TEST_END"] = None
+    parquet_cfg = train_entry.build_parquet_data_config(cfg)
 
     print("=" * 78)
     print(f"[{fold.name}] fold_set={fold_set} protocol={protocol} train "
@@ -509,18 +517,17 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
                   f"{RISK_MIN_WINDOWS:,}，样本量不足以支撑本次训练，需显式确认后再跑")
         return None
 
-    if no_financial_features:
+    if isolated_output:
         try:
             run_dir.mkdir(parents=True, exist_ok=False)
         except FileExistsError as exc:
-            raise ValueError(f"F71 运行目录已存在: {run_dir}，请选择新的运行目录") from exc
+            raise ValueError(f"运行目录已存在: {run_dir}，请选择新的运行目录") from exc
     else:
         run_dir.mkdir(parents=True, exist_ok=True)
     logger = _setup_logging(run_dir)
     train_entry.set_all_seeds(opts.seed)
     train_entry.apply_cudnn_settings(opts.cudnn_benchmark)
 
-    parquet_cfg = train_entry.build_parquet_data_config(cfg)
     train_loader, val_loader, scaler_stats = ParquetDataset.create_dataloaders(
         parquet_cfg,
         train_start=cfg["TRAIN_START"],
@@ -549,6 +556,8 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
     if cfg["MKT_FACTORS"]:
         metadata["mkt_factors"] = True
         metadata["mkt_factor_list"] = list(train_dataset.mkt_factor_features)
+    if "CONTEXT_MEMBERSHIP" in cfg:
+        metadata["context_membership"] = parquet_cfg.context_membership
     cfg["preprocessing"] = metadata
     cfg["CNNTransformerConfig"]["featurenum"] = actual_featurenum
     log_config = {k: _json_safe(v) for k, v in cfg.items()}
@@ -688,6 +697,8 @@ def train_fold(fold: Fold, base_args: argparse.Namespace, opts: argparse.Namespa
         "git_head": _git_head(),
         "train_script_sha256": _script_sha256(),
     }
+    if "CONTEXT_MEMBERSHIP" in cfg:
+        identity["context_membership"] = parquet_cfg.context_membership
     _write_json(run_dir / "run_identity.json", identity)
     logger.info("训练完成: %s（best_epoch=%d）", run_dir, best_epoch)
     return run_dir
