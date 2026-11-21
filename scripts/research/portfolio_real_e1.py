@@ -18,7 +18,7 @@ from decimal import Decimal
 from enum import Enum
 from math import isfinite
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 F3_SPLITS = {
     "train": ("2020-10-01", "2021-03-31"),
@@ -28,6 +28,7 @@ F3_SPLITS = {
 SUPPORTED_ARMS = ("A", "B", "C")
 PHASE_RUNTIME_SCHEMA = "e1_phase_local_runtime_v2"
 E1_RECEIPT_SCHEMA = "real_portfolio_e1_receipt_v2"
+UpdatePhaseCallback = Callable[[Literal['update_entered', 'update_returned'], str, str], None]
 
 
 @dataclass(frozen=True)
@@ -478,8 +479,13 @@ def assemble_tax_account(runtime: dict[str, Any], account: dict[str, Any], marke
         logical_start=logical_start, logical_end=logical_end)
 
 
-def execute_run_spec(spec: E1RunSpec, *, spec_path: str | Path) -> dict[str, Any]:
-    """Authorize, assemble and execute the fixed F3 A/B/C protocol from JSON assets."""
+def execute_run_spec(spec: E1RunSpec, *, spec_path: str | Path,
+                     phase_callback: UpdatePhaseCallback | None = None) -> dict[str, Any]:
+    """Authorize and execute the fixed F3 A/B/C protocol with optional A/B update events.
+
+    See run_training_batch for event semantics. Training receipts are written after
+    the arm returns, outside the update events.
+    """
     spec_value = json.loads(Path(spec_path).read_text(encoding="utf-8"))
     file_spec = _run_spec_from_value(spec_value)
     spec = _authoritative_run_spec(file_spec, spec)
@@ -553,7 +559,7 @@ def execute_run_spec(spec: E1RunSpec, *, spec_path: str | Path) -> dict[str, Any
         if split == "train":
             for arm in ("A", "B"):
                 training, updates = run_training_arm(updaters[arm],
-                    ((f"F3-train-{arm}", episodes_for(arm)),), spec=spec)
+                    ((f"F3-train-{arm}", episodes_for(arm)),), spec=spec, phase_callback=phase_callback)
                 receipt_hashes[f"train-{arm}"] = write_run_receipt(
                     Path(spec.output_dir) / f"train-{arm}.json", spec, split="train", arm=arm,
                     source=source, market=markets[split], episodes=training[0], update_receipts=updates)
@@ -789,11 +795,20 @@ def register_training_episodes(batch: Any, episodes: Sequence[E1Episode]) -> Non
 
 
 def run_training_batch(updater: Any, batch_id: str, episodes: Sequence[E1Episode], *,
-                       common_init_identity: str, retain_decision_inputs: bool = True) -> tuple[tuple[Any, ...], Any]:
-    """Collect four single-pass statutory accounts, then consume exactly one update."""
+                       common_init_identity: str, retain_decision_inputs: bool = True,
+                       phase_callback: UpdatePhaseCallback | None = None) -> tuple[tuple[Any, ...], Any]:
+    """Collect four accounts, then consume one update.
+
+    An optional callback receives (phase, arm, batch_id) synchronously just before
+    the updater call and immediately after a successful Python return. The caller
+    owns event persistence and can bracket receipt writes separately. Exceptions
+    propagate from the callback and updater. A callback failure after the update
+    returns leaves the update applied.
+    """
     from backtest.cnn_adapter.portfolio_collector import collect_bound_episode
 
-    if updater.init_identity != common_init_identity or updater.policy.arm not in ("A", "B"):
+    arm = updater.policy.arm if updater.init_identity == common_init_identity else None
+    if arm not in ("A", "B"):
         raise ValueError("A/B updater must bind the declared common initialization")
     if updater._updates >= 2:
         raise ValueError("released LEARN owner update allowance is exhausted")
@@ -807,17 +822,25 @@ def run_training_batch(updater: Any, batch_id: str, episodes: Sequence[E1Episode
             sampling_batch=batch, collector_spec=episode.collector_spec,
              account_runner=account_runner, retain_decision_inputs=retain_decision_inputs)
         results.append((collected, tax_episode_receipt(episode.tax, account_runner.result)))
-    return tuple(results), updater.update(batch)
+    collected_results = tuple(results)
+    if phase_callback is not None:
+        phase_callback('update_entered', arm, batch_id)
+    receipt = updater.update(batch)
+    if phase_callback is not None:
+        phase_callback('update_returned', arm, batch_id)
+    return collected_results, receipt
 
 
 def run_training_arm(updater: Any, batches: Sequence[tuple[str, Sequence[E1Episode]]], *,
-                     spec: E1RunSpec, retain_decision_inputs: bool = True) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
-    """Run one complete four-account batch and one updater call for this A/B arm."""
+                     spec: E1RunSpec, retain_decision_inputs: bool = True,
+                     phase_callback: UpdatePhaseCallback | None = None) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    """Run one complete four-account batch with the optional batch update callback."""
     if len(batches) != spec.training_batches_per_arm:
         raise ValueError("exactly one registered four-episode batch per arm is authorized")
     batch_id, episodes = batches[0]
     collected, receipt = run_training_batch(updater, batch_id, episodes,
-         common_init_identity=spec.common_init_identity, retain_decision_inputs=retain_decision_inputs)
+         common_init_identity=spec.common_init_identity, retain_decision_inputs=retain_decision_inputs,
+         phase_callback=phase_callback)
     return (collected,), (receipt,)
 
 
