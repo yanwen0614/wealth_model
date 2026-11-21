@@ -35,7 +35,7 @@ import torch
 from config.defaults import make_default_config
 from data.dataset import ParquetDataConfig, ParquetDataset, _RollingDatasetState
 from data.feature_cache import resolve_cache_root
-from data.reader import LEGACY_CONTEXT_MEMBERSHIP, PAST_ONLY_CONTEXT_MEMBERSHIP
+from data.reader import LEGACY_CONTEXT_MEMBERSHIP
 from log_manager import LoggerManager
 from training import Trainer, load_model_state
 from training.factory import build_criterion, build_model, build_optimizer_scheduler
@@ -178,9 +178,6 @@ def parse_args(argv: list[str] | None = None, *, retail: bool = False):
     p.add_argument("--gate_loss_lambda", type=float, default=config["GATE_LOSS_LAMBDA"],
                    help="交易门损失权重（默认 0.3）")
     p.add_argument("--normalize", choices=["per_code", "rolling", "relative"], default=config["NORMALIZE"])
-    if not retail:
-        p.add_argument("--context-membership", choices=[PAST_ONLY_CONTEXT_MEMBERSHIP],
-                       help="按历史成员构造预热截面，须使用 relative、seq_len=60 和 --no_cache")
     p.add_argument("--rolling_scope", choices=list(ROLLING_SCOPES), default=config["ROLLING_SCOPE"],
                    help="rolling 子集范围 e0..e5（默认 e5=含 G9 raw 全量；非 rolling 时忽略）")
     p.add_argument("--label_mode", choices=["absolute", "excess", "crash_conditioned"], default=config["LABEL_MODE"],
@@ -293,10 +290,6 @@ def apply_args_to_config(cfg: dict, args, *, retail: bool = False) -> None:
     cfg['MKT_FACTORS'] = args.mkt_factors
     cfg['MKT_FACTOR_LIST'] = args.mkt_factor_list
     cfg.update(build_cache_settings(args))
-    if (membership := getattr(args, "context_membership", None)) is not None:
-        cfg["CONTEXT_MEMBERSHIP"] = membership
-    else:
-        cfg.pop("CONTEXT_MEMBERSHIP", None)
     cfg['MODEL'] = args.model
     cfg['RETAIL_POS_WEIGHT'] = args.pos_weight
     cfg['RETAIL_GAMMA_NEG'] = getattr(args, 'gamma_neg', 4.0)
@@ -443,7 +436,6 @@ def main():
     if args.smoke and args.max_codes is None:
         config['MAX_CODES'] = 20
     config["CNNTransformerConfig"]['seq_len'] = config['SEQ_LEN']
-    parquet_cfg = build_parquet_data_config(config)
 
     print("=" * 60)
     print("Parquet 直通训练配置:")
@@ -478,6 +470,7 @@ def main():
 
     # 数据集（T13：经 build_parquet_data_config 单一派生）
     logger.info("=== 初始化数据集 ===")
+    parquet_cfg = build_parquet_data_config(config)
 
     # 若 smoke 模式，使用更小的时间范围以加速
     if args.smoke:
@@ -537,8 +530,6 @@ def main():
     if config["MKT_FACTORS"]:
         preprocessing_metadata["mkt_factors"] = True
         preprocessing_metadata["mkt_factor_list"] = list(train_dataset.mkt_factor_features)
-    if "CONTEXT_MEMBERSHIP" in config:
-        preprocessing_metadata["context_membership"] = parquet_cfg.context_membership
     log_config["preprocessing"] = preprocessing_metadata
     config["preprocessing"] = preprocessing_metadata
     logger.info(f"训练集样本数: {len(train_dataset):,}")

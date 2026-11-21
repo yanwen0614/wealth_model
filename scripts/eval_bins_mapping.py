@@ -45,6 +45,7 @@ from training.preprocessing import (
     DEFAULT_ROLLING_SCOPE,
     ROLLING_SCOPES,
     EvalPreprocessing,
+    resolve_eval_context_membership,
 )
 from training.preprocessing import default_scaler_path as _default_scaler_path_canonical
 from training.preprocessing import load_run_config as _load_run_config_canonical
@@ -264,13 +265,7 @@ def _resolve_eval_rolling_scope(preprocessing: EvalPreprocessing) -> str:
 
 
 def build_val_loader(args, preprocessing: EvalPreprocessing) -> tuple[DataLoader, ParquetDataset]:
-    from data.reader import LEGACY_CONTEXT_MEMBERSHIP
-
     run_cfg = preprocessing.run_config
-    metadata = run_cfg.get("preprocessing") or {}
-    membership = run_cfg.get("CONTEXT_MEMBERSHIP", metadata.get("context_membership", LEGACY_CONTEXT_MEMBERSHIP))
-    if metadata.get("context_membership", membership) != membership:
-        raise ValueError("checkpoint context_membership 与训练配置不匹配")
     cfg = ParquetDataConfig(
         parquet_path=args.parquet,
         seq_len=args.seq_len,
@@ -295,7 +290,7 @@ def build_val_loader(args, preprocessing: EvalPreprocessing) -> tuple[DataLoader
         role="evaluation",
         label_mode=run_cfg.get("LABEL_MODE", "absolute"),
         require_labels=not getattr(args, "inference_only", False),
-        context_membership=membership,
+        context_membership=resolve_eval_context_membership(run_cfg),
     )
     scaler_stats = preprocessing.scaler_stats
     if scaler_stats is not None:
