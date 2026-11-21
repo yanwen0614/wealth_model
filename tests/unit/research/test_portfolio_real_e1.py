@@ -25,6 +25,78 @@ from scripts.research.portfolio_real_e1 import (
 
 
 class E1RunnerContractTests(unittest.TestCase):
+    def test_training_arm_observes_update_boundary_and_preserves_failures(self):
+        from contextlib import ExitStack
+
+        import scripts.research.portfolio_real_e1 as runner
+
+        spec = E1RunSpec('unread.parquet', 'unread.pth', 'unread-out', 'same-init')
+        episodes = tuple(NS(tax=slot, rows=slot, market=None, collector_spec=None) for slot in range(4))
+        batch, update_receipt = object(), object()
+        entered = ('update_entered', 'A', 'batch')
+        returned = ('update_returned', 'A', 'batch')
+        failure = RuntimeError('original failure')
+
+        def check(failing_at):
+            with ExitStack() as stack:
+                calls = []
+
+                def observe(*event):
+                    calls.append(event)
+                    if failing_at == event[0]:
+                        raise failure
+
+                def update(sampling_batch):
+                    self.assertIs(sampling_batch, batch)
+                    calls.append('update')
+                    if failing_at == 'update':
+                        raise failure
+                    return update_receipt
+
+                def collect(_policy, rows, _market, **kwargs):
+                    self.assertIs(kwargs['sampling_batch'], batch)
+                    self.assertFalse(kwargs['retain_decision_inputs'])
+                    if failing_at == 'collect':
+                        raise failure
+                    return rows
+
+                updater = NS(init_identity='same-init', policy=NS(arm='A'), _updates=0,
+                             begin_batch=lambda *_args, **_kwargs: batch, update=update)
+                for name in ('preflight_all_episodes', 'register_training_episodes'):
+                    stack.enter_context(patch.object(runner, name))
+                stack.enter_context(patch.object(runner, 'statutory_account_runner', return_value=NS(result=None)))
+                stack.enter_context(patch.object(runner, 'tax_episode_receipt',
+                                                side_effect=lambda slot, _: calls.append(slot)))
+                stack.enter_context(patch('backtest.cnn_adapter.portfolio_collector.collect_bound_episode',
+                                          side_effect=collect))
+
+                def run(**kwargs):
+                    return runner.run_training_arm(updater, (('batch', episodes),), spec=spec,
+                                                   retain_decision_inputs=False, **kwargs)
+
+                if failing_at is None:
+                    baseline = run()
+                    self.assertEqual(calls, [0, 1, 2, 3, 'update'])
+                    calls.clear()
+                    self.assertEqual(run(phase_callback=observe), baseline)
+                    self.assertIs(baseline[1][0], update_receipt)
+                else:
+                    with self.assertRaises(RuntimeError) as caught:
+                        run(phase_callback=observe)
+                    self.assertIs(caught.exception, failure)
+
+                expected = {
+                    None: [entered, 'update', returned],
+                    'update': [entered, 'update'],
+                    'update_entered': [entered],
+                    'update_returned': [entered, 'update', returned],
+                }
+                self.assertEqual(calls, [] if failing_at == 'collect' else [0, 1, 2, 3] + expected[failing_at])
+
+        for failing_at in (None, 'update', 'update_entered', 'update_returned', 'collect'):
+            with self.subTest(failing_at=failing_at):
+                check(failing_at)
+
     def test_device_selector_is_explicit_without_runtime_or_source_probe(self):
         import sys
 
@@ -543,6 +615,7 @@ class PhaseLocalAssemblyTests(unittest.TestCase):
         def training(updater, batches, **kwargs):
             arm = updater.policy.arm
             self.assertEqual(remember(arm, batches[0][1]), "train")
+            self.assertIs(kwargs["phase_callback"], phase_callback)
             updater.policy.marker = "training-dispatch-observed"
             return (("stub-account-result",), ("stub-update-receipt",))
 
@@ -556,6 +629,9 @@ class PhaseLocalAssemblyTests(unittest.TestCase):
             self.assertIs(kwargs["market"], markets[kwargs["split"]])
             self.assertIs(kwargs["source"], sources[kwargs["split"]])
             return "receipt-digest"
+
+        def phase_callback(*event):
+            self.fail(f"stub training should not emit a phase event: {event}")
 
         with TemporaryDirectory() as tmp, ExitStack() as stack:
             root = Path(tmp)
@@ -577,7 +653,7 @@ class PhaseLocalAssemblyTests(unittest.TestCase):
                     ("run_training_arm", training), ("evaluate_arm", evaluation), ("write_run_receipt", receipt)):
                 stack.enter_context(patch.object(runner, name, side_effect=function))
             arms = stack.enter_context(patch.object(runner, "build_accepted_common_arms", return_value=(policies, updaters, {})))
-            result = runner.execute_run_spec(spec, spec_path=path)
+            result = runner.execute_run_spec(spec, spec_path=path, phase_callback=phase_callback)
         self.assertEqual(arms.call_count, 1)
         self.assertEqual(len(observed), 8)
         self.assertEqual(len(result), 8)
