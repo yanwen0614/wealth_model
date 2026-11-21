@@ -37,7 +37,7 @@ shared core实际升级0.2.3已关闭，107项CPU回归0F/0E/0S，共享环境�
 
 合成GPU profile0003已获[main有限接收](/D:/code/cnn_evidence/synthetic_gpu_profile_20261117_0001/gpu_profile_0003/MAIN_ACCEPTANCE.json)：4次实际优化更新、4份completed receipt、checkpoint与best reload及1024样本零更新诊断完成；诊断前后RNG、receipt hash与globalstep一致。峰值allocated为1,162,265,600字节，观测最小free为6,027,214,848字节，真实源IO为0。此结果仅证明该合成范围的容量与运行闭环，不提供经济PASS或真实共同初始化信用。
 
-LEARN 引用窗口更新链与 collector 已合入 main，并有短程数学和合成账户收集验证。真实学习 E1（F3 开发窗）按[显式 pretax 口径](../agent/note/implemented/process/2026-11-20-f3-pretax-training-priority.md)执行。0016 已发布 A 组四账户与两次优化器调用返回、B 组首账户进入的回执。完整训练与策略交付仍待终局回执。真实共同初始化完成 12 个 epoch、4,788 次监督更新，按验证 RankIC 选第 9 轮。完整半年学习和该策略的经济表现仍待验证。
+LEARN 引用窗口更新链与 collector 已合入 main，并有短程数学和合成账户收集验证。真实学习 E1（F3 开发窗）按[显式 pretax 口径](../agent/note/implemented/process/2026-11-20-f3-pretax-training-priority.md)执行。0016 的八个训练账户及 A 组两次优化器调用均返回，随后在 14,397.453 秒触及运行时限。B 组更新最终状态未知，未交付完整训练结果或策略。共同初始化完成 12 个 epoch、4,788 次监督更新，按验证 RankIC 选第 9 轮。完整半年学习和策略的经济表现仍待验证。
 
 [F3 税后验证入口](../../scripts/research/portfolio_f3_validation.py)校验训练交付的三臂策略、日历和同期沪深300，并在固定验证期评估 12 个独立账户。仍待正式策略交付及公司行动和股份数量的输入覆盖，验证与测试均未执行。固定终态策略的验证可提供该策略的样本外账户结果。学习型半年早停还需训练候选及其更新序号、逐候选验证结果和供独立测试消费的策略选择回执。
 
