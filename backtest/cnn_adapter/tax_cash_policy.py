@@ -25,6 +25,8 @@ from .tax_execution import (
     OWNER,
     RESERVATION,
     TaxExecutionState,
+    _advance_tax,
+    _commit_on_ledger,
     advance_tax,
     calendar_binding_for,
     ceil_cents,
@@ -44,6 +46,7 @@ from .tax_ledger.contracts import (
     DividendReceipt,
     FillFact,
     PositionCoverage,
+    canonical,
     exact_tax,
     rational,
     rational_cents,
@@ -490,10 +493,45 @@ class StatutoryTaxCashPolicy:
         self._receivables: dict[str, CashReceivable] = {}
         self._observer_active = False
         self._pending_close: date | None = None
+        self._work_ledger: HoldingTaxLedger | None = None
+        self._work_state: TaxExecutionState | None = None
 
     @property
     def tax_state(self) -> TaxExecutionState:
         return self._state
+
+    def _begin_feedback(self):
+        entry, owner = self._state, self._work_ledger
+        owned = (owner is not None and entry is self._work_state and entry.ledger is owner.snapshot()
+                 and {opening.account_id for opening in entry.ledger.openings} == {self.account_id})
+        draft = owner._fork() if owned else None
+
+        def ledger_for(state):
+            nonlocal draft
+            binding = calendar_binding_for(state)
+            if {opening.account_id for opening in state.ledger.openings} != {self.account_id}:
+                raise ValueError("policy must bind exactly one declared securities account")
+            if draft is None or state.ledger is not draft.snapshot():
+                draft = HoldingTaxLedger(state.ledger.as_of_date, calendar_binding=binding)
+                if binding is None:
+                    draft.restore(state.ledger)
+                else:
+                    draft.restore_v2(state.ledger, expected_calendar_binding=binding)
+            return draft
+
+        def commit(state, fact, **kwargs):
+            return _commit_on_ledger(state, fact, ledger_for(state), **kwargs)
+
+        def advance(state, fact, **kwargs):
+            return _advance_tax(state, fact, commit=commit, **kwargs)
+
+        def publish(state):
+            if draft is not None and state.ledger is not draft.snapshot():
+                raise ValueError("feedback state differs from its private working ledger")
+            self._state, self._work_ledger = state, draft
+            self._work_state = state if draft is not None else None
+
+        return ledger_for, advance, publish
 
     def _capture_receivables(self, account: AccountState) -> None:
         for identifier, receivable in account.cash_receivables.items():
@@ -530,23 +568,27 @@ class StatutoryTaxCashPolicy:
         self._observer_active = True
         self._capture_receivables(update.pre_state)
         self._capture_receivables(update.post_state)
-        self._state = self._quantity_feedback(self._state, update.post_state, update.trading_date)
+        ledger_for, _, publish = self._begin_feedback()
+        publish(self._quantity_feedback(self._state, update.post_state, update.trading_date, ledger_for=ledger_for))
         if self._pending_close == update.trading_date and update.phase.value == "snapshot":
             context = CashPolicyContext(update.post_state, CashPhase.AFTER_ALL_FILLS_AND_TERMINAL_ACTIONS,
                                         update.trading_date, phase_event_id=update.event_id)
             view, _ = self._local_view(self._state, context)
-            self._state = view
+            publish(view)
             self._pending_close = None
 
-    def _quantity_feedback(self, state, account, on):
+    def _quantity_feedback(self, state, account, on, *, ledger_for=None):
         if not self.quantity_bindings:
             return state
-        binding = calendar_binding_for(state)
-        ledger = HoldingTaxLedger(state.ledger.as_of_date, calendar_binding=binding)
-        if binding is None:
-            ledger.restore(state.ledger)
+        if ledger_for is not None:
+            ledger = ledger_for(state)
         else:
-            ledger.restore_v2(state.ledger, expected_calendar_binding=binding)
+            binding = calendar_binding_for(state)
+            ledger = HoldingTaxLedger(state.ledger.as_of_date, calendar_binding=binding)
+            if binding is None:
+                ledger.restore(state.ledger)
+            else:
+                ledger.restore_v2(state.ledger, expected_calendar_binding=binding)
         for b in self.quantity_bindings:
             facts = [f for f in ledger.snapshot().ca_facts if f.binding == b]
             for stage, identifier in (("record", b.record_id), ("create", b.create_id), ("list", b.list_id)):
@@ -579,16 +621,16 @@ class StatutoryTaxCashPolicy:
                 facts.append(fact)
         return replace(state, ledger=ledger.snapshot())
 
-    def _register_declarations(self, state: TaxExecutionState, context: CashPolicyContext) -> TaxExecutionState:
+    def _register_declarations(self, state: TaxExecutionState, context: CashPolicyContext, *, advance=advance_tax) -> TaxExecutionState:
         clock = self._phase_cutoff(context)
         for declaration in self.declarations:
             if declaration.known_asof > clock:
                 continue
-            state = advance_tax(state, declaration.event, as_of=context.trading_date,
-                                known_on=declaration.known_asof.date(), availability_source=declaration.availability_source)
+            state = advance(state, declaration.event, as_of=context.trading_date,
+                            known_on=declaration.known_asof.date(), availability_source=declaration.availability_source)
         return state
 
-    def _actual_receipts(self, state: TaxExecutionState, context: CashPolicyContext) -> TaxExecutionState:
+    def _actual_receipts(self, state: TaxExecutionState, context: CashPolicyContext, *, advance=advance_tax) -> TaxExecutionState:
         clock = self._phase_cutoff(context)
         for declaration in self.declarations:
             payment_id = declaration.payment_operation_id
@@ -617,8 +659,8 @@ class StatutoryTaxCashPolicy:
                 raise ValueError("cash receipt amount conflicts with authoritative entitlement/payment")
             fact = DividendReceipt(self.account_id, event.code, payment_id, event.event_id, context.trading_date,
                                    str(receivable.gross_amount), f"core-payment:{payment_id};receivable:{receivable_id}")
-            state = advance_tax(state, fact, as_of=context.trading_date, known_on=context.trading_date,
-                                availability_source=f"observed-core-{context.phase.value}")
+            state = advance(state, fact, as_of=context.trading_date, known_on=context.trading_date,
+                            availability_source=f"observed-core-{context.phase.value}")
         return state
 
     def operations_for(self, context: CashPolicyContext) -> tuple[CashOperation, ...]:
@@ -630,7 +672,10 @@ class StatutoryTaxCashPolicy:
         if not self._observer_active:
             raise ValueError("tax policy requires authoritative observer feedback; attach it as observer")
         self._capture_receivables(context.state)
-        candidate = self._register_declarations(self._quantity_feedback(self._state, context.state, context.trading_date), context)
+        ledger_for, advance, publish = self._begin_feedback()
+        candidate = self._register_declarations(
+            self._quantity_feedback(self._state, context.state, context.trading_date, ledger_for=ledger_for),
+            context, advance=advance)
         if context.phase == CashPhase.AFTER_ORDER:
             clock = self._phase_cutoff(context)
             for trade in context.trades:
@@ -643,10 +688,10 @@ class StatutoryTaxCashPolicy:
                     raise ValueError("supported fills require explicit same-day settlement mapping and T1_OPEN clock")
                 fact = FillFact(self.account_id, trade.instrument_id, trade.fill_id, settlement,
                                 trade.side.value, trade.shares, f"core-fill:{trade.fill_id};{self.settlement_source}")
-                candidate = advance_tax(candidate, fact, as_of=context.trading_date, known_on=context.trading_date,
-                                        availability_source=f"observed-core-{context.phase.value}")
+                candidate = advance(candidate, fact, as_of=context.trading_date, known_on=context.trading_date,
+                                    availability_source=f"observed-core-{context.phase.value}")
         elif context.phase == CashPhase.AFTER_ALL_FILLS_AND_TERMINAL_ACTIONS:
-            candidate = self._actual_receipts(candidate, context)
+            candidate = self._actual_receipts(candidate, context, advance=advance)
             allowed = {opening.code for opening in candidate.ledger.openings}
             if any(code not in allowed and shares for code, shares in context.state.positions.items()):
                 raise ValueError("actual close outside bound account/code scope")
@@ -672,13 +717,14 @@ class StatutoryTaxCashPolicy:
                                                   f"core-close:{context.trading_date.isoformat()}", quantity_complete))
             closing = DayClose(stable_id("tax_close", self.account_id, context.trading_date.isoformat()),
                                context.trading_date, tuple(coverage))
-            candidate = advance_tax(candidate, closing, as_of=context.trading_date,
-                                    next_execution_day=self.next_execution_day(context.trading_date))
-            candidate = self._quantity_feedback(candidate, context.state, context.trading_date)
+            candidate = advance(candidate, closing, as_of=context.trading_date,
+                                next_execution_day=self.next_execution_day(context.trading_date))
+            candidate = self._quantity_feedback(candidate, context.state, context.trading_date, ledger_for=ledger_for)
             self._pending_close = context.trading_date
         else:
             raise ValueError("unsupported cash feedback phase")
-        self._state, plan = self._local_view(candidate, context)
+        view, plan = self._local_view(candidate, context)
+        publish(view)
         return plan.operations
 
 
@@ -717,6 +763,15 @@ def run_tax_account_backtest(
         cash_policy=policy, cash_policy_preflight=True, observer=observer,
         execution_config=execution_config, portfolio_config=portfolio_config, **kwargs,
     )
+    final = policy.tax_state
+    binding = calendar_binding_for(final)
+    verified = HoldingTaxLedger(final.ledger.as_of_date, calendar_binding=binding)
+    if binding is None:
+        verified.restore(final.ledger)
+    else:
+        verified.restore_v2(final.ledger, expected_calendar_binding=binding)
+    if canonical(verified.snapshot()) != canonical(final.ledger):
+        raise ValueError("final tax snapshot verification mismatch")
     issues = policy.tax_state.cash_issues
     shortfall = policy.tax_state.shortfall_cents
     unresolved = policy.tax_state.required_reserve_cents is None or any(

@@ -6,6 +6,7 @@ This module does not supply runner phases or promote FORMAL_ACTUAL.
 
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
@@ -267,6 +268,13 @@ def _advance_committed(
         ledger.restore(state.ledger)
     else:
         ledger.restore_v2(state.ledger, expected_calendar_binding=binding)
+    return _commit_on_ledger(state, fact, ledger, next_execution_day=next_execution_day)
+
+
+def _commit_on_ledger(
+    state: TaxExecutionState, fact: FillFact | DividendEvent | DividendReceipt | DayClose,
+    ledger: HoldingTaxLedger, *, next_execution_day: date | None = None,
+) -> TaxExecutionState:
     if isinstance(fact, (FillFact, DividendReceipt)) and fact.source_id is None:
         raise ValueError("real fill/receipt requires an event-level source")
     if isinstance(fact, (FillFact, DividendReceipt)):
@@ -311,6 +319,16 @@ def advance_tax(
     availability_source identifies the caller's evidence/fixture clock, not a verified
     publisher timestamp. This contract alone does not prove source-data PIT.
     """
+    return _advance_tax(state, fact, as_of=as_of, known_on=known_on,
+                        availability_source=availability_source, next_execution_day=next_execution_day,
+                        commit=_advance_committed)
+
+
+def _advance_tax(
+    state: TaxExecutionState, fact: FillFact | DividendEvent | DividendReceipt | DayClose,
+    *, as_of: date, known_on: date | None = None, availability_source: str | None = None,
+    next_execution_day: date | None = None, commit: Callable[..., TaxExecutionState],
+) -> TaxExecutionState:
     if type(as_of) is not date or as_of < state.as_of:
         raise ValueError("explicit monotonic actual fact cutoff required")
     inputs, pending = list(state.fact_inputs), list(state.pending_facts)
@@ -331,13 +349,13 @@ def advance_tax(
     for envelope in sorted(pending, key=lambda item: (not isinstance(item.fact, DividendEvent), _occurred_on(item.fact))):
         occurred = isinstance(envelope.fact, DividendEvent) or _occurred_on(envelope.fact) <= as_of
         if envelope.known_on <= as_of and occurred:
-            candidate = _advance_committed(candidate, envelope.fact)
+            candidate = commit(candidate, envelope.fact)
         else:
             remaining.append(envelope)
     if isinstance(fact, DayClose):
         if fact.settlement_date > as_of:
             raise ValueError("cannot close a future settlement day")
-        candidate = _advance_committed(candidate, fact, next_execution_day=next_execution_day)
+        candidate = commit(candidate, fact, next_execution_day=next_execution_day)
     return replace(candidate, as_of=as_of, fact_inputs=tuple(inputs), pending_facts=tuple(remaining))
 
 
