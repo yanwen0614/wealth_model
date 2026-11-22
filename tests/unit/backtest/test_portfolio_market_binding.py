@@ -15,13 +15,13 @@ from backtest_core.contracts.enums import Side
 from backtest_core.contracts.order import OrderIntent
 from backtest_core.engine import run_account_backtest_from_orders
 
+from backtest.cnn_adapter.benchmark import benchmark_window
 from backtest.cnn_adapter.ca.corporate_actions import CorporateActionEvent, CorporateActionProvider
 from backtest.cnn_adapter.ca.raw_execution_states import RawExecutionStateLookup
 from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
 from backtest.cnn_adapter.historical_costs import build_cost_resolver
 from backtest.cnn_adapter.portfolio_market_binding import bind_episode_market, run_bound_market_account
 from backtest.cnn_adapter.quantity_rules import MappingQuantityRuleResolver, QuantityRule
-from scripts.research.dynamic_position_study import benchmark_window
 
 
 class _Orders:

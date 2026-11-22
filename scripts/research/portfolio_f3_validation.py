@@ -126,7 +126,7 @@ def _restore_policy(raw: bytes, arm: str, model_values: dict, placement: Any,
 
 def _bind_calendar(market: BoundEpisodeMarket, calendar: tuple[str, ...],
                    benchmark_path: Path, benchmark_sha256: str) -> dict:
-    from scripts.research.dynamic_position_study import benchmark_window
+    from backtest.cnn_adapter.benchmark import benchmark_window
 
     encoded = json.dumps(calendar, separators=(",", ":")).encode()
     if len(calendar) != 125 or hashlib.sha256(encoded).hexdigest() != VALIDATION_CALENDAR_SHA256:
