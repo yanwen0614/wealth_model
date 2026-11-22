@@ -3,8 +3,7 @@
 日期：2026-11-08　类型：**只读统计**（不重跑回测）
 
 数据源：`logs/walkforward_d0_fullcalendar_bt/{F}/backtest.json` 的 `grid.target`
-（预注册网格，八折均已落盘）。脚本 `tmp/grid_stability.py`，
-产物 `logs/grid_stability/summary.json`。
+（预注册网格，八折均已落盘）。历史统计入口 `scripts/research/grid_stability.py` 已退役。
 
 ## 0. 结论
 
@@ -95,9 +94,3 @@ F3、F7 则相反，18 个点全部通过。
 - 本报告是**统计与定位**，不提出新的策略方案，也不改任何判据。
 - 联合通过的定义：该折 `total_return ≥ 0` 且 `excess > 0`（持仓 ≤10 在全部点恒成立）。
 - `excess` 是年化口径；`平均超额` 为八折简单平均。
-
-## 6. 复现
-
-```bash
-uv run --project . python -m scripts.research.grid_stability
-```

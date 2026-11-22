@@ -6,7 +6,6 @@
 - 日度资金/暴露：`logs/daily_exposure/daily_exposure.parquet`（971 日，含 cash）
 - 成交：`logs/parvalue_v2/continuous/continuous_raw/trades.parquet`
   （PV raw 连续回放，**终值与 D0 逐位一致 diff=0.0**，periods=970）
-- 候选池：`logs/parvalue_v2/continuous/continuous_raw/pool_daily.parquet`
 
 不使用 `logs/egroup8_actual/continuous_B0/`（不同 NAV、不同账户路径）。
 
@@ -39,7 +38,6 @@ POSITIONS = ROOT / "logs" / "daily_exposure" / "daily_positions.parquet"
 EXPOSURE = ROOT / "logs" / "daily_exposure" / "daily_exposure.parquet"
 PV_RAW = ROOT / "logs" / "parvalue_v2" / "continuous" / "continuous_raw"
 TRADES = PV_RAW / "trades.parquet"
-POOL = PV_RAW / "pool_daily.parquet"
 ACCOUNT = ROOT / "logs" / "walkforward_continuous_fullcalendar" / "continuous_account.json"
 KLINE_DIR = Path("Z:/dev/kline/day")
 OUT = ROOT / "logs" / "weight_drift"

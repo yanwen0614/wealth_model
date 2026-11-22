@@ -163,22 +163,15 @@ F7 的累计差 **−2.99pp** 对上年化变化 **−8.45%**（比值约 2.83�
 
 | 路径 | 内容 |
 |---|---|
-| `tmp/entry_budget_run.py` | 实验脚本（只回测，不重训） |
 | `logs/entry_budget/F1..F8.json` | 每折两组明细 + 冻结 D0 逐位核对 |
 | `logs/entry_budget/matrix.csv` | 八折 × 2 组汇总 |
 | `logs/entry_budget/summary.json` | 判据汇总；`exc_cumulative` / `exc_annual` 分列，`folds` 内含逐折两口径与 `cash_pct_mean` |
 | 代码 | `backtest/cnn_adapter/target_strategy.py` `fixed_nav` 分支 |
 | 单测 | `tests/unit/backtest/test_cnn_adapter_target_semantics.py` `TestBuyBudgetDenominator`（3 项） |
 
-## 10. 复现
+## 10. 历史统计口径
 
-回测（会重跑引擎，本次修正**未**执行）：
-
-```bash
-uv run --project . python -m scripts.research.entry_budget_run
-```
-
-仅重算统计（本次实际执行的口径）：
+专用八折实验入口 `scripts/research/entry_budget_run.py` 已退役。统计口径如下：
 
 ```bash
 # 收益/现金取自 logs/entry_budget/{F}.json，基准与 periods 取自冻结 backtest.json

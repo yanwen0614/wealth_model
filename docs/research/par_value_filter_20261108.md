@@ -29,8 +29,7 @@
 
 ## 1. 规则定义（跑前冻结）
 
-实现：`backtest/cnn_adapter/par_value_filter.py`；单测：
-`tests/unit/backtest/test_par_value_filter.py`（30 项）。
+历史过滤器为 `backtest/cnn_adapter/par_value_filter.py`，原实验包含 30 项定向测试。
 
 | 常量 | 值 | 含义 |
 |---|---|---|
@@ -253,29 +252,9 @@ F6 的改善与 stale 占比下降同向，但**F6 相对同窗基准仍为负�
 
 ---
 
-## 7. 产物与复现
+## 7. 归档范围
 
-| 路径 | 内容 |
-|---|---|
-| `backtest/cnn_adapter/par_value_filter.py` | 过滤器（纯函数 + lookup 生成） |
-| `tests/unit/backtest/test_par_value_filter.py` | 30 项单测（含 PIT、边界、口径分歧、注入） |
-| `tmp/parvalue_v2.py` | 八折四组运行器 |
-| `tmp/parvalue_continuous.py` | 连续账户四组运行器 |
-| `tmp/parvalue_summary.py` | 八折汇总（matrix.csv / summary.json） |
-| `tmp/build_close_cache.py` | 原始收盘价缓存构建（`tmp/raw_close_2021_2025.parquet`） |
-| `logs/parvalue_v2/F1–F8.json` | 每折四组指标 + 拒绝明细 + raw/冻结核对 |
-| `logs/parvalue_v2/matrix.csv` / `summary.json` | 八折矩阵与汇总 |
-| `logs/parvalue_v2/continuous/continuous_<G>/` | 连续账户（`continuous_account.json` / `daily_exposure.parquet` / `trades.parquet` / `pool_daily.parquet`） |
-
-复现：
-
-```bash
-uv run --project . python -m scripts.research.build_close_cache          # 若无 tmp/raw_close_2021_2025.parquet
-uv run --project . python -m scripts.research.parvalue_v2               # 八折四组
-uv run --project . python -m scripts.research.parvalue_summary          # 汇总
-uv run --project . python -m scripts.research.parvalue_continuous       # 连续账户四组
-uv run --project . python -m unittest tests.unit.backtest.test_par_value_filter
-```
+四个口径均通过 5/8 折，面值过滤专用实现和运行入口已退役。D0 权重漂移诊断仍使用原 `raw` 对照的 `logs/parvalue_v2/continuous/continuous_raw/trades.parquet` 计算成交额参照。该表的连续账户终值为 1,332,454.98 元，与 D0 相同。[权重漂移诊断](weight_drift_20261108.md)
 
 ## 8. 口径与已知限制
 

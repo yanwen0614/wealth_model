@@ -250,8 +250,8 @@ rule 调整 lr，与既有结果不可比。
 其他研究工具：`neighborhood_validation.py`（2025 参数邻域）、`neighborhood_stability.py`（剔除最佳月稳定性）。
 其证据索引与工作树退役记录如下。
 
-**费用口径（2026-11-05 起）**：`walkforward_eval.py` / `neighborhood_validation.py` /
-`vol_target_sweep.py` 默认只固定券商佣金假设（买卖万2、最低 5 元），
+**费用口径（2026-11-05 起）**：`walkforward_eval.py` 和 `neighborhood_validation.py`
+默认只固定券商佣金假设（买卖万2、最低 5 元），
 印花税与过户费由 `backtest.cnn_adapter.historical_costs.build_cost_resolver` 按**每笔成交的执行日**
 逐笔解析（印花税 2023-08-28 前 0.001、之后 0.0005；过户费 2022-04-29 前 0.00002、之后 0.00001）。
 `--fee-mode static`（或 `fee_mode="static"`）保留固定最新费率，**仅用于复现 2026-11-05 之前的旧对照**，
@@ -290,22 +290,11 @@ rule 调整 lr，与既有结果不可比。
 | `egroup8_continuous.py` | **E 连续账户** | → `egroup8_run` |
 | `egroup8_summary.py` | E 组汇总（matrix / summary） | 只读 `logs/` |
 
-### 建仓预算与面值退市过滤
-
-| 脚本 | 用途 | 依赖 |
-|---|---|---|
-| `entry_budget_run.py` | `fixed_nav` 八折单因素 | → `egroup8_run` |
-| `parvalue_v2.py` | PV 四口径八折 | → `egroup8_run` |
-| `parvalue_summary.py` | PV 八折汇总 | 只读 `logs/` |
-| `parvalue_continuous.py` | PV 连续账户四组 | → `egroup8_run`、`parvalue_v2` |
-| `build_close_cache.py` | 构建 PV 所需原始收盘价缓存 | 读 `Z:/dev/kline/day` |
-
 ### 诊断
 
 | 脚本 | 用途 | 依赖 |
 |---|---|---|
 | `weight_drift_d0.py` | D0 单账户权重漂移/集中度/静态调仓（只读） | 读 `logs/daily_exposure` |
-| `grid_stability.py` | 18 点 × 8 折参数网格统计（只读） | 读 `logs/*/backtest.json` |
 | `seed_compare.py` | 训练阶段 seed 对比（只读） | 读 `run_identity.json`/`epoch_metrics.json` |
 
 > **网格的真实结构**：`walkforward_eval.py:106-107` 定义

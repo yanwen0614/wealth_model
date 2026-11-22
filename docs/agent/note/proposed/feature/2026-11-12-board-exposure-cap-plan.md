@@ -116,7 +116,7 @@ W2 的「单行业 35%」因此暂停。**板块（688 / 300+301 / 主板）由�
 | 单折回测透传 | `scripts/research/walkforward_eval.py:698-732`（`**params` → `run_cnn_backtest`） | `_run_fold_backtest` **能**接收任意 `run_cnn_backtest` 参数 |
 | 唯一现成注入点 | `walkforward_eval.py:1866-1868`（`--st-filter`）、`:968-975`、`:1045` | **只有 ST 过滤经 CLI 注入**；没有板块开关 |
 | 策略工厂 | `runner.py:320`（参数）、`:452-470`（调用次序：先工厂、后 observer 组装）、`:86-114`（`StrategyBuildRequest` 字段含 adapter/occupancy/target_size/sell_buffer）、`:117-137`（`StrategyBuildResult`） | 可返回自定义策略实例；工厂身份进 `config_hash`（`:616-617`） |
-| 工厂范例 | `scripts/research/gate1_run.py:505-512`、`scripts/research/gate1_fixture.py:87-93`、`scripts/research/vol_target_sweep.py:79-116` | 均为「包装/子类 + `StrategyBuildResult`」写法 |
+| 工厂范例 | `scripts/research/gate1_run.py:505-512`、`scripts/research/gate1_fixture.py:87-93` | 「包装/子类 + `StrategyBuildResult`」写法 |
 | 占用集（含看不见的占用） | `backtest/cnn_adapter/occupancy.py:19-34`；`runner.py:450` | `positions ∪ locked ∪ unlisted_entitlements(shares>0)`；`AccountView` 自身**看不到**未上市送转 |
 | 出树研究脚本范例 | `scripts/research/egroup8_run.py:209-220`（逐日 frozenset）、`:264-275`（经 `_run_fold_backtest` 注入） | 无需改生产 CLI 也能注入静态 lookup |
 | 产物根写保护 | `scripts/research/protocol_identity.py:645-673` | 实测：`logs/walkforward_v2_halfyear_board` → **ALLOW**；`logs/walkforward_v2` → **RAISE**（该折集默认 expanding 根） |

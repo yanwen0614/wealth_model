@@ -1,7 +1,7 @@
 # 波动率目标仓位能否救活 F1/F5（2026-11-04）
 
 工作目录 `D:/code/cnn_full_20260905/wt-v`（分支 `task/v-deleverage`）。
-脚本：`scripts/research/vol_target_sweep.py`。
+历史入口 `scripts/research/vol_target_sweep.py` 已退役。
 数据：**F60 旧版**（`Z:/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet`，
 含财务前视，**仅用于方法验证**）。T+1 轮 `logs/walkforward_t1/` 产物已随 worktree 删除，
 本轮未重跑训练。

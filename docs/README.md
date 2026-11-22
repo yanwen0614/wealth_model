@@ -43,7 +43,7 @@ band10四臂的单折泛化、固定十折计划及只读40格汇总见[逐折�
 
 D0 旧分批研究已退役。主参数在八折中有五折通过历史账面门槛，邻域最大极差 15.87 个百分点，档位排序相关性未达门槛。当前半年退化门使用成交驱动的 `batched_v2`。[D0 分批结果 §3](research/walkforward_validation_20261102.md) · [半年退化门](research/halfyear_gate1_f1_20261113.md)
 
-双弱退出消融位于独立树 `feat/dynamic-exit-ablation` / `f426e2952bc494cb5701fc3619772236958c9e16`，未合main；[永久工程结果](/D:/code/cnn_evidence/dynamic_exit_ablation_commit_109_20261115_0001/ENGINEERING_RESULT.json)的109项实际0F/0E/0S获[原QG独验PASS](/D:/code/cnn_evidence/dynamic_exit_ablation_commit_109_20261115_0001/supplements/qg_engineering_acceptance_20261115_0001.json)，生产consumer code-only审批已为CODE_REVIEWED（非账户），正式20项plan已发布并获独立metadata产物验收PASS、20节点全NOT_EXECUTED、尚无C/T账户运行。account launcher r2已获TD独立CODE及11项actual-entry fake验收PASS；当前待实际输入验收、最终请求绑定与C前三复现，T前三未授权，不能作为新的真实账户或经济结果。
+双弱退出消融在三折配对观察后结束，C 通过 1/3，T 通过 2/3。T 在 F3 的收益为 −10.67%，其余 14 个计划格未运行。专用实现已退出当前研究入口。[双弱退出结论](archive/double_weak_exit_prefix.md)
 
 half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026-11-13-halfyear-seed-study.md)：
 固定三 seed 与十折，计划与集成工具可用，研究任务未执行，多父账户消费门尚未完成。
