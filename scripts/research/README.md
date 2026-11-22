@@ -133,7 +133,6 @@ summary索引为 `{plan: <plan.json>, references: {"F2:B": {root: <generation>, 
 | `walkforward_actions.py` | 原始价执行上下文：ST 名册（`history_status`）、除权参考价（`forward_factor` 观测跳变）、公司行动（`dividend` 表）；因子跳变只作异常检测——表内比例冲突的事件**隔离**（`isolated_events`），不生成权益。现金分红为**税前**（未实现股息红利差别化个税），比例量化误差 0.005/股 ⇒ 100 股最多 0.5 股。`history_status` 是**异常事件子集 + per-code touch 水位**，缺行不可解释为正常；名册覆盖与门禁口径见 `docs/research/state_gate_20261105.md` | 由 `walkforward_eval` 写入 `backtest.json` 的 `execution` 段 |
 | `walkforward_period.py` | 逐折全期拼接：`matched`（策略与基准都只用实际预测窗）与 `continuous`（基准连续持有、策略用逐折账面 NAV 连乘、空档按 0 收益）双口径 + 折间空档 + 首尾边界 + 对账残差。**逐折连乘不是连续账户**：输出显式标注 `strategy_basis`，不称可部署全期收益 | `logs/walkforward/period_summary.json` |
 | `walkforward_continuous.py` | **连续账户**：一次引擎调用跑完 F1–F8，折边界只切换 preds 日期来源，账户状态（现金/持仓/冻结/成本）全程连续，折间不重新注资、不把余仓当现金；逐折切片取同一份快照序列，`strategy_span` / `benchmark_strategy_span` 同日对齐，结算缓冲期单列 `settlement_window_return` | `logs/walkforward/continuous_account.json` |
-| `staged_policy_sweep.py` | 分批策略族 §8.2 全网格：16 个内部分批策略（A 档 12 + B 档 3 + C 档退化 1）+ 3 个外部对照 = 19 次运行，逐日持仓峰值复核 | `F{k}/staged_backtest.json`、`staged_summary.json` |
 | `early_stop_metric_diagnosis.py` | 只读既有产物，测 val 期指标与 test 年化的 Spearman（n=8 精确置换 + Bonferroni）；给出 best-epoch 与 epoch 级两种口径、替代指标（`t1/t10/t100/head_rev/十分位单调性`）与留一稳健性 | 终端表（无落盘） |
 | `f1_execution_attribution.py` | F1 单折执行路径归因：固定同一份 `preds.npz`，按 价格基准 × 费用口径 × 期末清算 跑 A/B/C（任务指定）与 D/E/H（补充正交格）；记录首笔成交分叉日账务、逐日收益差分解（持仓选择/同名收益差/残差）、拒单、封板成交审计、公司行动暴露与终值分项 | `tmp/f1attr/attribution.json` |
 | `v2_pipeline.py` | v2 协议全流程编排（预注册 `docs/research/walkforward_prereg_v2_20261109.md`）：`select-cap`（按 §4.4 只读 val 与算力成本选 cap，禁止读 test 窗）→ `train`（逐折串行）→ `infer`（完整日历）→ `backtest`（主口径 / `--with-st-filter` 独立目录）→ `continuous` → `neighborhood`（§6.1 阈值邻域）→ `summary`（#1–#10）；每阶段幂等，`status` 只读进度，`all` 在 cap 未定选时直接退出 | `logs/v2_cap_selection.json`、`logs/walkforward_v2*` |
@@ -252,7 +251,7 @@ rule 调整 lr，与既有结果不可比。
 其证据索引与工作树退役记录如下。
 
 **费用口径（2026-11-05 起）**：`walkforward_eval.py` / `neighborhood_validation.py` /
-`staged_policy_sweep.py` / `vol_target_sweep.py` 默认只固定券商佣金假设（买卖万2、最低 5 元），
+`vol_target_sweep.py` 默认只固定券商佣金假设（买卖万2、最低 5 元），
 印花税与过户费由 `backtest.cnn_adapter.historical_costs.build_cost_resolver` 按**每笔成交的执行日**
 逐笔解析（印花税 2023-08-28 前 0.001、之后 0.0005；过户费 2022-04-29 前 0.00002、之后 0.00001）。
 `--fee-mode static`（或 `fee_mode="static"`）保留固定最新费率，**仅用于复现 2026-11-05 之前的旧对照**，

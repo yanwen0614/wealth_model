@@ -1,11 +1,9 @@
-"""分批买入 / 分批退出的 episode 状态机骨架（v2 口径，纯状态、无预算与资格细节）。
+"""成交驱动的分批买入、分批退出策略与 episode 状态机。
 
 实现依据：docs/agent/note/proposed/feature/2026-11-09-batched-entry-exit-plan.md
 （678 行审定稿，sha256=ad7536b6f9310b4fd093af0b291a0a179802e59c4ee5dbd5e9f2e820794a68b0）
 
-为什么另开文件：``batched_order_strategy.py`` 服务 D0 旧链路（后复权 + force 清算 +
-标签耦合 preds），语义已冻结；v2 主档需要「成交驱动、持仓取自 core、占用并集」的
-新骨架。本模块只定义状态与判定，不读行情、不读模型、不发单，因此可在纯单测里运行。
+v2 主档采用成交驱动状态、core 持仓和占用代码并集。状态机可用独立单测验证。
 
 三条不可退让的口径：
 
@@ -744,9 +742,7 @@ class BatchedPolicyV2:
     """分批政策包（成交驱动版）。
 
     ``entry_band`` 是**候选带名次上限**（「前 N 名」），冻结 note 的取值是 100：它与
-    v2 候选带同义，**不是槽位数**。本政策**不校验** ``entry_band <= max_holdings``
-    ——那条构造期一刀切属于旧 ``batched_order_strategy.BatchedPolicy``，不是本政策的
-    语义；名额只由 ``max_holdings`` 约束，续建腿的资格复核用 ``rank <= entry_band``。
+    v2 候选带同义。名额由 ``max_holdings`` 约束，续建腿按 ``rank <= entry_band`` 复核资格。
 
     ``exit_tranches == 1`` 是退化臂：退出严格逐日重判、无锁存（note A.6 #6）；
     ``exit_tranches == 2`` 才冻结 A 腿目标并引入 ``leg_a_completed_index`` + ``k_exit``。
@@ -803,7 +799,7 @@ class BatchedPolicyV2:
 class BatchedOrdersStrategy:
     """按名次分批建仓 / 分批退出的 ``OrderStrategy``（**发单不推进，回报才推进**）。
 
-    与旧 ``batched_order_strategy.BatchedOrderStrategy`` 的三处硬差异（旧实现已确认的缺陷）：
+    批次推进和候选资格规则：
 
     1. 建仓批次日程由 ``tranches_settled``（该腿收到终态）推进，**发单本身不推进**；
        ``tranches_filled``/``filled_shares`` 只由 FILL 推进 —— ``ISSUED ≠ HELD``。

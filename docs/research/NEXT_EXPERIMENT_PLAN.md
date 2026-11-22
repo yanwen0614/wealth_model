@@ -39,17 +39,17 @@ shared core实际升级0.2.3已关闭，107项CPU回归0F/0E/0S，共享环境�
 
 合成GPU profile0003已获[main有限接收](/D:/code/cnn_evidence/synthetic_gpu_profile_20261117_0001/gpu_profile_0003/MAIN_ACCEPTANCE.json)：4次实际优化更新、4份completed receipt、checkpoint与best reload及1024样本零更新诊断完成；诊断前后RNG、receipt hash与globalstep一致。峰值allocated为1,162,265,600字节，观测最小free为6,027,214,848字节，真实源IO为0。此结果仅证明该合成范围的容量与运行闭环，不提供经济PASS或真实共同初始化信用。
 
-LEARN 引用窗口更新链与 collector 已合入 main，并有短程数学和合成账户收集验证。真实学习 E1（F3 开发窗）按[显式 pretax 口径](../agent/note/implemented/process/2026-11-20-f3-pretax-training-priority.md)执行。0016 的八个训练账户及 A 组两次优化器调用均返回，随后在 14,397.453 秒触及运行时限。B 组更新最终状态未知，未交付完整训练结果或策略。共同初始化完成 12 个 epoch、4,788 次监督更新，按验证 RankIC 选第 9 轮。完整半年学习和策略的经济表现仍待验证。
+LEARN 引用窗口更新链与 collector 已合入 main，并有短程数学和合成账户收集验证。真实学习 E1（F3 开发窗）按税前口径执行。共同初始化完成 12 个 epoch、4,788 次监督更新，按验证 RankIC 选第 9 轮。0017 八个账户返回，A 组完成更新并保存策略，B 组更新超时。全候选回放 A −15.04%、C −25.98%、沪深300 −14.35%。正式税后 A/B/C 验收需完整策略交付及下文的修订输入。[训练口径](../agent/note/implemented/process/2026-11-20-f3-pretax-training-priority.md) · [0017 结论](../archive/f3_0017_full_candidate.md)
 
 [F3 税后验证入口](../../scripts/research/portfolio_f3_validation.py)校验训练交付的三臂策略、日历和同期沪深300，并在固定验证期评估 12 个独立账户。仍待正式策略交付及公司行动和股份数量的输入覆盖，验证与测试均未执行。固定终态策略的验证可提供该策略的样本外账户结果。学习型半年早停还需训练候选及其更新序号、逐候选验证结果和供独立测试消费的策略选择回执。
 
-当前生产财务因子已发现时点可得性反例。`000004.SZ` 的两个提前切换点进入 F3 共同初始化和 0016 A0 输入，其中 2021-01-04 也进入验证样本的前置窗口。0016 的冻结结果带有这项限制。Quant 主分支 `1969625` 已修正未知或非法实际公告日的处理，当前生产 parquet 仍待重建。无前视 F3 验收需从新产物重建训练和验证输入，含验证前置窗口，重算受影响的截面排名，并重新训练共同初始化及依赖它的策略。对应财报分别于 2020-10-30 和 2021-04-28 披露。 [三季报](https://static.cninfo.com.cn/finalpage/2020-10-30/1208652455.PDF) · [年报](https://static.cninfo.com.cn/finalpage/2021-04-28/1209838945.PDF)
+当前生产财务因子已发现时点可得性反例。`000004.SZ` 的两个提前切换点进入 F3 共同初始化和 0016 A0 输入，其中 2021-01-04 也进入验证样本的前置窗口。0016 和同源的 0017 均受这一限制。Quant 主分支 `1969625` 已修正未知或非法实际公告日的处理，当前生产 parquet 仍待重建。无前视 F3 验收需从新产物重建训练和验证输入，含验证前置窗口，重算受影响的截面排名，并重新训练共同初始化及依赖它的策略。对应财报分别于 2020-10-30 和 2021-04-28 披露。[三季报](https://static.cninfo.com.cn/finalpage/2020-10-30/1208652455.PDF) · [年报](https://static.cninfo.com.cn/finalpage/2021-04-28/1209838945.PDF)
 
 滚动训练可为 F80 和 F71 显式指定 `--context-membership past_only_v1 --no_cache`，使用独立 `--out-root`。该规则适用于 `relative` 和 60 日窗口，记录在训练配置中，全日历推理据此恢复。旧配置沿用 `legacy_future_live_v1`，其预热截面可能受窗口后段证券成员影响。合成 Parquet 回归已验证相同早期窗口不受追加未来记录影响，生产源的时点可得性仍需独立核验。
 
 真实4col endpoint已获main接受683checks、PASS_WITH_SCOPE，覆盖407,764个prospective窗及完整贡献者说明；不是旧H525训练绑定、Dataset parity、整体PIT或实际Dataset消费信用。历史训练身份H525的training_binding仍UNKNOWN，唯一checkpoint候选保留；其关联五份metadata一致仅为声明一致，不是历史训练来源或逐位重训证明。未来preflight只为相应newrun建立信用，不回补H525历史binding，也不据此宣布已具备真实训练条件。
 
-该规划不改变LGDW停止决定或给其新增门禁，不重开固定四臂、旧网格或已否证择时。LGDW F3账面总收益为−10.5775%，原结果为pretax=true、formal_actual=false，该配置已停止，未完成真实税后验收。真实wide双split构建及共同初始化0015已接受；真实RL完整更新、半年学习及策略经济PASS尚无信用。限定CODE、合成mini、endpoint及环境升级不自动授权新运行，后续仍须绑定对应独立范围与授权。
+LGDW F3 账面总收益为 −10.5775%，采用税前口径，该配置已停止。共同初始化 0015 已接收。学习型策略仍待完成两臂训练交付、半年滚动和正式经济验收。
 
 ## 1. 目标、边界与决策顺序
 

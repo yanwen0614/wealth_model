@@ -4,7 +4,7 @@
 
 - **滚动验证主链**：``walkforward_folds`` / ``walkforward_train`` /
   ``walkforward_eval`` / ``walkforward_fullcalendar`` / ``walkforward_continuous``
-  与 ``neighborhood_validation`` / ``staged_policy_sweep``。
+  与 ``neighborhood_validation``。
 - **实验与诊断复现入口**（对应 ``docs/research/`` 下报告，报告内写明调用命令）：
   - 置换：``perm6_run``（引擎层）、``perm_restricted``（构造函数/校验）、
     ``perm_formal``（正式 80 条批次）

@@ -17,7 +17,7 @@ Status: proposed — band100及跨折提案仍未执行；固定F1/band10四臂�
 - `filled` / `settled` 分别由成交及终态回报更新；发单记账、资格取消等状态变化另按各自路径发生（`batched_v2.py:180-196,203-273,374-376,1065-1068,1227-1247`）。持仓事实只取自 core，支持占用并集（`batched_v2.py:1077`）。
 - `run_cnn_backtest` 支持 `strategy_factory(request)` 注入：参数是 `StrategyBuildRequest`，返回策略对象或 `StrategyBuildResult(strategy, portfolio_top_n=100)`（`runner.py:322,348-354,474-492`）。固定 F1 的 `halfyear_gate1_run.py` 已复用该能力。
 
-与旧 §8 族的分界：预注册 §8.7 指定的是 `staged_policy_sweep.py` → `batched_order_strategy.BatchedOrderStrategy`（默认 `exit_rank=20`/`entry_band=10`/`cash_reserve=0.005`，并用 `BatchedPolicy.continuity`）。D0 旧族**已经跑过** 8 折 16+3（`logs/walkforward/F1..F8/staged_backtest.json` 存在），未跑的是 v2 / half_year 协议。旧类的身份本身是明确的，不存在「旧族不知道用哪个类」的问题。
+已退役的 §8 族使用 `staged_policy_sweep.py` 和 `batched_order_strategy.BatchedOrderStrategy`。历史默认值为 `exit_rank=20`、`entry_band=10`、`cash_reserve=0.005`，政策还包含 `BatchedPolicy.continuity`。实测范围为 D0 八折。[D0 分批结果](../../../../research/walkforward_validation_20261102.md)
 
 `B_continuity` 只是旧类字段，**不是**本实验的阻塞项；只有当将来要把旧 16+3 网格迁移到 `batched_v2` 时，才需要它的映射方案。
 
@@ -82,7 +82,7 @@ G-C当前实现为 `ZeroRequestKind.COMPLETE/WAIT` 两态及原因字段（`batc
 
 ## Alternatives considered
 
-- **沿用 `staged_policy_sweep.py` + `BatchedOrderStrategy` 跑本次四臂**：落败为主要路径。其默认 `exit_rank=20`/`entry_band=10`/`cash_reserve=0.005` 会替换主档退出与预算口径，差异混杂退出阈值效应；且它没有 half_year 退化证据。旧族本身的 16+3 已跑（D0），但那不是本次问题。
+- **沿用旧 D0 分批策略跑本次四臂**：旧默认值会改变主档退出阈值和资金预算，混杂分批效果。旧策略的实测范围为 D0，缺少 half_year 退化证据。
 - **把 gate1 的 A_baseline_v2 直接当四臂的 A**：落败。A_baseline_v2 是 expanding F10 单折的 target 基线，而本次 A 必须在 F1 half_year 的等同上下文里现跑；且 A 与 A_deg 是两个不同角色，不能合并命名。
 - **用 `exit_rank=20` 对齐 §8 以复用其判据**：落败。§8 判据问「分批族能否替代 §4 主参数」，本次问「主档加分批是否有增益」，混用会同时污染两个结论。
 - **不跑 A 臂，直接用历史 `backtest.json` 作基线**：落败。A 必须与 A_deg 同批、同快照、同上下文产出，否则「等价」只是假设。

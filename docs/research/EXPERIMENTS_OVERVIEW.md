@@ -127,7 +127,7 @@
 | `scripts/research/walkforward_train.py` | 单折训练（`--loss_on_device` 提速） |
 | `scripts/research/walkforward_eval.py` | 评估导出 npz + target/rolling 回测 + `--summary` |
 | `scripts/research/walkforward_period.py` | 全期 matched/continuous 双口径汇总 |
-| `scripts/research/staged_policy_sweep.py` | 分批入场/退出 19 点网格 |
+| [D0 分批结果](walkforward_validation_20261102.md) | 已退役的分批入场/退出研究，见 §3 |
 
 ---
 
@@ -524,7 +524,7 @@ F5 亏损几乎全部来自 2024-01 单月（**−45.6%**，剔除后 +27.4%）�
 | `backtest/cnn_adapter/` | 回测唯一入口 |
 | `backtest/cnn_adapter/target_strategy.py` | target 模式（`_MAX_HOLDINGS=10`） |
 | `backtest/cnn_adapter/order_strategy.py` | rolling 模式 + `RollingIcGate` |
-| `backtest/cnn_adapter/batched_order_strategy.py` | 分批策略 |
+| `backtest/cnn_adapter/batched_v2.py` | 成交驱动的分批策略与半年退化门 |
 | `scripts/research/walkforward_*.py` | 滚动验证工具链 |
 
 ### 数据

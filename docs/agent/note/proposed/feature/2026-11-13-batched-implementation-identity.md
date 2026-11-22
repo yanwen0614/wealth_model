@@ -4,11 +4,11 @@ Status: proposed — band100/扩折覆盖仍为提案；固定F1/band10四臂已
 
 ## Problem
 
-分批四臂须明确「用哪个类」，因为仓库存在**两套互不相同**的实现，退化证据不能跨类转移。固定F1/band10已完成，band100及其他折的提案不能继承其覆盖。
+分批四臂的退化证据绑定 `batched_v2` 的具体实现和政策。固定 F1/band10 已完成，band100 及其他折仍待单独验证。旧 D0 分批实现已退役，以下对照用来识别历史证据。
 
 ### 两套实现的身份差异（源码实测，非文档转述）
 
-| 项 | `batched_order_strategy.py` | `batched_v2.py` |
+| 项 | 历史 `batched_order_strategy.py` | 当前 `batched_v2.py` |
 |---|---|---|
 | 类名 | `BatchedOrderStrategy` | `BatchedOrdersStrategy`（多一个 s） |
 | 策略参数类 | `BatchedPolicy` | `BatchedPolicyV2` |
@@ -23,7 +23,7 @@ Status: proposed — band100/扩折覆盖仍为提案；固定F1/band10四臂已
 | 零单语义 | 未区分 | 当前为 `ZeroRequestKind.COMPLETE/WAIT` 两态及原因字段；四臂观察已落盘但本折zero-request为空，场景仍NOT_VERIFIED |
 | 服务链路 | 预注册 §8.7 指定的 `staged_policy_sweep.py` | 退化门与固定F1/band10开发四臂 |
 
-两者是**并列的独立实现**，`batched_v2.py` docstring 明确写「另开文件：`batched_order_strategy.py` 服务 D0 旧链路……语义已冻结」。旧类的身份一直是明确的：`staged_policy_sweep.py:53` 导入 `BatchedOrderStrategy`，`:445` 构造 `BatchedOrderStrategy(adapter, policy)`；其 `policy` 侧的 `continuity` 键与默认值 `exit_rank=20`/`entry_band=10`/`cash_reserve=0.005` 共同构成旁证。D0 旧族**已经跑过** 8 折 16+3（`logs/walkforward/F1..F8/staged_backtest.json` 存在），未跑的是 v2 / half_year 协议。
+D0 的历史入口 `staged_policy_sweep.py` 导入并构造 `BatchedOrderStrategy(adapter, policy)`。旧族实测覆盖 D0 八折，v2 / half_year 未实测。[D0 分批结果](../../../../research/walkforward_validation_20261102.md)
 
 `B_continuity` 是旧类独有字段，**不是**新四臂的阻塞项；只有当将来要把旧 16+3 网格迁移到 `batched_v2` 时，才需要它的映射方案。
 
@@ -32,7 +32,7 @@ Status: proposed — band100/扩折覆盖仍为提案；固定F1/band10四臂已
 - **gate1**（`scripts/research/gate1_run.py`）：L38 `from backtest.cnn_adapter.batched_v2 import BatchedOrdersStrategy, BatchedPolicyV2`；L400 构造 `BatchedPolicyV2`；L415 `BatchedOrdersStrategy(request.adapter, policy, occupancy=request.occupancy)`；L510-511 把工厂与 `_DelegateObserver` 分别接成 `strategy_factory` / `extra_observers`。
 - **half_year F1**（`scripts/research/halfyear_gate1_run.py`）：A 走默认 target 工厂，A_deg 复用 `gate1_run` 的 batched 工厂；实际捕获 `batched_v2.BatchedOrdersStrategy`、`BatchedPolicyV2` 及同实例 occupancy/delegate 接线，证据见[单折报告](../../../../research/halfyear_gate1_f1_20261113.md)。
 - **固定F1/band10四臂**（`scripts/research/four_arm_run.py`）：A默认target100/500，B/C/D实际捕获上述v2类与共享occupancy/delegate；原G-A绑定与逐位复核边界见[四臂报告](../../../../research/halfyear_four_arm_f1_band10_20261114.md)。
-- **staged sweep**：`staged_policy_sweep.py:53` 导入旧类，`:445` 构造旧类。
+- **历史 D0 分批网格**使用旧类 `BatchedOrderStrategy`。
 
 **⟹ gate1 的退化等价性 PASS 证明的是 `batched_v2.BatchedOrdersStrategy` 在 `BatchedPolicyV2` 参数下的行为，不能转移到旧类。** 两者名字近似但实现不同、默认参数不同。
 
@@ -60,7 +60,7 @@ Status: proposed — band100/扩折覆盖仍为提案；固定F1/band10四臂已
 
 ## Proposal
 
-固定F1/band10四臂**已使用** `batched_v2.BatchedOrdersStrategy` + `BatchedPolicyV2`；未来band100提案见[开发协议](2026-11-13-batched-four-arm-dev-protocol.md)。旧§8族仍走 `staged_policy_sweep.py`，新实验不覆盖其16+3网格。
+固定 F1/band10 四臂使用 `batched_v2.BatchedOrdersStrategy` 和 `BatchedPolicyV2`。band100 提案见[开发协议](2026-11-13-batched-four-arm-dev-protocol.md)。旧 §8 网格为独立的历史实验。
 
 各角色与归档原名的对应关系（避免沿用旧名造成混淆）：
 
