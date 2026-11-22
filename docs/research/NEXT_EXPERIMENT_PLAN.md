@@ -9,7 +9,9 @@
 - **因果证据仅部分覆盖**：[9e52合成F80边界探针](causal_boundary_probe.md)获独立RUNTIME_PROBE PASS（9 unit、7 child），严格限于 `PASS_SYNTHETIC_DATASET_AND_SENSITIVITY_ONLY`；[当前固定source的F1六样本](../agent/note/implemented/testing/2026-11-15-real-selection-audit.md)已获有限独立产物验收PASS，不覆盖历史训练来源；历史十折运行时IO、完整源PIT、历史十折完整选行/窗口闭环、逐位可重训仍未关闭。
 - **税务工程链有限验收**：[税务账本](../../backtest/cnn_adapter/tax_ledger/README.md)原52636 namespace测试31项及限定basic类型检查、390候选70项正常父包定向组合回归是各自原来源的foundation证据。当前core0.2.3、Calendar及CA delegation的限定合成/CPU工程链已接，详见下方当前优先级段；真实来源、完整PIT及实际税后全窗尚未验收，不据此宣称官方税务规则认证或真实现金闭环，`formal_actual=false`。
 
-原390候选的因果probe、税务foundation与archive reader通过70项正常父包定向组合回归；原9d的40项、9e52合成运行、52636独立测试及29d金融运行身份分别保留。默认关闭的动态研究开关及[独立研究接口](dynamic_position_study.md)已随d90合main，并获[有限工程验收](../agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md#consequences)：本次实际动态93＋公共22项；37文件静态、654选行55项为同源码信用，R5normal70保留原运行身份，不拼成当前全仓计数。未关闭边界包括真实源PIT/历史IO/source-context证据、真实税后来源及全窗验收、行业与日内可得性、归零/稳定性和连续账户验收；固定四政策方向已停止推进，其中40格归零/稳定性/carry仅是未覆盖范围，不构成当前执行清单或追加运行授权。30f历史输入技术验收及K3:F1/F2/F3执行/独立消费和金融ARTIFACT审查均完成，经济分别PASS/FAIL/FAIL，详见[三格结果](halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。旧审批、plan和三格证据继续绑定30f；本版本不继承账户执行授权，当前仍暂停评估，不关闭PIT、正式税后或最高收益目标。
+原390候选的因果probe、税务foundation与archive reader通过70项正常父包定向组合回归，原9d的40项、9e52合成运行、52636独立测试及29d金融运行身份分别保留。真实源PIT、历史IO、source-context证据、真实税后来源及全窗验收、行业与日内可得性、归零、稳定性和连续账户验收仍待解决。固定四政策方向已停止推进，40格的归零、稳定性和连续持仓仍属未覆盖范围。
+
+动态仓位 K3 研究已退役。[历史接口](dynamic_position_study.md)和[有限工程验收](../agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md#consequences)保留供查阅。旧审批、计划和 F1/F2/F3 封存证据绑定 `30f6297`。三格完成了输入技术验收、执行、独立消费和金融 ARTIFACT 审查，经济结果依次为 PASS、FAIL、FAIL。其余 27 格未执行。详见[三格结果](halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。
 
 动态首轮范围保持canonical30严格前缀 **K3:F1→K3:F2→K3:F3**，已取得三格真实结果并在F3暂停，全部新账户停止，余27节点未授权。F3实际窗口为 **2021-10-08～2022-03-31，119日/118期**；研究年化为负，虽跑赢下跌基准仍经济FAIL。启动NO_CHILD或内门拒绝不属于经济FAIL，重试attempt不算新增折。原30节点计划、主档K3、邻域、参数及前驱契约不变。技术产物PASS不等于经济通过，三格是历史开发诊断，不是干净OOS，也不构成完整十折或30格验收；PIT、正式税后与稳定性缺口保留。
 

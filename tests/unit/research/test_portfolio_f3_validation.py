@@ -121,7 +121,7 @@ class ValidationCallerTests(unittest.TestCase):
         from backtest.cnn_adapter.ca.tax_delegation import FreshAccountReset
 
         self.start, self.end = map(date.fromisoformat, val.e1.F3_SPLITS["validation"])
-        from scripts.research.dynamic_position_study import benchmark_window
+        from backtest.cnn_adapter.benchmark import benchmark_window
 
         self.days = (self.start - timedelta(days=1), *(self.start + timedelta(days=i) for i in range(123)), self.end)
         calendar = tuple(day.isoformat() for day in self.days)

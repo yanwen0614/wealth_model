@@ -39,7 +39,7 @@ band10四臂的单折泛化、固定十折计划及只读40格汇总见[逐折�
 
 固定政策的[当前结果索引](research/halfyear_four_arm_band10_results_20261114.md)分别列producer、逐折独审、29d金融归档消费及390组合验证。真实F1/full40金融proof已完成，独立FINANCIAL_ARTIFACT_REVIEW PASS；经济通过A/B各6/10、C/D各5/10，均未达8/10。产物审查未独立重算40账户，归档完整性不等于策略收益达标；正式税后、PIT、40格归零/稳定性、carry及场景边界仍保留。
 
-当前源码提供[动态仓位政策](agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)的显式研究开关，默认关闭；[固定十折研究接口](research/dynamic_position_study.md)提供canonical30、来源认证、prepared与独立消费契约。历史审批、输入验收及K3:F1/F2/F3执行/消费仍绑定30f，金融ARTIFACT审查均通过，经济1 PASS、2 FAIL，见[三格结果](research/halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。首轮到F3已暂停、全部新账户停止、后27未授权；已合main的d90有限工程验收不改变经济结论，不继承30f账户审批。固定40及PIT/正式税/稳定性边界不变。
+动态仓位 K3 研究已退役。[政策设计](agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)与[固定十折接口](research/dynamic_position_study.md)供历史查阅。历史审批、输入验收与 K3 的 F1/F2/F3 执行和独立消费均绑定 `30f6297`。三格的金融 ARTIFACT 审查均通过，经济结果为 1 PASS、2 FAIL，其余 27 格未执行。详见[三格结果](research/halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。
 
 双弱退出消融位于独立树 `feat/dynamic-exit-ablation` / `f426e2952bc494cb5701fc3619772236958c9e16`，未合main；[永久工程结果](/D:/code/cnn_evidence/dynamic_exit_ablation_commit_109_20261115_0001/ENGINEERING_RESULT.json)的109项实际0F/0E/0S获[原QG独验PASS](/D:/code/cnn_evidence/dynamic_exit_ablation_commit_109_20261115_0001/supplements/qg_engineering_acceptance_20261115_0001.json)，生产consumer code-only审批已为CODE_REVIEWED（非账户），正式20项plan已发布并获独立metadata产物验收PASS、20节点全NOT_EXECUTED、尚无C/T账户运行。account launcher r2已获TD独立CODE及11项actual-entry fake验收PASS；当前待实际输入验收、最终请求绑定与C前三复现，T前三未授权，不能作为新的真实账户或经济结果。
 
@@ -61,7 +61,7 @@ half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026
 | `beta_labelmode_diag_prereg_20261110.md` | **低 beta 假设诊断预注册（label_mode: excess → absolute）**：事后选折（F3/F8/F10）的开发期诊断，非干净 OOS；H1 充要条件（F8/F10 `Δexcess` 均 >0 且均转正、F3 让出 ≤3.0pp）与 H0 对立假设；判定只用 `primary.target`，rolling 仅辅助；先复现 A 组（excess）与 v2 逐位一致，再跑 B 组；与 `walkforward_prereg_v2_20261109.md` 相互独立且不改其结论 |
 | `beta_labelmode_diag_results_20261111.md` | **低 beta 诊断结果：H1 不成立**：`Δexcess` F3 −3.32pp / F8 −43.12pp / F10 +30.53pp，F8/F10 超额均未转正 → 联合通过 A 0/3、B 0/3（联合门 = 年化≥0 且超额>0；n=3，禁止拼成 x/10）；A 组基线复现全部 0 ULP（年化/超额/逐 epoch/preds SHA256），B 组 preds 全不同证明处理生效；**机制未验证**：无逐日 NAV，处理效应在 F10 为正、F8 为负方向不一致，不得写「学到市场方向」或「beta 是根因」；gitignored 产物已归档至 `D:\code\cnn_evidence\beta_diag_20261111\` |
 | [NEXT_EXPERIMENT_PLAN.md](research/NEXT_EXPERIMENT_PLAN.md) | **当前范围与原D0设计**：含LEARN/collector/past-only已合的限定能力、共同初始化0015已接收及真实学习E1已完成A4收集、尚无已发布更新完成或经济评分的边界；两套v2十折仍6/10，LGDW F3为pretax账面结果、配置已停。固定方向停止推进，40格归零/稳定性/carry为未覆盖边界；动态历史三格1 PASS/2 FAIL且暂停。工程验收不替代经济、源PIT或正式税后验收 |
-| [dynamic_position_study.md](research/dynamic_position_study.md) | 动态政策研究开关、canonical30、认证/准备/执行/独立消费契约；30f来源准备与三格实测已有封存证据，新版本闭包扩大后须自己的H与审批。当前三格后暂停，后27未授权，无新账户授权或经济晋级 |
+| [dynamic_position_study.md](research/dynamic_position_study.md) | 已退役的动态仓位研究接口，记录 canonical30、认证、准备、执行和独立消费契约，以及 `30f6297` 的三格封存证据 |
 | `head_diagnosis_20261108.md` | **G 阶段前置诊断（先不训练）**：由冻结 checkpoint 补做 8 个 val 窗前向推理；头部(1–10) 10 日相对 11–30 为 −0.16pp（4/8 折）、相对 31–100 为 +0.05pp（5/8 折），均未达预注册门槛（≥6/8 且 ≥0.50pp）；实际持仓入场 rank 全 ≤10、持有中位数 18.5 日、退出后该股 5/10/20 日持续跑输市场 → `decision = no_training_contrast_supported` |
 | `par_value_filter_20261108.md` | **面值退市风险过滤（PV）八折与连续账户**：新策略风控代理（非执行缺陷修复）；冻结 20 个市场交易日中 ≥15 天收盘 <1 元 → 禁止新买入；不可判定分放行/禁止两种政策单列；八折联合通过四组均 5/8（未提升，`promoted=None`）；连续账户 endpoints raw +33.25% / PV_allow +45.64% / PV_deny +67.16% / PV_ownrows +51.05%，同窗沪深300 −4.64%；归零陈旧 mark 后 +6.57%/+24.78%/+67.16%/+41.48%；含三只退市股公告事实核对（仅 000982 为面值退市，002089/600766 买入时已在整理期） |
 | `weight_drift_20261108.md` | **D0 raw 单账户权重漂移与静态调仓机会（只读诊断）**：方差 85.6% 来自入场偏移、片段内权重极差中位 0.80pp；±3pp≈1.61σ（观测 10.55% vs 正态 10.78%）；入场偏移整段延续（首日超阈值 37 片段覆盖 850 持仓日、665 天持续）；**建仓偏移已定位到 `target_strategy.py` `_buy_orders` 默认 `buy_budget_denominator="actual"` 的 `budget = usable / len(candidates)`**（复算 corr 0.8965、残差 0.00064；三档 `actual`/`pre_filter`/`fixed_nav`）；集中度单股均值 13.11%、>15% 120 天且与大幅漂移同一集合；静态调仓 810/865 可执行但逐日累加重复 13.59 倍、去重后仅占成交额 2.71%；**不给 W1 收益判定**；`diagnosis_d0.json` 的 `beyond_tradable_tradable_denom` 与 `n_positions_distribution` 两字段有缺陷，引用时以正文为准 |
@@ -188,7 +188,7 @@ CA 整合树的可审代码与材料索引；"已永久丢失"一节写于 18 �
 
 ### `docs/agent/note/` — Agent Note（决策理由）
 
-动态研究入口的局部类型声明与行为边界见[类型边界决策](agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md)；已合main的d90实际115项有限工程验收通过，37文件静态与选行55项分别引用同源码信用。
+已退役动态仓位入口的[类型边界验收](agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md)记录 `d90` 的 115 项定向工程验收，以及同源码的 37 文件静态检查和 55 项选行验证。
 
 架构/技术决策的**唯一归属地**：记录「为什么这样做、放弃了什么备选」。
 普通文档只写当前状态，理由链接到对应 note。

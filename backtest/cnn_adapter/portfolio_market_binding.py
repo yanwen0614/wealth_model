@@ -24,10 +24,10 @@ from backtest_core.contracts.protocols import AccountView, ExecutionObserver, Ma
 from backtest_core.contracts.result import EvaluationResult
 from backtest_core.engine import run_account_backtest_from_orders
 
+from backtest.cnn_adapter.benchmark import benchmark_window
 from backtest.cnn_adapter.ca.corporate_actions import CorporateActionProvider
 from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
 from backtest.cnn_adapter.quantity_rules import QuantityRule, to_core_quantity_rule
-from scripts.research.dynamic_position_study import benchmark_window
 from scripts.research.walkforward_actions import build_execution_calendar
 
 MARKET_BINDING_VERSION = "dated_execution_quantity_v1"

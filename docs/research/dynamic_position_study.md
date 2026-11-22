@@ -1,5 +1,7 @@
 # 动态政策固定十折研究接口
 
+> 历史参考。动态仓位 K3 研究接口已退役。下文描述当时的源码与操作契约，已完成账户的封存结果绑定 `30f6297ec26270107e9728579730051d6425e574`。
+
 政策机制由[动态仓位 Agent Note](../agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)拥有。
 当前源码提供默认关闭的显式研究开关及准备/执行/消费接口。已合main的d90有限工程验收本次实际通过动态93项＋公共22项、默认/双False及Git新H正负例；37文件静态、654选行55项引用同源码信用，均非本次重跑，详见[验收范围与永久证据](../agent/note/implemented/bug-fix/2026-11-15-dynamic-type-boundaries.md#consequences)。原分支94项记录保留原身份，不与本次115项相加。
 历史执行H为`30f6297ec26270107e9728579730051d6425e574`：来源认证、十折context/旧A共享身份及独立输入技术验收已完成，K3:F1/F2/F3实际执行、独立消费及金融ARTIFACT审查均通过，经济1 PASS、2 FAIL，详见[当前三格结果与限制](halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。三格后已停止新账户、后27未授权；不构成十折、邻域稳定性或经济晋级。

@@ -164,28 +164,6 @@ class _IdentityObserver:
         del update
 
 
-class _ResearchFeedbackGuard:
-    """新路径先去重再扇出，避免旧回调把occupancy回退。"""
-
-    def __init__(self, observer):
-        from backtest.cnn_adapter.dynamic_targets import feedback_fingerprint
-
-        self.observer, self.seen, self.sequence = observer, {}, 0
-        self.fingerprint = feedback_fingerprint
-
-    def on_update(self, update):
-        fingerprint = self.fingerprint(update)
-        key = (update.sequence_no, fingerprint)
-        if update.event_id in self.seen:
-            if self.seen[update.event_id] != key:
-                raise ValueError("contradictory research feedback identity")
-            return
-        if update.sequence_no <= self.sequence:
-            raise ValueError("research feedback sequence moved backwards")
-        self.seen[update.event_id], self.sequence = key, update.sequence_no
-        self.observer.on_update(update)
-
-
 def _config_hash(payload: Mapping) -> str:
     """归一化 sha1：键排序 JSON，同输入跨进程稳定."""
     canonical = json.dumps(dict(payload), sort_keys=True, separators=(",", ":"),
@@ -367,8 +345,6 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                         extra_observers: Sequence[object] | None = None,
                         ledger_path: str | Path | None = None,
                         raw_trades_path: str | Path | None = None,
-                        maintain_main_missing_signals: bool = False,
-                        coordinated_terminal: bool = False,
                         ) -> CnnBacktestOutcome:
     """cnn 订单路径端到端：组装 adapter/策略 → core 引擎 → 整段核验 → 打包结果.
 
@@ -413,11 +389,6 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     """
     if not isinstance(initial_capital, (int, float)) or not initial_capital > 0.0:
         raise ValueError(f"initial_capital must be positive, got {initial_capital!r}")
-    for switch in (maintain_main_missing_signals, coordinated_terminal):
-        if type(switch) is not bool:
-            raise TypeError("research maintenance/terminal switches must be bool")
-        if switch and (strategy_factory is None or execution_calendar is None or evaluation_end is None):
-            raise ValueError("research switches require explicit factory, execution calendar and evaluation end")
     adapter = CnnPredictionAdapter(pred_cache, model_name=model_name, checkpoint=checkpoint,
                                    bins_version=bins_version, eval_script_version=eval_script_version,
                                    epoch=epoch)
@@ -541,10 +512,6 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
         built = _resolve_factory_result(strategy_factory(request))
         strategy = built.strategy
         strategy_identity = built.strategy_config_identity
-        if getattr(strategy, "terminal_orders_managed", False) and not coordinated_terminal:
-            raise ValueError("this factory strategy requires coordinated_terminal=True")
-        if getattr(strategy, "requires_main_maintenance", False) and not maintain_main_missing_signals:
-            raise ValueError("this factory strategy requires main missing-signal maintenance")
         default_top_n = target_size if mode == "target" else top_n
         portfolio_top_n = built.portfolio_top_n if built.portfolio_top_n is not None else default_top_n
     elif mode == "target":
@@ -585,14 +552,7 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     terminal_strategy = None
     if terminal_plan is not None:
         validate_terminal_execution(resolved_execution_config, PortfolioConfig(top_n=portfolio_top_n))
-        if coordinated_terminal:
-            bound = extra_observers is not None and any(
-                item is strategy or getattr(item, "strategy", None) is strategy for item in extra_observers)
-            if (strategy_identity is None or not bound or not getattr(strategy, "terminal_orders_managed", False)
-                    or getattr(strategy, "terminal_plan", None) != terminal_plan):
-                raise ValueError("coordinated terminal requires identity, matching plan and exact strategy observer")
-        terminal_strategy = (ExitOnlyStrategy(strategy, terminal_plan, coordinated=True) if coordinated_terminal
-                             else ExitOnlyStrategy(strategy, terminal_plan))
+        terminal_strategy = ExitOnlyStrategy(strategy, terminal_plan)
         strategy = terminal_strategy
     action_hook = (
         (lambda day: corporate_action_provider.account_operations_for_day(
@@ -603,16 +563,7 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     ledger = ExecutionLedgerObserver(ledger_path) if ledger_path is not None else None
     observer = _assemble_observer(occupancy, extra_observers, ledger,
                                   need_identities=raw_trades_path is not None)
-    if coordinated_terminal:
-        observer = _ResearchFeedbackGuard(observer)
     maintenance = terminal_plan.buffer_dates if terminal_plan is not None else ()
-    if maintain_main_missing_signals:
-        if terminal_plan is None:
-            raise ValueError("main maintenance requires an explicit terminal plan")
-        signal_set = set(signal_days)
-        maintenance = tuple(sorted(set(maintenance) | {
-            day for day in execution_days if signal_days[0] <= day <= terminal_plan.evaluation_date
-            and day not in signal_set}))
     try:
         result = run_account_backtest_from_orders(
             dates=execution_days, execution_calendar=execution_days, signal_dates=signal_days,
@@ -717,10 +668,6 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
         cost_payload["strategy_factory"] = _resolver_identity(strategy_factory)
     if strategy_identity is not None:
         cost_payload["strategy_config_identity"] = strategy_identity
-    if maintain_main_missing_signals:
-        cost_payload["maintain_main_missing_signals"] = True
-    if coordinated_terminal:
-        cost_payload["coordinated_terminal"] = True
     # 板块上限同理：仅实际启用时进哈希，默认 None 保持旧 config_hash 逐位不变。
     if board_cap is not None:
         cost_payload["board_cap"] = {"prefix": board_prefix, "cap": int(board_cap)}
@@ -759,10 +706,6 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     provenance.update(tax_metadata)
     if strategy_identity is not None:
         provenance["strategy_config_identity"] = json.dumps(strategy_identity, sort_keys=True, allow_nan=False)
-    if maintain_main_missing_signals:
-        provenance["maintain_main_missing_signals"] = "true"
-    if coordinated_terminal:
-        provenance["coordinated_terminal"] = "true"
     provenance.update(_label_quality_metadata(pred_cache))
     merged = {**dict(result.provenance), **provenance}
     manifest = RunManifest(schema_version=SCHEMA_VERSION, engine_version=backtest_core.__version__,
