@@ -1,5 +1,7 @@
 # AGENTS.md
 
+项目目标、基线策略及最新证据见 [策略现状](README.md#策略现状)。本页记录运行与开发契约。
+
 > relative 分组归一化为默认链路（`train.py` 唯一入口，`NORMALIZE=relative` 见 `config/defaults.py` `_BASE_CONFIG`）。旧 NPZ/inference/grouped 已在 `e69a47b` 删除。
 
 ## Commands

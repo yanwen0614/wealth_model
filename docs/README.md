@@ -1,26 +1,8 @@
 # docs/ 文档索引与阅读顺序
 
-**本文件是文档导航的唯一入口。** 找东西先看这里，不要凭印象在目录里翻。
-
-**本版本包含因果边界probe、真实选行工具、股息税务foundation、归档reader及默认关闭的动态研究开关。** 已合main的 `d90cf0d` 获有限工程验收：本次实际动态93项、公共22项均0F/0E/0S，默认开关与显式双False一致，真实core及旧blob parity、Git新H正负例通过，见[永久验收回执](/D:/code/cnn_evidence/clean_d90cf0d_115_attempt0001_20261115/PRESERVATION.json)。37文件type 0E/0W、compile与ruff为同raw静态信用；654选行55项为同源码组件信用，均未在本次重跑。工程验收不产生新账户授权。
-
-normal70保留[R5原范围结果](/D:/code/cnn_evidence/integration_98d6a64_qa_r5_attempt0001_20261115/FINAL_SUMMARY.json)：因果9＋税务31＋archive30，70项0F/0E/0S；它与d90的115项属于不同运行身份，不拼成当前全仓测试计数。工程验收不涵盖生产税务接入或策略经济晋级。
-
-股息税务账本[foundation源码](../backtest/cnn_adapter/tax_ledger/README.md)保留原验收证据身份。当前 core0.2.3、Calendar 及 CA 工程链提供来源绑定的 V1 纯现金、显式免税资本转增，以及默认关闭的 [TEST_ONLY mixed V2 现金/收入分离](agent/note/implemented/feature/2026-11-19-mixed-ca-income-allocation.md)。真实 mixed 的收入分配规则与配股不在已认证支持域。真实来源、完整 PIT 及实际税后全窗尚未验收，见 [NEXT](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)；formal_actual=false。
-
-有界股息来源读取采用 [validity CTE 物化](agent/note/implemented/bug-fix/2026-11-20-dividend-validity-materialization.md)，固定来源域已完成读取及原引用核对；未决事件、其他 CA 域、税务能力和策略验收仍分开保留。
+项目目标、基线策略、收益范围和正式验收状态集中在根 README。[策略现状](../README.md#策略现状) · [当前实验计划](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划) · [研究脚本](../scripts/research/README.md)
 
 ## 根级文档
-
-cached 现金来源接口见[cached dividend source view](agent/note/implemented/feature/2026-11-20-cached-dividend-source-view.md)：保留原身份/NULL，独立 raw 明示 T=0 才进入窄 cash 域；consumer rowSHA 不作 exporter 或完整性证明。
-
-[原生 dividend 与 fresh-reset 接口](agent/note/implemented/feature/2026-11-20-native-dividend-fresh-reset.md)限定七方法合成验证通过，未获得正式账户/经济验收信用。
-
-F3 的有界训练采用显式 pretax 口径，保留真实公司行动与交易费用，个人股息所得税未计算；执行口径见[pretax 训练决策](agent/note/implemented/process/2026-11-20-f3-pretax-training-priority.md)，活动 attempt 以其独立 GO、消费与终局回执为准。该口径不构成真实税后目标验收。
-
-F3 [税后验证入口](../scripts/research/portfolio_f3_validation.py)读取训练交付的 A/B/C 完整策略，在同一半年市场、日历及沪深300基准上评估 12 个独立账户。验证仅评估固定策略。期末正数现金股息权益未与实际应收对账，或税额无法核定时，对应账户不发布收益和超额分数。真实验证和测试尚未执行。
-
-F3 私有执行包的普通限价状态使用[具来源的历史板别与日期规则绑定](agent/note/implemented/process/2026-11-20-f3-dated-price-rule-binding.md)；域外或未证的特殊状态保持 UNKNOWN，不通过删除股票或放宽执行守卫处理。
 
 | 文件 | 作用 | 维护状态 |
 |---|---|---|
@@ -31,19 +13,13 @@ F3 私有执行包的普通限价状态使用[具来源的历史板别与日期�
 
 ## `docs/research/` — 研究结论
 
-学习型仓位动作的工程与验收范围见[当前实验计划](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)。F3 训练 0017 完成 A 臂更新并保存策略，B 臂更新超时。全候选测试中 A 收益 −15.04%，沪深300 −14.35%。该回放使用存在财务前视的旧输入，股息按税前处理。半年滚动账面通过 6/10，正式税后验收仍待完成。[0017 结论](archive/f3_0017_full_candidate.md)
-
 真实训练选行工具及其F1当前固定样本核查已获有限独立产物验收；源码、永久证据与范围见[选行决策与证据](agent/note/implemented/testing/2026-11-15-real-selection-audit.md)。training 511行/301窗口、validation 539行/329窗口均匹配；历史训练源绑定、十折完整选行、整体PIT与逐位重训仍未获认证。
 
 band10四臂的单折泛化、固定十折计划及只读40格汇总见[逐折执行决策](agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
 
-固定政策的[当前结果索引](research/halfyear_four_arm_band10_results_20261114.md)分别列producer、逐折独审、29d金融归档消费及390组合验证。真实F1/full40金融proof已完成，独立FINANCIAL_ARTIFACT_REVIEW PASS；经济通过A/B各6/10、C/D各5/10，均未达8/10。产物审查未独立重算40账户，归档完整性不等于策略收益达标；正式税后、PIT、40格归零/稳定性、carry及场景边界仍保留。
-
 动态仓位 K3 研究已退役。[政策设计](agent/note/implemented/feature/2026-11-14-dynamic-position-management.md)与[固定十折接口](research/dynamic_position_study.md)供历史查阅。历史审批、输入验收与 K3 的 F1/F2/F3 执行和独立消费均绑定 `30f6297`。三格的金融 ARTIFACT 审查均通过，经济结果为 1 PASS、2 FAIL，其余 27 格未执行。详见[三格结果](research/halfyear_four_arm_band10_results_20261114.md#动态k3前缀的当前结果)。
 
 D0 旧分批研究已退役。主参数在八折中有五折通过历史账面门槛，邻域最大极差 15.87 个百分点，档位排序相关性未达门槛。当前半年退化门使用成交驱动的 `batched_v2`。[D0 分批结果 §3](research/walkforward_validation_20261102.md) · [半年退化门](research/halfyear_gate1_f1_20261113.md)
-
-双弱退出消融在三折配对观察后结束，C 通过 1/3，T 通过 2/3。T 在 F3 的收益为 −10.67%，其余 14 个计划格未运行。专用实现已退出当前研究入口。[双弱退出结论](archive/double_weak_exit_prefix.md)
 
 half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026-11-13-halfyear-seed-study.md)：
 固定三 seed 与十折，计划与集成工具可用，研究任务未执行，多父账户消费门尚未完成。
@@ -54,12 +30,12 @@ half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026
 
 | 文件 | 内容 |
 |---|---|
-| `FINAL_STATUS_20261108.md` | **当前项目状态的单一入口**：验收目标逐条对照、§5 十条判据当前值、已尝试且未晋级的策略变体清单、关键诊断数据事实、未修复缺陷、研究局限与产物索引；不重跑实验、不复述历史过程 |
-| `walkforward_v2_results_20261110.md` | **v2 十折完整日历回测结果（backtest-core 0.1.3）**：**账面代理口径**联合通过 6/10，未达预注册 8/10（F3/F6 收益为负，F8/F10 跑输基准）；#2/#4 已确认不满足（分母与阈值明确、已复算），#5/#6 满足（账面超额），**#1 税后与 #3 并集口径未测量**，#7–#10 待测；0.1.2 vs 0.1.3 仅 `backtest.json` 全字段层可比（F1–F9 字节相同、F10 新增），逐日 NAV 与逐笔成交未落盘；F1 未桥接残差 −1,152.89 未归因。**§9（2026-11-11 补充）**登记后续实验数值：18 点网格（134/180）、网格 1（换 seed）3/6（`stable_same_sign=0`）、第一门 F10 单折 PASS、E 组三份诊断、beta 诊断 H1 不成立；**不改变 §1–§8 任何判定**（含 §8.2 训练协议与 objective 的差距） |
-| [walkforward_v2_halfyear_results_20261112.md](research/walkforward_v2_halfyear_results_20261112.md) | **v2 折集 × half_year 十折结果**：训练窗逐折恰半年；账面代理联合 **6/10**（未达 8/10），退市股归零 **5/10**。七点 `{590,595,598,600,602,605,610}` 已测：#7 带内同号 8/10、不满足（F3/F10 不同号）；#8 = −0.066005、不满足；#9 最大极差 9.4503pp、满足。#3 十折 ledger 三 scope 的**观测状态**并集峰值 10、超限 0，完整覆盖未证；数据源 PIT 仍有边界。#1 真实税后资金预算与 #10 正式因果性宣告未关闭；其余判据、证据归档与覆盖限制见报告 §2、§4.5、§5，不把代理结果作正式验收通过 |
+| [FINAL_STATUS_20261108.md](research/FINAL_STATUS_20261108.md) | 2026-11-08 至 11-12 的历史状态快照，含验收判据、失败变体与证据索引 |
+| [多年扩展训练结果](research/walkforward_v2_results_20261110.md) | v2 十折账面回测与五年跨折连续账户，含估值限制和基准对齐 |
+| [半年滚动结果](research/walkforward_v2_halfyear_results_20261112.md) | 固定排名带基线的逐折收益、归零敏感性、七点稳定性和占用覆盖 |
 | [halfyear_gate1_f1_20261113.md](research/halfyear_gate1_f1_20261113.md) | **固定 F1/v2/half_year 退化门**：源执行 `6dbdf52`，A target vs A_deg/band10，child 0、PASS/COMPLETE；G-A 完成 1 折，118 日 NAV 位级及逐笔/意图一致，三 scope 峰值 10；归档与独立核验已完成。B/C/D、band100 和其他折不在覆盖内，不改变十折 6/10、归零 5/10或正式税后/PIT 门禁 |
 | [halfyear_four_arm_f1_band10_20261114.md](research/halfyear_four_arm_f1_band10_20261114.md) | **固定F1/band10开发四臂**：执行c5bb8e3、真实child19752/exit0；A/B/C/D完整披露，年化超额+22.309410/+22.546810/+19.979114/−14.752187pp，D经济#2 FAIL。独立runtime QG核验65载荷及136,933项断言；三scope观测峰10、超限0。G-C未观测、band100/其他折/carry/稳定性/归零/正式税后/PIT仍未由本次关闭；整体6/10、归零5/10不变 |
-| [halfyear_four_arm_band10_results_20261114.md](research/halfyear_four_arm_band10_results_20261114.md) | **固定四臂40格金融产物验收完成**：29d真实full40 child22472/exit0、40/40与19archives，独立产物审查PASS；A/B各6/10、C/D各5/10，经济均未达8/10。390另通过70项正常父包定向组合回归，不改写29d金融运行H。F8 stale、40格归零NOT_COMPUTED、稳定性/carry/PIT及F9 complete/unknown/null边界保留；旧失败不抹。分母10、pretax、formal_actual=false |
+| [固定分批对照结果](research/halfyear_four_arm_band10_results_20261114.md) | 四套固定政策的 40 格逐折账面结果、执行身份与独立产物审查 |
 | `beta_labelmode_diag_prereg_20261110.md` | **低 beta 假设诊断预注册（label_mode: excess → absolute）**：事后选折（F3/F8/F10）的开发期诊断，非干净 OOS；H1 充要条件（F8/F10 `Δexcess` 均 >0 且均转正、F3 让出 ≤3.0pp）与 H0 对立假设；判定只用 `primary.target`，rolling 仅辅助；先复现 A 组（excess）与 v2 逐位一致，再跑 B 组；与 `walkforward_prereg_v2_20261109.md` 相互独立且不改其结论 |
 | `beta_labelmode_diag_results_20261111.md` | **低 beta 诊断结果：H1 不成立**：`Δexcess` F3 −3.32pp / F8 −43.12pp / F10 +30.53pp，F8/F10 超额均未转正 → 联合通过 A 0/3、B 0/3（联合门 = 年化≥0 且超额>0；n=3，禁止拼成 x/10）；A 组基线复现全部 0 ULP（年化/超额/逐 epoch/preds SHA256），B 组 preds 全不同证明处理生效；**机制未验证**：无逐日 NAV，处理效应在 F10 为正、F8 为负方向不一致，不得写「学到市场方向」或「beta 是根因」；gitignored 产物已归档至 `D:\code\cnn_evidence\beta_diag_20261111\` |
 | [NEXT_EXPERIMENT_PLAN.md](research/NEXT_EXPERIMENT_PLAN.md) | **当前范围与原 D0 设计**：学习型仓位动作、0017 开发结论、财务 PIT 重建与正式税后验收范围。含固定四臂、LGDW 和动态 K3 的研究边界 |
@@ -81,14 +57,14 @@ half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026
 | [e_residual_feasibility_20261111.md](research/e_residual_feasibility_20261111.md) | **E组前置可行性记录**：修复后TOT_SHARE日级known口径与生产9,753,626行一致（差异0），只属单字段/日级证据，不解除完整源PIT或盘中可得性；原probe脚本/JSON已丢失、未归档。B1协变量口径、B3缓存起点与B4折集阻塞按报告范围保留，不能把信号层诊断当新账户矩阵完成 |
 | `e_residual_signal_diagnostic_20261111.md` | **E2（规模+流动性残差化）信号层预诊断**：同一份 v2 十折预测，只换排序键。**描述性负向**：IC 折均 0.0885 → 0.0529（当日 `amount`）/ 0.0653（20 日中位数），10 折里 9 折低于 B0（唯一例外 F3：ΔIC +0.0105 / +0.0169）；top-10 超额折均 −0.78pp / −0.93pp（折级 6/10 与 5/10 为正）；候选替换日均 J=0.1909（平均交集 2.90 / 替换 7.10 只）。不含统计检验与机制结论，据此**暂缓 E2 账户层回测**；**未评估账户层**（持仓约束/现金/费用/退出规则） |
 | `e1_defensive_filter_signal_diagnostic_20261111.md` | **E1（UD 防御买入集合过滤）信号层诊断**：排序键不变、只收窄新买入可选集合。结论**「无差异/混合」**：UD 子集 IC 折均 0.0842 vs U0 全集 0.0885（Δ −0.0043、3/10 折为正、日级 46.2% 为正）；top-10 超额折均 −0.28pp、日中位 0.00pp、3/10 折为正；J 折均 0.685（交集 7.59 / 替换 2.41 只）。**过滤方向与防御预期相反**：被 UD 排除的股票 `true_ret` 折均 +0.591pp 高于保留 −0.157pp（9/10 折同向，全池均值口径，非选股增量）；**账户层未评估**，E1 未晋级 |
-| `EXPERIMENTS_OVERVIEW.md` | **全部实验与尝试的单一入口**：四代数据演进（3 个真泄漏修复）、10 折滚动验证、5 类策略族结果、Null B 置换检验、§5 判据、亏损归因、8 条已证伪清单、文件索引 |
+| [EXPERIMENTS_OVERVIEW.md](research/EXPERIMENTS_OVERVIEW.md) | 2026-10-09 至 11-04 的历史实验总览，主要为早期 D0 八折代理口径 |
 | `walkforward_review_20261104.md` | **当前滚动实验结果与独立审查**：区分F60/PIT/T1，T1主参数6/8、稳定性未通过、F7训练证据缺口、实际策略置换与协议偏差 |
 | `f1_execution_attribution_20261106.md` | **F1 单折执行路径归因**：固定同一份预测，A/B/C（+D/E/H 正交格）分离价格基准/费用/清算三轴；结论 F1 的 10.34pp 超额变化来自模型/数据（+19.04pp），执行链是 −8.69pp 拖累；价格轴差异全部来自整手/`zero_lot` 而非复权会计 |
 | `walkforward_evidence_20261104.md` | 对应会话的完整执行脉络、三轮数据/产物绝对路径、结果字段索引与未完成项（核查截至2026-11-04） |
 | `final_delivery_20261030.md` | 策略探索最终交付说明：三年研究全部结论、有效性矩阵、数据边界、联合目标验收状态 |
-| `review_20261030/00-必读/五个问题白话回答.md` | 五问白话版：①试了哪些路 ②当前有什么 ③能不能复现 ④卡在哪 ⑤下一步（原三天汇报已并入） |
+| [五个问题白话回答](research/review_20261030/00-必读/五个问题白话回答.md) | 2026-10-30 的历史交接，含 W2 机械回放及当时的证据与下一步 |
 
-### 当前活跃的五条线
+### 滚动协议与审计
 
 | 文件 | 内容 |
 |---|---|
@@ -188,6 +164,7 @@ CA 整合树的可审代码与材料索引；"已永久丢失"一节写于 18 �
 
 - [F3 0017 全候选回放](archive/f3_0017_full_candidate.md)记录 A/C 的收益、成交和占用峰值，以及财务前视和税务覆盖边界。
 - [F3 七股价量实验](archive/f3_seven_stock_learned_actions.md)记录独立七股实验的三臂结果和价格损益归因。
+- [双弱退出消融](archive/double_weak_exit_prefix.md)记录三折配对结果和停止范围。
 
 ## `docs/agent/` — 任务执行记录
 
@@ -240,8 +217,6 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 |---|---|
 | `issue/20260908_rolling-normalization-export/issue.md` | CNN rolling 归一化实验与后续回迁 quant 的 P1 问题记录：背景、当前 Dataset 内 per-code/frozen 归一化差异、导出 pipeline 待解问题 |
 
-当前状态的**单一入口**仍是 `research/FINAL_STATUS_20261108.md`；交接文档只承载「下一个人需要知道什么」。
-
 ### 历史任务记录
 
 历史任务目录（`task/YYYYMMDD_HHMM_<名称>/`，含 `PLAN.md` / `REVIEW_CHECKLIST.md` / `HARNESS_PROGRESS.md`）已于 2026-10-31 精简：已完结的过程记录全部删除，独有结论集中到 `task/agent_task_conclusions.md`（E0–E5 对照、费用模型与退出规则、强买门槛、换手/行业归因、checkpoint NumPy 兼容）。过程细节可查 git 历史。
@@ -256,17 +231,13 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 
 ## 阅读顺序建议
 
-**想知道「项目现在到哪一步」** → `docs/research/FINAL_STATUS_20261108.md`（**当前状态的单一入口**：验收目标逐条对照、§5 判据当前值、已尝试且未晋级的变体、未修复缺陷与研究局限）
-
-**新人第一次接触** → 根[README](../README.md)与[AGENTS](../AGENTS.md) → [NEXT当前优先级](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)；`README_TRAINING_CHAIN.md`及`final_delivery_20261030.md`仅作各自历史窗口的参照。
+**新人第一次接触** → [策略现状](../README.md#策略现状) → [当前实验计划](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)
 
 **准备做新实验** → `docs/research/review_20261030/00-必读/下一次实验必读.md`（强制）
 
 **查某条研究为什么失败 / 为什么没达标** → 先看 `docs/research/FINAL_STATUS_20261108.md` §3（已尝试且未晋级的策略变体）与 §2（§5 判据当前值）；需要更细的机制解释再看 `d0_f56_rootcause_20261107.md`（F5/F6）、`e_group_results_20261107.md`（E 组）、`par_value_filter_20261108.md`（PV）
 
 **查某个结论能不能复现** → `docs/research/review_20261030/00-必读/五个问题白话回答.md` 第 8 节 + `20-专项审计/fill_gap_analysis_20261030.md`
-
-**要知道下一步做什么** → `docs/research/review_20261030/00-必读/五个问题白话回答.md` 第 10~11 节
 
 ## 已知的文档债务
 
