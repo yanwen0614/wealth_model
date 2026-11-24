@@ -115,6 +115,8 @@ G 组固定裁剪区间由 `data/scaler.py` 的 `G9_RAW_CLIP` 定义。rolling `
 
 ## 5. 实现映射
 
+- **截面特征拼接**：`data.reader` 调用 [data.cs_mkt](../data/cs_mkt.py) 的 `append_cross_sectional_features`，填充非有限值后按 `cs_*`、`mkt_*` 的顺序附加到归一化结果。监督建窗与无标签窗口共用此路径。
+
 - 配置：`data/dataset.py` `ParquetDataConfig.normalize` 默认 `"relative"`（`config/defaults.py` `_BASE_CONFIG` 的 `NORMALIZE="relative"`；另支持 `per_code`/`rolling`），`per_code_add_mask=True`；默认 `feature_cols` 为 `data/schema.py` 批准 **52 列** `APPROVED_RAW_FEATURES`（`default_feature_cols(normalize)`），输出末尾追加 1 个 `g9_observed_mask`。
 - 规则注册：`data/scaler.py` `ColumnRule` dataclass + `COLUMN_RULES`（由 `data/schema.py` `FEATURE_GROUPS` 生成，共 52 列），`column_rule(col)` 与 `data/schema.py column_group(col)` 对未知列 raise；命名常量 `ASINH_CLIP=5.0`、`P_CLIP=(-5,5)`、`N_CLIP=(0,1)`、`AMIHUD_SCALE=1e12`、`RELATIVE_DENOMINATOR="close"`、`G9_RAW_CLIP`。
 - Scaler 两实现：

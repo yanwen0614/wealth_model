@@ -1077,10 +1077,21 @@ def run_backtest(*, folds: list[str] | None = None,
     roots = resolve_roots(protocol, infer_root=preds_root)
     preds_root = roots["infer"]
     target_root = backtest_root(with_st_filter, out_root or roots["backtest"])
-    _assert_not_d0(target_root)
+    return _run_fold_backtests(
+        selected, protocol, preds_root, target_root, dry_run=dry_run,
+        extra_args=["--st-filter"] if with_st_filter else [],
+    )
+
+
+def _run_fold_backtests(
+    folds: list[str], protocol: str, preds_root: Path, out_root: Path,
+    *, extra_args: list[str], dry_run: bool,
+) -> list[str]:
+    """Validate reused results or dispatch a backtest for each selected fold."""
+    _assert_not_d0(out_root)
     done: list[str] = []
-    for fold_name in selected:
-        result_path = target_root / fold_name / "backtest.json"
+    for fold_name in folds:
+        result_path = out_root / fold_name / "backtest.json"
         if result_path.is_file():
             # 跳过分支：backtest.json 的 train_protocol 是 CLI 自描述，需用其
             # fold 窗口（可核内容）交叉验证；不一致或无法溯源即拒绝复用。
@@ -1095,10 +1106,9 @@ def run_backtest(*, folds: list[str] | None = None,
             sys.executable, "-m", "scripts.research.walkforward_eval",
             "--fold-set", "v2", "--train_protocol", protocol,
             "--fold", fold_name, "--backtest",
-            "--preds", str(preds), "--out-root", str(target_root),
+            "--preds", str(preds), "--out-root", str(out_root),
+            *extra_args,
         ]
-        if with_st_filter:
-            cmd.append("--st-filter")
         run_command(cmd, dry_run=dry_run)
         done.append(fold_name)
     return done
@@ -1296,32 +1306,14 @@ def run_neighborhood(*, folds: list[str] | None = None,
     protocol = _check_protocol(train_protocol)
     selected = _resolve_folds(folds)
     roots = resolve_roots(protocol, infer_root=preds_root, neighborhood_root=out_root)
-    preds_root = roots["infer"]
-    out_root = roots["neighborhood"]
-    _assert_not_d0(out_root)
-    done: list[str] = []
-    for fold_name in selected:
-        result_path = out_root / fold_name / "backtest.json"
-        if result_path.is_file():
-            assert_fold_artifact_protocol(result_path, protocol, fold_set="v2")
-            print(f"[{fold_name}] 邻域已完成，跳过", flush=True)
-            done.append(fold_name)
-            continue
-        preds = preds_root / fold_name / "preds.npz"
-        if not preds.is_file() and not dry_run:
-            raise FileNotFoundError(f"[{fold_name}] 缺完整日历 preds：{preds}")
-        cmd: list[str | Path] = [
-            sys.executable, "-m", "scripts.research.walkforward_eval",
-            "--fold-set", "v2", "--train_protocol", protocol,
-            "--fold", fold_name, "--backtest",
-            "--preds", str(preds), "--out-root", str(out_root),
+    return _run_fold_backtests(
+        selected, protocol, roots["infer"], roots["neighborhood"], dry_run=dry_run,
+        extra_args=[
             "--thresholds", *[str(value) for value in NEIGHBORHOOD_THRESHOLDS],
             "--neighborhood-band", str(NEIGHBORHOOD_BAND),
             "--primary-threshold", str(NEIGHBORHOOD_PRIMARY),
-        ]
-        run_command(cmd, dry_run=dry_run)
-        done.append(fold_name)
-    return done
+        ],
+    )
 
 
 # --------------------------------------------------------------------------- #

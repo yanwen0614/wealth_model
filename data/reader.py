@@ -29,7 +29,7 @@ from data.cached_dataset import (
     cache_key as _cache_key_for,
 )
 from data.cs_mkt import (
-    CS_RANK_FILL,
+    append_cross_sectional_features,
     compute_cross_sectional_rank,
     compute_market_factors,
     resolve_cs_rank_features,
@@ -40,7 +40,7 @@ from data.feature_cache import FeatureCache, resolve_cache_root
 from data.labels import _future_ret_open_open
 from data.rolling_scaler import RollingNormalizationConfig, RollingNormalizer
 from data.scaler import PerCodeGroupedScaler, RelativeScaler
-from data.schema import MKT_FACTOR_NEUTRAL, _default_feature_cols
+from data.schema import _default_feature_cols
 
 
 def resolve_feature_cols(pf: pq.ParquetFile, cfg: Any) -> tuple[list[str], list[str]]:
@@ -634,16 +634,7 @@ def transform_relative_group(code: str, group: pd.DataFrame, feature_cols: list[
     feat = group[feature_cols].values.astype(np.float64)
     close = group["close"].values.astype(np.float64)
     feat = scaler.transform_code(code, feat, feature_cols, close)
-    if cs_rank_cols:
-        cs_feat = np.nan_to_num(group[cs_rank_cols].values.astype(np.float64),
-                                nan=CS_RANK_FILL, posinf=CS_RANK_FILL, neginf=CS_RANK_FILL)
-        feat = np.concatenate([feat, cs_feat], axis=1)
-    if mkt_factor_cols:
-        raw_mkt = group[mkt_factor_cols].values.astype(np.float64)
-        fills = np.array([MKT_FACTOR_NEUTRAL[column] for column in mkt_factor_cols], dtype=np.float64)
-        bad = ~np.isfinite(raw_mkt)
-        raw_mkt[bad] = np.take(fills, np.broadcast_to(np.arange(len(fills)), bad.shape)[bad])
-        feat = np.concatenate([feat, raw_mkt], axis=1)
+    feat = append_cross_sectional_features(feat, group, cs_rank_cols, mkt_factor_cols)
     return feat.astype(np.float32)
 
 
@@ -680,23 +671,6 @@ def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[st
         feat = group[feature_cols].values.astype(np.float64)  # 先 float64 便于处理 NaN
         close = group["close"].values.astype(np.float64)
         open_arr = group["open"].values.astype(np.float64)
-        # cs rank 提取为独立旁路矩阵：不进入 scaler/COLUMN_RULES，缺失填 neutral。
-        cs_feat = None
-        if dataset.cs_rank_cols and cfg.normalize != "relative":
-            cs_feat = np.nan_to_num(
-                group[dataset.cs_rank_cols].values.astype(np.float64),
-                nan=CS_RANK_FILL, posinf=CS_RANK_FILL, neginf=CS_RANK_FILL,
-            )
-        # 市场因子提取为独立旁路矩阵：不进入 scaler，缺失按 MKT_FACTOR_NEUTRAL 逐列填充。
-        mkt_feat = None
-        if dataset.mkt_factor_cols and cfg.normalize != "relative":
-            raw_mkt = group[dataset.mkt_factor_cols].values.astype(np.float64)
-            fills = np.array([MKT_FACTOR_NEUTRAL[column] for column in dataset.mkt_factor_cols],
-                             dtype=np.float64)
-            bad = ~np.isfinite(raw_mkt)
-            raw_mkt[bad] = np.take(fills, np.broadcast_to(np.arange(len(fills)), bad.shape)[bad])
-            mkt_feat = raw_mkt
-
         # NaN 填充 + 归一化（per_code / relative 按 code 独立）
         if cfg.normalize == "per_code":
             # per-code：需传入 close 供 P 组 relative
@@ -722,11 +696,10 @@ def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[st
         else:
             feat = dataset._preprocess_features(feat, feature_cols)
 
-        # cs/mkt 输出列顺序 = 归一化输出（含 mask）后先 cs 后 mkt，与 feature_cols_out 一致。
-        if cs_feat is not None:
-            feat = np.concatenate([feat, cs_feat], axis=1)
-        if mkt_feat is not None:
-            feat = np.concatenate([feat, mkt_feat], axis=1)
+        if cfg.normalize != "relative":
+            feat = append_cross_sectional_features(
+                feat, group, dataset.cs_rank_cols, dataset.mkt_factor_cols,
+            )
 
         # context 保留为窗口 warmup 输入：group/feat/close/open_arr 保留全部行（context 在先），
         # 用 is_context 保证标签日恒为非 context 的真实交易日。

@@ -184,10 +184,7 @@ summary索引为 `{plan: <plan.json>, references: {"F2:B": {root: <generation>, 
   两套协议判据阈值同为 8/10、#7 用显式阈值局部带、#8 用留一法且要求 10 折齐备。
 - 两套协议的指标**不可混用、不可换算**；除同 test 窗配对比较外不得混列一张对比表。
 
-> **`walkforward_continuous.py` 无 `--fold-set`**：其 `fold_slices` 标签与 `benchmark_declared_span`
-> 恒为 **D0 折表口径**（D0-F1…D0-F8 ≈ v2 的 F3…F10；声明窗 2021-10-01~2025-09-30）。
-> 跑 v2 连续账户时 `v2_pipeline.py` 会在产物里写 `fold_set_caveat` 并在 stdout 告警；
-> **v2 的基准只能引用 `benchmark_strategy_span`（与策略同起止），不可用 `benchmark_declared_span`**。
+`walkforward_continuous.py` 支持 `--fold-set {d0,v2}`，直接运行默认取 D0。`v2_pipeline continuous` 显式选择 v2，并核验十折及其声明窗覆盖。v2 编排的 `backtest` 与 `neighborhood` 共用逐折输入与产物身份校验，两者使用各自的参数与输出目录。[编排实现](v2_pipeline.py) · [连续账户入口](walkforward_continuous.py)
 
 ## 历史 D0 完整日历复现
 
