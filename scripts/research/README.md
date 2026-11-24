@@ -23,14 +23,17 @@ uv run --project . python -m scripts.research.walkforward_eval --fold-set v2 --t
 
 ## half_year 多 seed 准备
 
-`halfyear_seed_study` 仅提供 `plan` 和 `ensemble`，不会启动训练、推理或账户回测。
-输出根限于本 checkout 的 `tmp/halfyear_seed_study` 子树，generation 必须是全新简单名称。
-调用方只消费含 `COMPLETE.json` 的完整 generation。
+`halfyear_seed_study` 的 `plan` 生成计划，`ensemble` 将三份既有预测等权汇总。两者均不启动训练、推理或账户。现有回测入口拒绝 `kind=seed_ensemble`，生成预测后仍不能用该入口回测集成策略。
+
+输入是研究清单或三父预测清单。输出在 `tmp/halfyear_seed_study/<generation>/`，使用新名称，只读取含 `COMPLETE.json` 的完整产物。
 
 ```powershell
 python -m scripts.research.halfyear_seed_study plan --snapshot <40位H> --input-manifest tmp/input.json --generation study1
 python -m scripts.research.halfyear_seed_study ensemble --parents-manifest tmp/parents.json --generation ensemble-f1
 ```
+
+<details>
+<summary>清单字段与产物身份</summary>
 
 `input.json` 是独立 study 输入声明，至少有 `parquet` 路径。旧 SHA 应标 `reused`；
 工具对声明文件的 SHA 不代表对源 parquet 的新鲜验证。计划固定 30 train、30 infer、
@@ -53,7 +56,9 @@ F80 列序与 centers 来自 config，不要求旧 meta 存在这些顶层键。
 主档模型锁定 256/8/4/128、kernels[1,3,5,7,10]、dropout0.3 和所有相关 head/task/loss
 开关；逐父与冻结配置比较，未知科学配置键也拒绝。实际完整字段见产物 `science.payload`。
 集成产物 `kind=seed_ensemble`，完整保留三父路径、哈希、seed、等权及键集哈希，
-不提供单 checkpoint 字段。旧协议 consumer 会明确拒绝该类型，尚不能执行 ensemble eval。
+不提供单 checkpoint 字段。
+
+</details>
 
 `walkforward_eval --backtest --target-only` 仅调用 target100/sell500 一次，
 默认关闭；输出 `evaluation_scope=target_primary_only` 和缺失覆盖列表。
@@ -67,10 +72,9 @@ F80 列序与 centers 来自 config，不要求旧 meta 存在这些顶层键。
 既有 G-A 的1折PASS只覆盖F1；结果与范围见[单折报告](../../docs/research/halfyear_gate1_f1_20261113.md)，
 角色定义见[开发协议](../../docs/agent/note/proposed/feature/2026-11-13-batched-four-arm-dev-protocol.md)和[实现身份](../../docs/agent/note/proposed/feature/2026-11-13-batched-implementation-identity.md)。
 
-默认 dry-run，仅校验 schema/路径/字节身份，不运行账户。Python CLI 仅允许
-`--fold F1..F10 --fold-set v2 --train-protocol half_year`；没有 `--all`、任意 `--out-root` 或 band 参数。
-非F1须绑定 `--study-plan` 的本折generation和完整输入身份，缺失或漂移即拒绝。
-真实执行须显式 `--execute`（PS 为 `-Execute`），并使用全新 generation，不能复用 dry/旧错误目录。
+### 先做 dry-run
+
+退化门的真实运行比较两种策略的净值、成交和意图。默认 dry-run 只校验输入的结构、路径与字节身份。准备完整日历预测及其配套身份文件、用于解析训练产物的源码根、原价行情目录、状态库和指数目录。非 F1 还需该折的 `--study-plan`。将下面的路径替换为本机可读位置，状态库使用绝对盘符路径。
 
 ```powershell
 $tree = (git rev-parse --show-toplevel).Trim()
@@ -84,8 +88,12 @@ $generation = 'f1_gate1_dry_' + [DateTime]::UtcNow.ToString('yyyyMMdd_HHmmss') +
   -IndexDir 'Z:/prd/kline_index/day' -PythonExe "$sourceRepo\.venv\Scripts\python.exe"
 ```
 
-在目标执行树内运行上述例子；`--execute` 必须使用 clean 执行 tree。`SourceRepo` 是相对 checkpoint/训练身份的只读解析根，
-可指向仅带无关 MEMORY/HISTORY 改动的主仓；其改动与执行 tree 的 clean 门分开。已有本地 `.venv` 时 launcher 优先使用它，须确认与指定主环境一致。
+结果见 `tmp/halfyear_gate1/<generation>/verdict.json`。`DRY_RUN_VALIDATED` 表示预检通过，退化一致性须由账户运行验证。错误详情也写入该文件。
+
+<details>
+<summary>真实账户执行的条件与台账</summary>
+
+真实执行须显式传 `--execute`（PowerShell 为 `-Execute`），使用干净的执行树和全新 generation。`SourceRepo` 是 checkpoint 与训练身份的只读解析根，独立于执行树的干净检查。已有本地 `.venv` 时 launcher 优先使用它，须确认与预期环境一致。
 执行固定 CPU/frozen-NPZ/model-inference=false；GPU 查询仅诊断，不写 idle。
 原有三次有效内存采样最小值至少 4 GiB、可读进程信息且无竞争入口、输入身份与锁等门仍有效，无 skip 开关。
 
@@ -94,6 +102,8 @@ consumer access 与 canonical 身份分开；输入 manifest/锁保留物理身�
 真实长任务经 tmux 后台、显式进入执行 tree 并保留退出 pane；stdout/stderr 与 launcher 台账位于
 `<tree>/tmp/halfyear_gate1_launch/<generation>`，账户及比较证据位于 `<tree>/tmp/halfyear_gate1/<generation>`。
 真实 child 退出码只读取 launcher 持有进程对象写出的 `launcher.json`；pane 状态不能替代它。
+
+</details>
 
 ## 滚动验证（walkforward）工具链
 
@@ -107,6 +117,10 @@ F2–F10须提供 `--study-plan`、本折 `--gate1-reference` 及 `--gate1-manif
 
 `four_arm_study.py plan --input <descriptor.json> --generation <new>` 只生成固定计划，
 `summary --input <index.json> --generation <new>` 只读40格证据；均不启动账户，产物仅 `tmp/four_arm_study/<new>`。
+
+<details>
+<summary>四臂计划与汇总的输入字段</summary>
+
 descriptor包含 `study_id/f1_generation/f1_coverage/a_mode/inputs/core/execution_files/source_identity/benchmark`：
 inputs精确F1–F10，每折含fold、seed、完整science、run_settings、training_head及五类artifact的path/SHA；
 source_identity包含共享files与逐折fold_codes/fold_files，core含版本、源码、wheel与依赖指纹。
@@ -120,6 +134,8 @@ summary索引为 `{plan: <plan.json>, references: {"F2:B": {root: <generation>, 
 收益/回撤/换手按core0.1.3主窗NAV与主窗成交重算，并同时核对ResultStore、run及report；buffer快照和成交不混入main指标。
 缺失/失败格不缩分母，全部四臂与逐折差值同时报告，证据完整性和经济判据分开。
 范围、复用约束及真实源清单前提见[逐折执行决策](../../docs/agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
+
+</details>
 
 ### 折集与通用脚本
 

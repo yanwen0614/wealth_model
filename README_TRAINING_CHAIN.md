@@ -1,6 +1,6 @@
 # 训练链路历史快照
 
-> 基于 2026-09-01 01:24 的交付与冒烟记录，含后续口径注记。实际运行以 [AGENTS.md](AGENTS.md#commands) 为准。[输入维度](docs/per_code_normalization_spec.md#输入维度) · [F53 实验范围](docs/per_code_normalization_spec.md#f53-历史实验矩阵与适用范围) · [费用口径](docs/evidence_guide.md#数据交易费用与收益边界)
+> 2026-09-01 的实际冒烟记录在 §3.1–3.2。§2.2、§3.3–3.4 含后补示例。当前默认值与本地 Parquet 用法见[运行指南](AGENTS.md#首次检出)及[输入维度](docs/per_code_normalization_spec.md#输入维度)。
 
 首次检出按[运行指南](AGENTS.md#首次检出)安装、跑最小门。§3.1 的 `train.py --smoke --num_workers 0` 仍是冒烟入口，需有可读的 Parquet，可用 `--parquet` 指定路径。其余示例按历史参数阅读，§4 的旧路径与资源估计对应当时环境。
 
@@ -47,10 +47,7 @@
   - 后补模型示例：`CNNTransformer(featurenum=80, seq_len=60, num_classes=52, cnn_out_channels=128, d_model=256, nhead=8, layers=4)`。实际输入维度由数据集派生。
   - 训练：`AdamW(lr=3e-4, wd=1e-5)` + `EMDLoss(p=2, smooth)` + `CosineWarmup`（warmup 3 epoch → 余弦退火，`training/factory.py` `build_optimizer_scheduler`）
 
-rolling 是 CNN 内的实验模式，不实现 quant exporter。`--rolling_scope e0..e5` 由 `data/rolling_scaler.py` `ROLLING_SCOPE_FEATURES`
-派生：`e0=∅`、`e1/e2=P 组 18 列`、`e3=+volatility_5/10/20`、`e4=+volume_ratio_5/10/amihud`、`e5=+G9 *_raw 6`（滚动列数 0/18/18/21/24/30）；
-入 scope 的 P 列 relative→252 滚动 robust，vol/volume/G 列 rolling winsor，非 scope 列按 `COLUMN_RULES`（R asinh / N clip01 / G fixed_clip）。
-`close` 已解禁进 P 组（relative 分母 `close[t-1]`）。
+Quant 导出脚本负责把行情和因子写入 Parquet。CNN 读取这些列后才应用 rolling，适用列由 `--rolling_scope` 决定，支持该模式的训练和推理共用该规则。[rolling 规则](docs/per_code_normalization_spec.md#51-rolling-实验边界)
 **窗口历史补齐（context）**用切分日前的行构造窗口，标签日仍在验证区间内。**滚动统计量预热**决定观测不足时何时使用训练期回退统计量。两者的上限和适用模式见[实现映射](docs/per_code_normalization_spec.md#5-实现映射)。
 
 ### 2.3 兼容性修复（torch 2.12 + numpy 2.0 + py 3.12）
@@ -87,12 +84,12 @@ uv run --project . python train.py --smoke --num_workers 0
 ### 3.2 日志
 - **日志目录**：`logs/run_20260901_012401/`（含 `config.json`, `training.log`, `best_model.pth 15M`, `training_curve.png`, `confusion_matrix_*`）
 - **数据集**：训练 49491 窗口 / 验证 8408 窗口（20股子集），该记录保留历史实验数字
-- **模型**：该冒烟记录为历史 55 维输入实验；当前默认输入为 `[batch,80,60]`，`--no-cs_rank --no-mkt_factors` 时为 `[batch,53,60]`。模型返回接口见[模型契约](models/cnn_transformer/AGENTS.md)。
+- **模型**：当时实跑 55 维输入。
 - **训练**：194 batch/epoch, ~27s/epoch, `Train Loss 0.0641 Acc 0.0820 Val Loss 0.0600 Acc 0.0985`，`best_model.pth` 已保存并可加载推理
 - **曲线**：`training_curve.png` 已生成
 - **历史标签分布**：当时记录的极端类别占比低于 0.1%。
 
-### 3.3 推理校验
+### 3.3 后补示例：80 维模型形状
 ```bash
 uv run --project . python -c "
 import torch; from models.cnn_transformer.config import ModelConfig; from models.cnn_transformer.model import CNNTransformer

@@ -24,10 +24,10 @@ uv run --project . python -c "import torch, pyarrow; print(torch.cuda.is_availab
 uv run --project . python -m unittest tests.unit.test_ci_gate tests.unit.data.test_identity tests.unit.data.test_transform_kernel tests.unit.training.test_training_preprocessing tests.unit.data.test_dataset_cache
 ```
 
-**3. 做训练冒烟。** 有可读训练 Parquet 后再跑 20 股、1 epoch。自定义数据用 `--parquet`。
+**3. 做训练冒烟。** 准备可读训练 Parquet 后再跑 20 股、1 epoch。Windows 的 `Z:/` 是默认查找位置，可用 `--parquet` 直接指定本地文件。把示例路径换成你的文件。
 
 ```bash
-uv run --project . python train.py --smoke --num_workers 0
+uv run --project . python train.py --smoke --num_workers 0 --parquet "D:/data/train.parquet"
 ```
 
 ### 调试、回归与训练
@@ -97,10 +97,20 @@ uv run ruff check .   # 零告警；规则见 pyproject.toml [tool.ruff.lint] se
 ## Data Contract
 
 - 生产默认单 parquet 为 `train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet`，截至 2026-09-30，12,404,539 行 × 70 列。`DEFAULT_PARQUET` 在 Windows 路径根为 `Z:/dev/train_data_t1_v2/`，其他平台为 `data/test/train_data/`。当前默认文件有已确认的财务公告日前视，重建产物尚未交付。8 月历史文件另列为 `LEGACY_PARQUET_WITH_LOOKAHEAD`。`data/reader.py` 的 `filter_is_trading` 过滤 `is_trading=False` 的行。[数据记录](docs/research/d0_gate_table_20261106.md) · [重建状态](docs/evidence_guide.md#数据交易费用与收益边界)
-- `train.py` 默认 `F=80`，列序和开关组合见[输入维度](docs/per_code_normalization_spec.md#输入维度)。
+- 文件名中的 F60 是导出因子集合的命名。`train.py` 的 `F=80` 是组装后的模型输入列数，含原始特征、共享标记、截面排名和市场因子。[输入维度](docs/per_code_normalization_spec.md#输入维度)
 - 标签 `data/labels.py` `_future_ret_open_open` 实现 `future_ret[t]=open[t+1+horizon]/open[t+1]-1`（horizon=10），`np.digitize(BINS)` 52类，`BINS=linspace(-0.38,0.38,51)`（`config/defaults.py` `DEFAULT_BINS`）。窗口 `[s,s+60)` 取末日 `y`。
 - **窗口历史补齐（context）**用 `start_date` 前的历史行构造首批输入窗口，禁止 context 行成为标签日。**滚动统计量预热**决定 rolling 如何变换数值，有效观测不足 120 个时用本折训练期冻结的回退统计量。[上限与实现](docs/per_code_normalization_spec.md#5-实现映射)
 - `max_windows_per_code` 是每股有效窗口的采样上限，也是缓存键的一部分。训练入口默认 `None`，滚动训练脚本的 CLI 默认 250，各次实验以运行配置为准。[历次取值](docs/evidence_guide.md#每股窗口上限)
+
+### 历史成员选择
+
+默认 `legacy_future_live_v1` 先取区间起始日及其后有可用行的证券，再用这份名单筛选起始日前的历史行。它会影响早期截面排名和市场因子。`past_only_v1` 改用已有历史决定补齐成员，适用于 `relative` 的 60 日按折训练及其匹配的全日历推理。它处理成员选择，财务源数据的时点可得性仍需独立修复。[窗口规则](docs/per_code_normalization_spec.md#5-实现映射)
+
+```bash
+uv run --project . python -m scripts.research.walkforward_train --fold F3 --fold-set v2 --train_protocol half_year --context-membership past_only_v1 --no_cache --out-root logs/f3_past_only --dry-run
+```
+
+预检需要可读 Parquet，可用 `--parquet` 指定。正式训练使用独立输出目录，去掉 `--dry-run`。
 
 ## Normalization
 

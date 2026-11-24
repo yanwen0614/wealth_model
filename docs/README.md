@@ -9,6 +9,7 @@
 | 要做什么 | 从这里开始 |
 |---|---|
 | 了解项目和结果 | [策略现状](../README.md#策略现状) → [半年逐折结果](research/walkforward_v2_halfyear_results_20261112.md) |
+| 查仓位学习结论 | [0017 全候选回放](archive/f3_0017_full_candidate.md) · [独立七股对照](archive/f3_seven_stock_learned_actions.md) · [F3 当前进度](research/NEXT_EXPERIMENT_PLAN.md#v2-f3-已完成到哪里) |
 | 运行或开发 | [运行契约](../AGENTS.md) → [归一化规范](per_code_normalization_spec.md) · [工程总图](ENGINE_MAP_2026.md) |
 | 核查已知实现问题 | [实现差异与已知限制](implementation_issues.md) |
 | 准备新实验 | [当前计划与依赖](research/NEXT_EXPERIMENT_PLAN.md#运行依赖与并行工作) → [脚本入口](../scripts/research/README.md#按任务选择入口) · [验收口径](evidence_guide.md) |
@@ -22,10 +23,10 @@
 
 | 文件 | 作用 | 维护状态 |
 |---|---|---|
-| `AGENTS.md` | 给 AI 代理的项目约定（命令、架构、数据契约、坑） | 活文档，改动前先读 |
-| `README.md` | 项目对外介绍 | 活文档 |
+| [AGENTS.md](../AGENTS.md) | 命令、架构与数据契约 | 当前 |
+| [README.md](../README.md) | 项目目标与策略状态 | 当前 |
 | [训练链路快照](../README_TRAINING_CHAIN.md) | 旧数据路径、命令和冒烟记录 | 历史参照，首次运行见 [AGENTS.md](../AGENTS.md#首次检出) |
-| `docs/AGENTS.md` | 归一化决策留档约定 | 稳定 |
+| [docs/AGENTS.md](AGENTS.md) | 文档维护约定 | 当前 |
 
 ## `docs/research/` — 研究结论
 
@@ -53,11 +54,11 @@ half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026
 
 | 文件 | 内容 |
 |---|---|
-| [FINAL_STATUS_20261108.md](research/FINAL_STATUS_20261108.md) | 2026-11-08 至 11-12 的历史状态快照，含验收判据、失败变体与证据索引 |
+| [历史状态快照](research/FINAL_STATUS_20261108.md) | 2026-11-08 至 11-12 的历史状态与失败变体。[持仓口径](evidence_guide.md#主窗与验收计数) · [数据代际](evidence_guide.md#三代-f60-文件) |
 | [多年扩展训练结果](research/walkforward_v2_results_20261110.md) | v2 十折账面回测与五年跨折连续账户，含估值限制和基准对齐 |
 | [半年 F1 退化门](research/halfyear_gate1_f1_20261113.md) | 单折通过，固定 `target` 与退化配置的逐日净值、成交和意图一致。 |
 | [v2 半年 F1 固定分批](research/halfyear_four_arm_f1_band10_20261114.md) | 2020-10 至 2021-03 测试。四臂依次为固定策略、只分买、只分卖、双侧分批。 |
-| [固定分批对照结果](research/halfyear_four_arm_band10_results_20261114.md) | 四套固定政策的 40 格逐折账面结果、执行身份与独立产物审查 |
+| [固定分批对照导读](evidence_guide.md#固定分批结果导读) | 先看策略差异、账面收益判据与工程审查范围，再读原报告。 |
 | [低 beta 诊断协议](research/beta_labelmode_diag_prereg_20261110.md) | 事后三折对照，预设绝对与超额收益标签的比较条件。 |
 | [低 beta 诊断结果](research/beta_labelmode_diag_results_20261111.md) | 假设未获支持，两种标签均通过 0/3。 |
 | [动态仓位 K3](research/dynamic_position_study.md) | 已退役，保留历史协议和证据索引。 |
@@ -81,8 +82,8 @@ half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026
 | [EXPERIMENTS_OVERVIEW.md](research/EXPERIMENTS_OVERVIEW.md) | 2026-10-09 至 11-04 的历史实验总览，主要为早期 D0 八折代理口径 |
 | [早期 D0 滚动实验审查](research/walkforward_review_20261104.md) | 截至 2026-11-04 的 T1/D0 八折结果、置换和协议偏差 |
 | [D0 F1 执行归因](research/f1_execution_attribution_20261106.md) | 测试窗为 2021-10 至 2022-03。各组改变成交价格、费用或期末清算，采用同一份预测。 |
-| `walkforward_evidence_20261104.md` | 对应会话的完整执行脉络、三轮数据/产物绝对路径、结果字段索引与未完成项（核查截至2026-11-04） |
-| `final_delivery_20261030.md` | 策略探索最终交付说明：三年研究全部结论、有效性矩阵、数据边界、联合目标验收状态 |
+| [早期滚动验证证据索引](research/walkforward_evidence_20261104.md) | 截至 2026-11-04 的三轮数据、结果字段和产物位置。 |
+| [2026-10-30 策略交付](research/final_delivery_20261030.md) | 历史探索结论、数据边界和当时的验收状态。 |
 | [五个问题白话回答](research/review_20261030/00-必读/五个问题白话回答.md) | 2026-10-30 的历史交接，含 W2 机械回放及当时的证据与下一步 |
 
 ### 滚动协议与审计
@@ -99,7 +100,7 @@ half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026
 | [v2 半年因果审计](research/causality_audit_half_year_20261112.md) | 核对半年折切分和窗口身份，源数据与运行时读取另待验证。 |
 | [合成因果边界探针](research/causal_boundary_probe.md) | F80 合成探针通过，范围见报告。 |
 | `neighborhood_validation_20261031.md` | 2025 参数邻域验证实测：`target` 高原全正但单点排名不稳、`rolling` 全负；复现脚本在 `scripts/research/`（数据为旧 F60，仅历史参照） |
-| `data_boundary_20261101.md` | 训练数据可用边界实测（PIT 版）：数据止于 2026-09-30、可算标签日 2026-09-14、F10 test 窗 114/125 交易日、13 个财务列非空率 85–99% |
+| [旧 F60 数据边界](research/data_boundary_20261101.md) | `26c3db036a26` 数据至 2026-08-31，H10 标签至 08-14。[后续两代与引用边界](evidence_guide.md#三代-f60-文件) |
 
 **v2 协议工具链**：全流程编排脚本 `scripts/research/v2_pipeline.py`（子命令 `status` / `select-cap` / `train` / `infer` / `backtest` / `continuous` / `neighborhood` / `summary` / `all`；`select-cap` 只读 F1 val、禁止读 test 窗产物，`summary` 以 10 折邻域齐备为硬门禁）。配套 `scripts/research/walkforward_folds_v2.py`（v2 折定义）、`scripts/research/run_fingerprint.py`（源文件 + 环境指纹快照）、`backtest/cnn_adapter/st_filter.py`（策略层 ST 过滤诊断臂，不进入主档）；四个 walkforward 脚本均支持 `--fold-set {d0,v2}`（默认 `d0`）。工具说明见 `scripts/research/README.md`。
 
@@ -149,7 +150,7 @@ half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026
 | 文件 | 回答 |
 |---|---|
 | [2026-10-30 实验事故与检查清单](research/review_20261030/00-必读/下一次实验必读.md) | 历史交接。现行准备要求见[当前计划与依赖](research/NEXT_EXPERIMENT_PLAN.md#运行依赖与并行工作)。 |
-| `00-必读/五个问题白话回答.md` | 五问的人话版；原始探索报告 q1~q5 已删，结论已完整并入此文件 |
+| [五个问题白话回答](research/review_20261030/00-必读/五个问题白话回答.md) | 2026-10-30 历史交接。 |
 | `20-专项审计/fill_gap_analysis_20261030.md` | 八项不可复现能否补（3 不能 / 5 部分 / 1 推翻原判） |
 | `20-专项审计/quant_source_audit_20261030.md` | quant 源头历史缺口可解性（停牌/上市前/unknown/限价/公司行动/退市） |
 | `20-专项审计/train_data_stock_audit_20261030.md` | 训练数据侧问题股票排查 |
@@ -226,11 +227,11 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 
 | 文件 | 定位 |
 |---|---|
-| `handoff-cnn-experiment-20261031.md` | **开工必读**：三个仓 / 数据资产 / 历史坑 / 红线 / 测试基线 |
-| `handoff-cnn-d0-strategy-20261108.md` | **D0 策略现状与下一步**：验收对照、协议偏离、18 点网格结构、cap 推导、执行机制事实、10 项缺口清单 |
-| `gate1-f10-pending-start-20261111.md` | **第一门真实 F10 重跑的权威执行清单**：资源门三条件（未知一律拒绝）、可照抄的 pwsh 命令全文、产物路径、通过判据、首次执行结果（F10 PASS，2026-11-11 06:45–06:50）与已知限制（只覆盖单折） |
-| `incident-d0-summary-overwrite-20261109.md` | D0 `summary.json` 覆盖事故：原始字节哈希不可复原、重建结果与写保护 |
-| `handoff-cnn-engineering-consolidation-20261030.md`、`handoff-3070-training.md` | 工程整理与 3070 训练环境（历史） |
+| [2026-10-31 实验交接](agent/handoff-cnn-experiment-20261031.md) | 历史仓库、测试与数据记录。[数据引用说明](evidence_guide.md#三代-f60-文件) |
+| [2026-11-08 D0 策略交接](agent/handoff-cnn-d0-strategy-20261108.md) | 历史 D0 评估与缺口。 |
+| [2026-11-11 v2 F10 退化门](agent/gate1-f10-pending-start-20261111.md) | 历史单折执行与一致性结果。 |
+| [D0 汇总文件覆盖事故](agent/incident-d0-summary-overwrite-20261109.md) | 原始字节不可恢复，记录重建与写保护。 |
+| [工程整理交接](agent/handoff-cnn-engineering-consolidation-20261030.md) · [3070 训练交接](agent/handoff-3070-training.md) | 历史环境和工作范围。 |
 
 ### 问题跟踪（`docs/agent/issue/`）
 

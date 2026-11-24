@@ -135,7 +135,7 @@ G 组固定裁剪区间由 `data/scaler.py` 的 `G9_RAW_CLIP` 定义。rolling `
 - 入 scope 的 **P 列**先 relative，再按 `[t-251,t]`（window=252、`min_periods=120`、含当日 t）做 rolling median/IQR robust 并 `clip±5`；入 scope 的 **vol/volume/G 列**做 rolling 1%/99% winsor；**非 scope 列**按 `COLUMN_RULES`（P relative+clip / R asinh / N clip01 / G fixed_clip）。
 - `close` 属于 P 组，relative 分母为 `close[t-1]`。`ROLLING_VERSION="v2_rolling_scope_e0_e5"`、`ROLLING_TRANSFORM_VERSION="rolling_transform_v2"`、`_RollingDatasetState.PAYLOAD_VERSION="v2_rolling_state"`。启用标记且包含至少一个观测源列时，归一化结果追加 `g9_observed_mask`，包括 `e5` 下 G 组列参与滚动变换的情况。
 - `relative`/`per_code` 与 `rolling` 的 mode、version、schema、state、transform digest 和 checkpoint identity 必须隔离，禁止互用。
-- rolling 目前只在 CNN 内实现实验，不实现 quant exporter；quant 回迁仍是未来阶段。
+- Quant 的导出脚本把行情和因子写成训练 Parquet。CNN 在读入 Parquet 后执行 rolling，用于支持该模式的训练和推理。Quant 导出步骤只提供原始输入列。
 
 #### F53 历史实验矩阵与适用范围
 
