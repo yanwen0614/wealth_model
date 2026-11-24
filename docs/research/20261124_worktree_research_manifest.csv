@@ -1,4 +1,4 @@
-"worktree","source_relative_path","destination_relative_path","bytes","sha256","method","classification"
+"worktree","source_relative_path","former_mirror_relative_path","bytes","sha256","method","classification"
 "sol-blend-1124","blend_account.py","tmp/worktree_research_20261124/sol-blend-1124/tmp/blend_account.py","5301","554883d1c27dd8ef7ac2bd0b62a3b4013769c3cf22b7ede9871487479073bdfd","copy","research-delivery"
 "sol-blend-1124","blend_data.py","tmp/worktree_research_20261124/sol-blend-1124/tmp/blend_data.py","5204","85b9f1bb7976e1bd324c3a363541842003c7b85b3856bbf12ead08bd03a25654","copy","research-delivery"
 "sol-blend-1124","blend_ledger.py","tmp/worktree_research_20261124/sol-blend-1124/tmp/blend_ledger.py","4941","0d5c1e3d819892f905ade39d019daab63c1398209e7ac0460d93168bcc533970","copy","research-delivery"
