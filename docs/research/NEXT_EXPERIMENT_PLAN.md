@@ -1,23 +1,43 @@
-# 后续策略研究：当前范围与原D0设计
+# 当前策略研究计划
+
+旧八折研究方案见[原 D0 冻结设计](#原-d0-冻结设计)。
 
 ## 当前优先级：学习型仓位动作规划
 
-**F3 0017** 已保存 A 策略并验证 CUDA 恢复。C 可从共同初始化 0015 重建，B 更新超时。历史全候选回放使用存在财务前视的输入，A 收益 −15.04%，低于同期沪深300的 −14.35%。[回放与恢复入口](../archive/f3_0017_full_candidate.md)
+[协议与验收导航](../evidence_guide.md)汇总执行状态、源数据时点可得性、公司行动与股份数量、税务的通过条件及缺口。
 
-**正式验收前**需用封存五表和同批未复权收盘价重建 F60，重算受影响的截面排名与含预热窗口的输入，再重新训练共同初始化和两臂策略。Quant `1969625` 已修正未知或非法公告日的处理，生产 Parquet 待重建。`000004.SZ` 的提前切换进入 0016 和同源的 0017。公司行动及股份数量覆盖仍待补齐，正式税后验证与测试均未执行。[三季报](https://static.cninfo.com.cn/finalpage/2020-10-30/1208652455.PDF) · [年报](https://static.cninfo.com.cn/finalpage/2021-04-28/1209838945.PDF)
+### v2 F3 已完成到哪里
 
-滚动训练可为 F80 和 F71 指定 `--context-membership past_only_v1 --no_cache` 与独立 `--out-root`。该规则适用于 `relative` 60 日窗口，全日历推理继承训练配置。税后入口评估固定 A/B/C 策略的 12 个独立账户。半年早停还需逐候选验证结果及供独立测试使用的策略选择回执。[学习型仓位动作提案](../agent/note/proposed/feature/2026-11-16-learned-position-actions.md#proposal) · [F3 税后验证入口](../../scripts/research/portfolio_f3_validation.py)
+| 阶段 | 窗口与状态 |
+|---|---|
+| 初始化与训练 | 2020-10 至 2021-03。0015 是按验证集 RankIC 选轮的监督 checkpoint，供三臂共同初始化。0017 训练收集了 A/B 各四个账户。A 联合更新编码器和动作策略并保存，B 冻结编码器后更新超时，缺训练交付。C 从 0015 重建，零更新。 |
+| 验证 | 2021-04 至 09。正式税后入口使用固定 A/B/C 各四个独立空仓账户，共 12 个，尚未运行。用半年验证做学习策略早停，还需逐候选验证结果和冻结的选择回执。 |
+| 测试 | 2021-10 至 2022-03。A/C 已做全候选历史税前回放，输入有财务前视。正式税后测试尚未运行。 |
+
+可用能力包括共同初始化、账户轨迹收集、策略更新与恢复，以及固定策略的税后验证入口。完整训练交付、学习策略早停与正式税后账户仍待完成。新实验按候选的协议绑定窗口、数据、策略与输出身份。[回放与恢复](../archive/f3_0017_full_candidate.md) · [税后入口](../../scripts/research/portfolio_f3_validation.py) · [2026-11-16 原设计提案](../agent/note/proposed/feature/2026-11-16-learned-position-actions.md)
+
+### 运行依赖与并行工作
+
+| 可推进的工作 | 还需要的输入或结果 |
+|---|---|
+| 工具联测 | 财务重建已通过两码六行小样。此证据只覆盖工具链。 |
+| F71 开发对照 | 现有可读 Parquet 可用于训练和推理对照，账户回放另需匹配行情。`--no-financial-features` 移除 5 个财务列及其 4 个截面排名。`--context-membership past_only_v1 --no_cache` 按历史选取窗口补齐成员，限 `relative` 的 60 日窗口，使用独立 `--out-root`。结果只作开发证据。 [配置](../per_code_normalization_spec.md#输入维度) |
+| 正式 F60 重建与重训 | 先取得封存五表、同批未复权收盘价及匹配的父代身份，重建 Parquet 和截面特征，再重新训练共同初始化与 A/B。 [交付清单](../evidence_guide.md#数据交易费用与收益边界) |
+| F3 税后账户准备 | 可与重建并行核验行情状态、公司行动、股份数量与税务覆盖。正式验证开跑需要这些覆盖和完整策略交付。 [缺口与通过条件](../evidence_guide.md#工程检查与正式验收) |
+| 正式前瞻验证 | 在未参与选参的新数据上，按事前锁定的主窗运行。当前数据止于 2026-09-30，暂无合格新样本。 [主窗与验收计数](../evidence_guide.md#主窗与验收计数) |
 
 ### 既有验证结论
 
-- expanding 和半年协议账面均通过 6/10，半年归零敏感性为 5/10，低于 8/10 门槛。[Expanding 结果](walkforward_v2_results_20261110.md) · [半年结果](walkforward_v2_halfyear_results_20261112.md)
-- 固定四臂 A/B 各通过 6/10，C/D 各通过 5/10。K3 在 `30f6297` 的三格中经济通过 1/3，余 27 格未执行。[四臂与 K3 结果](halfyear_four_arm_band10_results_20261114.md)
+- 固定主档、连续账户和固定分批的结果见 [策略现状](../../README.md#策略现状)。K3 已退役，原观察范围见 [四臂与 K3 报告](halfyear_four_arm_band10_results_20261114.md)。
 - LGDW 单 F3 税前收益 −10.58%，已停止扩折。[单折停止结论](../agent/note/implemented/process/2026-11-17-lgdw-f3-stop-loss-only-expansion.md)
 - 既有源核查与税务组件验收覆盖各自冻结范围。完整源 PIT、历史运行时读取、真实税务及全窗账户覆盖仍待核验。[因果探针](causal_boundary_probe.md) · [真实选行](../agent/note/implemented/testing/2026-11-15-real-selection-audit.md) · [税务账本](../../backtest/cnn_adapter/tax_ledger/README.md) · [实验总览](EXPERIMENTS_OVERVIEW.md)
 
 ## 原 D0 冻结设计
 
 以下各节保留 D0 八折的参数、依赖、晋级规则与运行预算，供查阅历史研究。[原滚动验证协议](walkforward_prereg_20261101.md)
+
+<details>
+<summary>展开历史 D0 方案</summary>
 
 ## 1. 目标、边界与决策顺序
 
@@ -286,3 +306,5 @@ batch、优化器、下采样、patience与早停按各次冻结config读取；�
 - [ ] H：敏感性、压力、匹配置换、严格目标与旧协议判定。
 
 复选项表示各工作包**完整验收**，不代表尚无实施。部分证据不勾成整体通过；原D0设计、已完成v2结果及新候选各自保留范围与版本。
+
+</details>

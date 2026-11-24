@@ -1,47 +1,74 @@
-# Per-Code 分组归一化共识文档（frozen 基线与 rolling 实验边界）
+# 归一化规范
 
-> 生成时间：2026-09-03  
-> 数据（本文档 2026-09-03 生成时的快照）：`train_data_v1_20130101-20251231_0faaf8c69c89.parquet`（11.4M行，5166股，58列）；当前默认 parquet 见 `config/defaults.py` `DEFAULT_PARQUET`（F60，12.25M×70 / 5199 股）  
-> 基准：`quant/scripts/export_training_data.py` 的原始因子集合为 48 列；基础列与剔除规则见下。
-> 当前默认输出：**52 个 raw feature（`P18+R16+N12+G6`）+ 1 个共享 `g9_observed_mask` + 16 个 `cs_*` 截面 rank 列 + 11 个 `mkt_*` 市场因子列 = `F=80`**，列序 `[P→R→N→G→mask→cs→mkt]`（`data/schema.py` `FEATURE_GROUPS`/`APPROVED_RAW_FEATURES`/`DEFAULT_CS_RANK_FEATURES`/`DEFAULT_MKT_FACTOR_FEATURES`）。`--no-cs_rank --no-mkt-factors` 回到 `F=53`。
-> `F=69`（旧 51 raw + 18 逐列 mask）、`F=45`（39+6 mask）、`F=55` 均为**历史** schema/实验，不是当前默认输入。
-> 三策略：`relative`（E0 无状态）/`per_code`（E1 静态 per-code）/`rolling`（E2–E5 滚动）；`close` 已解禁进 P 组；E0–E5 矩阵见 5.1。
-> frozen 基线总基调（2026-09-03 定）：**per-code（P 组静态 robust）归一化，不做 window**；rolling 仅按 5.1 的 CNN 实验边界启用。当前默认模式已切到 `relative`（E0），`per_code` 需显式 `--normalize per_code`。
+当前默认数据及使用边界见[数据契约](../AGENTS.md#data-contract)。
+
+**当前契约** · [输入维度](#输入维度) · [变换规则](#2-各组归一化决策逐组确认) · [实现映射](#5-实现映射) · [标签与回测边界](#52-标签和回测边界)
+
+**历史记录** · [F53 实验配置](#f53-历史实验矩阵与适用范围) · [F53 实验结果](#7-f53-历史实验结果)。早期 G1–G9 表在 §2 的折叠区。
+
+## 输入维度
+
+| 配置 | 模型输入 | 组成 |
+|---|---:|---|
+| 当前 `train.py` 默认 | **80** | P18 + R16 + N12 + G6 + 1 共享 mask + 16 `cs_*` + 11 `mkt_*` |
+| 仅关市场因子 `--no-mkt_factors` | 69 | 52 原始特征 + 1 共享 mask + 16 `cs_*` |
+| 仅关截面排名 `--no-cs_rank` | 64 | 52 原始特征 + 1 共享 mask + 11 `mkt_*` |
+| 两项都关 | 53 | 52 原始特征 + 1 共享 mask，旧 E0–E5 矩阵使用此配置 |
+
+按折训练的 `--no-financial-features`（`scripts/research/walkforward_train.py`）是开发对照，须指定独立 `--out-root`。它排除 `gross_margin`、`net_margin`、`roe`、`roa`、`debt_to_equity` 及其中 4 个 `cs_*`，保留截面排名和市场因子，固定为 **F71 = 47 + 1 + 12 + 11**。上表关闭派生列的开关用于通用 `train.py`，不属于该按折入口的 F71 配置。自定义列组合以实际 `feature_cols_out` 为准。
+
+列序为 `[P→R→N→G→mask→cs→mkt]`，最终维度以 `ParquetDataset.feature_cols_out` 为准。维度只表示列数。复用 checkpoint 要核对列名、顺序、变换和数据身份。Parquet 的 F60 命名描述导出因子集合。
+
+| 旧记录中的维度 | 如何识别 |
+|---|---|
+| 69 | 旧 schema 为 51 原始列 + 18 逐列 mask。上表当前配置中的 69 列为 52 原始列 + 1 共享 mask + 16 截面排名。 |
+| 53 | 旧 E0–E5 矩阵与上表双关配置在组成上均为 52 原始列 + 1 共享 mask。具体运行的变换、列序和数据身份仍按配置核对。 |
+| 45 | 早期冻结 schema 的 39 原始列 + 6 mask。 |
+| 55 | 历史实验维度，具体列清单以该次实验配置为准。 |
 
 ---
 
 ## 1. 总体剔除与保留
 
-- **G2 收益率 4列**：`return_1d/5d/10d/20d` 为标签，不入训，**剔除**
-- **TOT_SHARE**：A 方案，**剔除**，改用 `turnover`（或 `volume_ratio` 已覆盖）
-- **volume/amount**：**剔除**（绝对量不入训，仅保留比值）
-- **close**：历史上以 `close/prev_close -1 ≡0` 为由剔除；redesign 后 **解禁进 P 组**——relative 分母统一取 `close[t-1]`，`close[t]` 自身作相对特征非恒 0。
-- **当前 schema（redesign）**：默认 selector 使用有序 **52 列 raw feature**（`P18+R16+N12+G6`）；G9 的 18 列不再逐列追加 mask，而是共享 **1 个 `g9_observed_mask`**（= OR 18 个 G9 列任一 finite），模型输入为 **F=53**（`cs_rank`/`mkt_factors` 默认开启时再加 16+11 列 = **F=80**）。标识/时间/is_trading、G2、`TOT_SHARE`、`volume/amount`、G6/G7 为 named blacklist（`PROHIBITED_COLUMNS`，已移除 `close`）。
+- **原始输入**按有序 52 列选择，再按配置附加派生列。P 组包含 `close`，用昨收作分母时，相对值表示日收益。
+- **排除列**由 `PROHIBITED_COLUMNS` 定义，包括标识、时间、交易标记、原始收益 `return_*`、总股本、绝对成交量额、估值与成长列。历史 G2/G6/G7 分别是收益率、估值、成长分组。
 - **双列表漂移保护**：既不在 whitelist 也不在 blacklist 的 parquet 列一律排除，并以 `warnings.warn` 显著列名提示维护者更新 whitelist/blacklist；whitelist 任一缺列直接报错。实验只能用显式 `feature_cols` 覆盖，且必须存在。
-
-> 历史组合数字保留用于解释旧 schema/旧实验：`69=51+18 mask`、`45=39+6 mask`、`48`（原始因子集合）、`55`。它们**均非当前模型 F**（当前默认 `F=80=52+1+16+11`，双关时 `F=53=52+1`）。
 
 ---
 
 ## 2. 各组归一化决策（逐组确认）
 
-> **当前分组（redesign）**以 `data/schema.py` `FEATURE_GROUPS` 为准（列序 `[P→R→N→G→mask]`）：
+当前分组以 `data/schema.py` 的 `FEATURE_GROUPS` 为准。
 
 | 新组 | 列数 | 列（顺序即输出列序契约） | 变换 | clip |
 |---|---|---|---|---|
-| **P 价格/量价** | 18 | `open,high,low,close,ma_5/10/20/60,ema_12/26,sar,trend_duokong,trend_shortline,macd,std_5/10/20,atr` | `x/close[t-1]-1`（E1+ 再 robust） | `±5` |
+| **P 价格/量价** | 18 | `open,high,low,close,ma_5/10/20/60,ema_12/26,sar,trend_duokong,trend_shortline,macd,std_5/10/20,atr` | `x/close[t-1]-1`，按模式决定是否再做稳健标准化 | `±5` |
 | **R 比值/波动** | 16 | `dmi,adx,boll,kelch,trend_duokong_dev,volatility_5/10/20,volume_ratio_5/10,gross_margin,net_margin,roe,roa,debt_to_equity,amihud` | `clip(asinh(x·scale),±5)`（`amihud scale=1e12`，其余 `scale=1.0`） | `±5` |
-| **N 两融 rank** | 12 | G9 rank 6 + `*_ts` 6 | 恒等 | `[0,1]` |
-| **G 两融 raw** | 6 | G9 `*_raw` 6 | E0–E4 固定 clip / E5 rolling winsor | `G9_RAW_CLIP` |
-| **mask** | 1 | `g9_observed_mask` | OR(18 个 G9 列 finite) | `{0,1}` |
+| **N 两融 rank** | 12 | 两融 rank 6 + `*_ts` 6 | 恒等 | `[0,1]` |
+| **G 两融 raw** | 6 | 两融 `*_raw` 6 | 固定裁剪，`rolling` 的 `e5` 改用滚动限幅 | `G9_RAW_CLIP` |
+| **mask** | 1 | `g9_observed_mask` | N12 + G6 中任一源值有限时为 1 | `{0,1}` |
+
+标记名中的 G9 沿用早期两融分组名，当前检查的 18 个源值来自 N12 + G6。
+
+G 组固定裁剪区间由 `data/scaler.py` 的 `G9_RAW_CLIP` 定义。rolling `e5` 中纳入滚动限幅的 G 列使用该模式的滚动规则。
+
+| 原始列 | 固定裁剪区间 |
+|---|---|
+| `margin_net_buy_ratio_raw` | `[-1, 1]` |
+| `margin_balance_chg_5d_raw` | `[-1, 5]` |
+| `margin_buy_ratio_raw` | `[0, 1.5]` |
+| `margin_balance_ratio_raw`、`short_balance_ratio_raw`、`short_sell_vol_ratio_raw` | `[0, 1]` |
 
 > **R 组内 5 个财务列（`gross_margin, net_margin, roe, roa, debt_to_equity`）的 PIT 约束**：这些列的源头值必须逐版本 as-of
 > （quant `financial_preprocessor.py` `_CONSOLIDATED_TYPES={1,5,27,28,36}` 保留重述版本链，`_asof_cum_matrix` 按
-> 「公告日期 ≤ t」取值）。归一化本身不引入时序信息，但它不修复源头泄漏——旧 F60（`..._20260831_26c3db036a26.parquet`）
-> 的这 5 列（及其他 8 个财务列）含前视偏差，不得用于验收。当前权威数据见 `AGENTS.md`「Data Contract」。
+> 「公告日期 ≤ t」取值）。归一化无法消除源头泄漏。旧 8 月 F60 和当前默认 F60 均已发现财务前视。当前数据范围和重建状态见 [数据契约](../AGENTS.md#data-contract)及[验收导航](evidence_guide.md#数据交易费用与收益边界)。
 
-> 下表保留早期 frozen 39+6 schema 的 G1~G9 分组决策记录（**历史**，非当前分组）；当前运行 schema 以上表与第 1 节的 52 raw + 1 shared mask 为准，
-> rolling 实验的字段范围和算法以第 5.1 节为准。
+<details>
+<summary>附录 A · 早期 G1–G9 分组（39+6 schema）</summary>
+
+2026-09-03 快照使用 `train_data_v1_20130101-20251231_0faaf8c69c89.parquet`（11.4M 行、5166 股、58 列）和 48 个原始导出因子。旧基线在 P 组使用静态 `per_code` 统计量。
+
+当前 P18 包含旧 G1 的 12 列，另加 `close`、旧 G3 的 `std_5/10/20` 与 `atr`、旧 G5 的 `macd`。
 
 | 组 | 成员（剔除后） | 缺失率 | 分布特征 | 变换 | Per-Code 操作 | 备注 |
 |---|---|---|---|---|---|---|
@@ -55,25 +82,34 @@
 | **G8 质量** 5 | `gross_margin, net_margin, roe, roa, debt_to_equity` | 1.4~9.8% | 比值 `gross 0.26±0.27, roe 0.06±10.6`，有界 | 无 | **跳过** | 已比值，缺失填0透传 |
 | **G9 两融** 6 | `margin_* 6` | 53~56% | 已 `rank pct` 归一化 [0,1]，均匀 | 无 | **完全不做 per-code**，仅 `填0 + 单 mask + clip[0,1]兜底` | 存储前已截面 rank，缺失为非标的股全空 |
 
+</details>
+
 ---
 
 ## 3. Per-Code 语义
 
-- **median（中位数）**：P 组 robust 的统计量；E1 用**单股全历史**中位数（静态），E2+ 用 `[t-251,t]` 的 252 窗口滚动中位数，抗极端；替代 `mean`。
+- **相对昨收变换** `x / close[t-1] - 1` 是三种模式处理 P 组的共同起点。
+
+| 模式 | P 组处理顺序 |
+|---|---|
+| `relative` | 相对昨收 → 裁剪 |
+| `per_code` | 相对昨收 → 用本折训练统计量做稳健标准化 → 裁剪 |
+| `rolling` | 入选列相对昨收 → 用截至当日的滚动统计量做稳健标准化 → 裁剪。其余 P 列只做相对昨收和裁剪。 |
+
 - **IQR（四分位距）**：`Q3-Q1`，替代 `std`，同样抗极端；`IQR/1.349` 使尺度对齐正态 std（`IQR_TO_SIGMA=1.349`）。
 - **robust**：`(x_rel - median) / (IQR/1.349 + EPS)` 后 `clip ±5`；仅 P 组使用（E0 无统计量，E1 静态，E2+ 滚动）。
-- **relative**：`x / close[t-1] - 1`，分母为同股上一日 close（`RELATIVE_DENOMINATOR="close"`），消除量纲；P 组统一先 relative。
 - **asinh**：R 组 `clip(asinh(x·scale), ±5)`，保符号并压缩无界重尾（`amihud scale=1e12`，其余 1.0）。
-- **clip / winsor**：N 组 `clip[0,1]`；G 组 E0–E4 固定区间 `G9_RAW_CLIP`（缺失填 0），E5 转为滚动 1%/99% winsor。
+- **clip / winsor**：N 组裁剪至 `[0,1]`。G 组按 `G9_RAW_CLIP` 固定裁剪，`rolling` 的 `e5` 使用滚动 1%/99% 分位限幅。
 
 ---
 
 ## 4. 缺失分级（per-code 内）
 
 - **所有组**：仅对原始有效值计算/应用变换；变换完成后缺失或非有限输出为中性 `0`，不得先填原始 0 再 robust/winsor。
-- **warmup <1%**（如 `ma_60 2.73%, return_*` 已剔除）：最终填0。
-- **结构性 53~56% 两融**：填 0 + 单 **共享** `g9_observed_mask` 通道 `[0,1]`（1=任一 G9 列 observed；替代历史 18 个逐列 mask）。
-- **R 组缺失**：变换后缺失填 0。5 个财务列在 PIT 数据上非空率 91.9~98.6%（`is_trading=True` 行），缺口集中在上市初期与公告空窗，属正常覆盖。
+- **指标起始缺失**：指标历史不足产生的缺失在变换后填 0。
+- **两融共享观测标记**：每个证券日检查填零前的 18 个源值（N12 + G6）。任一源值有限则 `g9_observed_mask=1`，18 个都缺失或非有限则为 `0`。因此 18 是输入检测列数，模型只追加一列标记。R 组不参与该检测。
+- **源列缺失形态**：已有样本中，G 组 6 列分别和 N 组前 6 列共用底层序列，配对的有限值位置相同。合并这 6 对后，18 列剩下 12 个来源的观测序列。这是源数据的观察结果，输出仍是上述单列标记。
+- **R 组缺失**：变换后缺失填 0。早期样本中 5 个财务列的非空率为 91.9~98.6%（`is_trading=True` 行）。非空率衡量字段覆盖，财务公告日的时点可得性需单独核验。
 
 ---
 
@@ -85,47 +121,50 @@
   - `RelativeScaler(feature_cols, add_mask=True)`（E0）：**无 `fit`**，P `x/close[t-1]-1`（+`clip±5`）、R asinh、N clip01、G fixed_clip；缺失填 0，`feature_cols_out` 末尾 shared mask。
   - `PerCodeGroupedScaler`（E1）：按 `COLUMN_RULES` 路由，仅 **P 组** `fit(df)` 按 code 独立算 `median/IQR`（在 `x/close[t-1]-1` 相对值上），`transform_code(code, feat, cols, close)` 输出 `(v-med)/(IQR/1.349+EPS)` clip±5；R/N/G 走确定性规则；未见 code 回退 `global_stats`。
 - 版本与持久化：`SCALER_VERSION="v4_per_code"`、`TRANSFORM_VERSION="per_code_transform_v4"`；`logs/scaler_per_code.pkl` 仅接受该 payload（旧 `v3_per_code` 拒绝），含 `feature_cols`/`feature_cols_out`/`mask_cols` 与 canonical JSON SHA-256 `identity_manifest/identity_hash`、`schema_manifest`。identity 绑定 resolved parquet path、size/mtime_ns、parquet row/schema digest、fit 日期、特征顺序、normalization/mask/filter/max_codes 和 transform digest。训练仅复用 identity 与 schema 完全一致的缓存，否则重拟合覆盖；旧/非法 payload 不会回退为原始 pickle。验证/评估始终接收内存中的训练 scaler，绝不 `fit`。
-- **验证日期 context（frozen）**：有 `start_date` 时，每股取此前最多 `max(seq_len-1,1)` 条 eligible `is_trading` 行作 context，先经同一训练 scaler 变换后保留。context **可进入滑动窗口作 warmup 输入**，但**绝不作为标签日、不产生样本标签**（`valid_starts` 按 `is_context[s+seq_len-1]` 过滤）。评估/验证**标签日覆盖 = 区间交易日数 − `(horizon+1)`**。rolling validation 另按第 5.1 节最多使用 251 个有效交易日。
-- **两类 warmup 勿混**：本节 context 指**窗口输入预热**（补足首日窗口所需历史行）；第 4 节 warmup 与 5.1 rolling `min_periods`/frozen fallback 指**归一化统计预热**，二者机制不同。
+- **窗口历史补齐（context）**：每股从 `start_date` 前取至多 `max(seq_len-1,1)` 条交易行。非训练 rolling 的上限为 `max(seq_len-1,251)`。这些行可进入输入窗口，`valid_starts` 排除以它们为标签日的窗口。
+- **历史补齐行的截面成员**：默认 `legacy_future_live_v1` 用起始日及之后有可用行的证券名单，筛选起始日前的历史行，因此早期截面可能随日后名单变化。`past_only_v1` 仅根据已有历史选取补齐行的成员，后续证券名单不参与筛选。按折训练可用 `--context-membership past_only_v1 --no_cache`，限 `relative`、`seq_len=60`，不能设置缓存目录或重建缓存。[成员实现](../data/reader.py) · [已知影响](implementation_issues.md#默认预热截面依赖起始日后的成员)
+- **有效日期覆盖**：有标签模式要求窗口历史充足、实际未来收益可计算。以每股交易行为单位，样本尾部至少缺 `horizon+1` 个标签，历史不足、未来价格缺失与每股采样上限还会进一步减少窗口。完整日历无标签推理可保留数据尾部的完整输入窗口。
+- **滚动统计量预热**：历史足够时，前 251 行加当日行构成 252 日滚动窗。有效观测不足 120 个时，该列使用本折训练期冻结的回退变换。
 - 模型：默认 `featurenum=80`（52 raw feature + 1 shared mask + 16 cs + 11 mkt），由 `CNNTransformer` 使用；`featurenum` 以 `ParquetDataset.num_features=len(feature_cols_out)` 实测派生为权威，`train.py --featurenum` 缺省 None，显式≠实测 raise。
-- **缓存契约**：`data/feature_cache.py` 的 memmap 缓存只存归一化**之后**的 `features`（float32）与小数组，不改变本 spec 的归一化语义；`CACHE_FORMAT_VERSION="v3_relative_groups"`，缓存 key 纳入 mode/scope/`feature_cols_out`/scaler identity 与 seq_len/horizon/bins，命中即等价复建，验证集红线不变（仍复用训练 scaler、绝不重 fit）。
+- **缓存契约**：`data/feature_cache.py` 的 memmap 缓存保存归一化后的 `features`（float32）与小数组。`v3_relative_groups` 是 `relative`、`per_code` 和 `rolling` 共用的格式标识。缓存键依照归一化身份、rolling scope、输出列、训练统计身份及窗口配置隔离。`per_code` 和 `rolling` 的验证侧仍必须使用本折训练侧的静态统计量。
 
 ### 5.1 Rolling 实验边界
 
-- 默认 `normalize="relative"`（E0）；`per_code`（E1）与 `rolling`（E2–E5）需显式 `--normalize` 选择，`--rolling_scope e0..e5` 默认 `e5`。`per_code` 是 2026-09-03 冻结时的旧基线口径，当前默认已切到 E0。
+- `--normalize` 选择变换方式。`--rolling_scope` 只在 `--normalize rolling` 时选择滚动列集，默认 `e5`。`rolling --rolling_scope e0` 的滚动列集为空。实验臂 E0 和 E1 由模式决定变换，传 `--rolling_scope` 对它们的特征变换无效。
 - `data/rolling_scaler.py` `ROLLING_SCOPE_FEATURES`（由 `FEATURE_GROUPS` 派生）：`e0=∅`、`e1/e2=P 组 18 列`、`e3=P+volatility_5/10/20`、`e4=+volume_ratio_5/10+amihud`、`e5=+G9 *_raw 6`；滚动列数 0/18/18/21/24/30。
 - 入 scope 的 **P 列**先 relative，再按 `[t-251,t]`（window=252、`min_periods=120`、含当日 t）做 rolling median/IQR robust 并 `clip±5`；入 scope 的 **vol/volume/G 列**做 rolling 1%/99% winsor；**非 scope 列**按 `COLUMN_RULES`（P relative+clip / R asinh / N clip01 / G fixed_clip）。
-- `close` 已解禁进 P 组（relative 分母 `close[t-1]`）；`ROLLING_VERSION="v2_rolling_scope_e0_e5"`、`ROLLING_TRANSFORM_VERSION="rolling_transform_v2"`、`_RollingDatasetState.PAYLOAD_VERSION="v2_rolling_state"`。shared `g9_observed_mask` 恒追加末尾（e5 下 G9 raw 入 scope 也照常输出，不短路）。
-- validation 可使用 split 前最多 251 个有效交易日作为 rolling context（`max(seq_len-1,251)`）；context 先经同一训练 scaler 变换，**可进入窗口作 warmup 输入，但绝不作为标签日、不产生样本标签**（`valid_starts` 过滤 `is_context[s+seq_len-1]`）；标签日覆盖 = 区间交易日数 − `(horizon+1)`。
+- `close` 属于 P 组，relative 分母为 `close[t-1]`。`ROLLING_VERSION="v2_rolling_scope_e0_e5"`、`ROLLING_TRANSFORM_VERSION="rolling_transform_v2"`、`_RollingDatasetState.PAYLOAD_VERSION="v2_rolling_state"`。启用标记且包含至少一个观测源列时，归一化结果追加 `g9_observed_mask`，包括 `e5` 下 G 组列参与滚动变换的情况。
 - `relative`/`per_code` 与 `rolling` 的 mode、version、schema、state、transform digest 和 checkpoint identity 必须隔离，禁止互用。
 - rolling 目前只在 CNN 内实现实验，不实现 quant exporter；quant 回迁仍是未来阶段。
 
-#### E0–E5 实验矩阵（该矩阵原始运行的 `featurenum` 实测=53，即 `--no-cs_rank --no-mkt-factors`；seed 42 / batch 1024 / patience 5 / lr 3e-4）
+#### F53 历史实验矩阵与适用范围
 
-| 臂 | `--normalize` | `--rolling_scope` | 滚动列集（列数） | P 组统计量 |
+原实验关闭截面排名和市场因子，实测 F53，seed 42、batch 1024、patience 5、lr 3e-4。F80 增加了 16 个截面排名和 11 个市场因子，可能改变模型学到的权重与预测。旧 IC、收益和模式排名须在 F80 上用匹配配置重验。当前默认 `relative` 使用无需拟合的实现。`e5` 的 30 指滚动变换列数。
+
+| 历史实验臂 | `--normalize` | rolling 参数 `--rolling_scope` | 滚动列集（列数） | P 组统计量 |
 |---|---|---|---|---|
-| E0 | `relative` | `e0` | ∅（0） | 无（仅 relative+clip） |
-| E1 | `per_code` | `e1` | P（18，名称占位，静态使用） | 全历史静态 robust |
+| E0 | `relative` | 不适用 | 无 | 仅相对昨收变换与裁剪 |
+| E1 | `per_code` | 不适用 | 无 | 每股 P 组在本折训练集拟合静态 robust 统计量 |
 | E2 | `rolling` | `e2` | P（18） | 252 滚动 robust |
 | E3 | `rolling` | `e3` | P + volatility_5/10/20（21） | 252 滚动 robust |
 | E4 | `rolling` | `e4` | + volume_ratio_5/10 + amihud（24） | 252 滚动 robust |
 | E5 | `rolling` | `e5` | + G9 `*_raw` 6（30） | 252 滚动 robust |
 
-> `e1`/`e2` 列集相同，语义区别在 `normalize`（per_code 静态 vs rolling 动态）；metadata 必须同时记录 `mode` 与 `scope`。非 scope 列在三模式下均按 `COLUMN_RULES` 变换，保证 E 臂间仅「滚动列集」单变量变化。
+> `rolling` 下的 `e1` 和 `e2` 都滚动处理 P18。实验臂 E1 是 `per_code`，实验臂 E2 是 `rolling --rolling_scope e2`。两臂处理同一组 P 列，统计量分别来自本折训练期和逐日滚动窗。E2–E5 在同一 rolling 模式下逐步扩大 scope。
 
 ### 5.2 标签和回测边界
 
 - 窗口长度 `T=60`，默认 horizon=10（`config/defaults.py` `_BASE_CONFIG` `HORIZON=10`）。
 - 标签收益：`open[t+1+horizon]/open[t+1]-1`，51 个 BINS 边界对应 `C=52` 类。
-- 回测：T 日决策，T+1 open 买入，T+11 open 卖出（`horizon=10`）。
-- 回测费用（rolling/target 统一，常量见 `backtest/cnn_adapter/common.py` `UNIFIED_*`）：买佣 `max(买额×0.0002,5)` + 过户费 `买额×0.00001`；卖佣 `max(卖额×0.0002,5)` + 印花税 `卖额×0.0005`（卖出单边）+ 过户费 `卖额×0.00001`；`--capital` 默认 100 万；旧 `--cost_rate` 已废弃。
+- 回测在 T 日收盘决策、下一交易日开盘执行。H10 测量固定区间的个股收益，供训练和验证排序。`target` 按排名退出，实际持仓可短于或长于 10 个交易日。账户收益按实际成交、持仓估值及费用计算，因此即使预测排序改善，也需要独立验证账户收益。
+- 通用 CLI 的 `UNIFIED_*` 是固定费率，v2 研究使用执行日历史费率。`--capital` 默认 100 万，旧 `--cost_rate` 已废弃。[费率表](evidence_guide.md#数据交易费用与收益边界)
 - 回测基准：大盘指数 close-to-close（`--benchmark_index` 默认 `000300.SH`）；`--topn` 默认 `5 10 20`；target 默认 `sell_buffer=500` / 可选 `--exit-on-nonpositive`；输出 `avg_cash_ratio`。
 - target 强买门槛：`--strong_buy_threshold F`（target 模式）为**绝对预测收益强买门槛**，仅当买入带（`rank <= target_size`）候选 `exp_ret >= F` 才买入；不满足者跳过该槽、**留现金、不补位**。默认 `0.0` = 关闭该规则（行为与不启用前逐位一致），负值由引擎 `raise ValueError`。与 `min_edge` 正交，执行顺序 `min_edge → strong_buy → 涨停检查`。
 - 旧 close-close 标签和缓存仅作历史记录，不能与当前 open-open 数据、checkpoint 或回测结果混用。
 
 ---
 
-## 6. 待办
+## 6. 实验记录与待核事项
 
 - [x] 早期 G1~G9 逐组讨论确认（**历史**）
 - [x] redesign：实现 P/R/N/G 分组 + `ColumnRule` + 三策略（relative/per_code/rolling），`schema`/`scaler`/`rolling_scaler`/`dataset`/`train` 已落地
@@ -134,23 +173,25 @@
 
 ---
 
-## 7. E0–E5 回测综合结论（2026-09-15，seed 42 / 2026-01-01~08-31 / 基准沪深300）
+## 7. F53 历史实验结果
+
+> 2026-09-15 的 E0–E5 回测，seed 42，样本为 2026-01 至 08，基准为沪深300。[配置与 F80 适用范围](#f53-历史实验矩阵与适用范围)
 
 > 依据：Val Loss/Acc、截面 RankIC（`scripts/eval_bins_mapping.py`）、rolling 与 target 回测（新费用模型 + 指数基准）、`--strong_buy_threshold` 扫描（0/2%/3%/5% × b500/exitnp × size 5/10/50）。任务结论留档：`docs/agent/task/agent_task_conclusions.md`（§1 E0–E5 对照、§2 费用与退出、§3 强买门槛）。
 
 | 臂 | RankIC | rolling 超额(top10) | target exitnp 超额 **均值**(s5/10/20/50) | 评价 |
 |---|---|---|---|---|
-| **E0 relative** | 0.0248 | -39.6 | **+23.5**（+25.6/+32.5/+22.0/+14.0） | **综合最好**：唯一 exitnp 四档全正；无状态/无拟合风险 |
+| **E0 relative** | 0.0248 | -39.6 | **+23.5**（+25.6/+32.5/+22.0/+14.0） | 该次对照中唯一 exitnp 四档均为正 |
 | E1 per_code | 0.0302 | -19.3 | +17.3（-7.4/+28.4/+16.8/+31.5） | 次选；**仅大组合 size≥50 更优**，s5 方差极大 |
 | E2 rolling e2 | 0.0415 | -21.1 | -11.0 | 不稳定 |
 | E3 rolling e3 | **0.0441** | **-13.8** | -13.7 | **信号质量最好**，但 IC 未转化为可交易超额 |
 | E4 rolling e4 | 0.0339 | **-7.1** | -11.8 | 不稳定 |
 | E5 rolling e5 | 0.0399 | -24.1 | -24.1 | 多引入 G9 raw 无增益 |
 
-**结论**：
-1. **推荐主配置 E0（`--normalize relative`）**——最稳健、零拟合/落盘负担；搭配 target + `--exit-on-nonpositive` + size≥20。
-2. **E1（`--normalize per_code`）** 仅在大组合（size≥50）时更优，可作候选。
-3. **E3 只在原始排序信号（IC）上最好**，若后续做集成/加约束可优先；不作为可直接交易的配置。
-4. **E2/E4/E5 不推荐**：E5 额外特征无增益，E2/E4 方向不一致。
+**F53 历史结论**：
+1. 该次 F53 对照中，E0 的 `target --exit-on-nonpositive` 四档超额均为正。
+2. E1 在对照的大组合（size≥50）中高于 E0，小组合波动较大。
+3. E3 的 RankIC 最高，`target --exit-on-nonpositive` 的平均超额为负。
+4. E2/E4 结果方向不一致，E5 在该对照中未显示增益。
 5. `--strong_buy_threshold` 是「空仓/风险预算」开关（阈值↑ → 现金比与跳过数单调↑），**非选股 α**：2% 近乎无效（模型头部预测已 >2%），5% 时现金比 45–67%、样本骤减、方差极大。
 6. **保留**：单 seed、单区间（154 日）、t 值弱；exitnp 含择时成分，需多 seed + 换手/行业暴露归因后才能定论。

@@ -1,6 +1,25 @@
 # 研究脚本与证据索引
 
-[F3 税后验证入口](portfolio_f3_validation.py)评估固定 A/B/C 策略，仍待完整训练交付及公司行动和股份数量覆盖。[当前状态与下一步](../../docs/research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)
+## 按任务选择入口
+
+| 任务 | 从哪里开始 |
+|---|---|
+| 只查 v2 日期 | `uv run --project . python -m scripts.research.walkforward_folds_v2 --protocol half_year`。仅打印折表，无需行情文件。 |
+| 预检半年训练 | `uv run --project . python -m scripts.research.walkforward_train --fold F1 --fold-set v2 --train_protocol half_year --dry-run`。读取指定或默认 Parquet 估算窗口，不训练。 |
+| 回放半年固定主档 | 用[完整日历预测](#半年固定主档回放)跑 `walkforward_eval --backtest --target-only`。完整历史网格和预注册判据另见[半年报告](../../docs/research/walkforward_v2_halfyear_results_20261112.md)。 |
+| 检查分批退化 | 用[半年单折退化门](#half_year-单折退化门默认f1)的默认 dry-run 核对输入身份，需要预测和市场文件。 |
+| 查学习型仓位验证 | [v2 F3 流程](../../docs/research/NEXT_EXPERIMENT_PLAN.md#v2-f3-已完成到哪里)记录三臂及未完成项。[税后入口](portfolio_f3_validation.py)尚未运行正式账户。 |
+
+### 半年固定主档回放
+
+历史结果复现须匹配原代码、core 版本、冻结 `config.json`、checkpoint、Parquet 和执行市场输入。历史半年主档训练实跑为 seed 42、batch 1024、workers 2、lr `1.2e-3`、每股窗口上限 250。以下是 v2 F1（测试窗 2020-10 至 2021-03）的单折入口，使用独立输出目录。用当前环境回放时按当前版本报告结果。
+
+```bash
+uv run --project . python -m scripts.research.walkforward_fullcalendar --fold-set v2 --train_protocol half_year --folds F1 --old-root logs/walkforward_v2_halfyear --run-dir run_s42 --out-root logs/repro_v2_halfyear_preds
+uv run --project . python -m scripts.research.walkforward_eval --fold-set v2 --train_protocol half_year --fold F1 --preds logs/repro_v2_halfyear_preds/F1/preds.npz --backtest --target-only --out-root logs/repro_v2_halfyear_target
+```
+
+已有对应完整日历预测可直接作为 `--preds`，市场路径见回测 `--help`。`--target-only` 只回放固定 `target(100,500)`，不产出完整网格或预注册汇总。历史复现仍受财务前视与税前口径限制。
 
 ## half_year 多 seed 准备
 
@@ -44,7 +63,7 @@ F80 列序与 centers 来自 config，不要求旧 meta 存在这些顶层键。
 
 ## half_year 单折退化门（默认F1）
 
-`halfyear_gate1_run.py` 提供单折 `v2/half_year` 的 A target vs A_deg/band10。
+`halfyear_gate1_run.py` 在 `v2/half_year` 中比较固定策略 A 与退化分批 A_deg（band10）。默认 F1 的测试窗为 2020-10 至 2021-03。
 既有 G-A 的1折PASS只覆盖F1；结果与范围见[单折报告](../../docs/research/halfyear_gate1_f1_20261113.md)，
 角色定义见[开发协议](../../docs/agent/note/proposed/feature/2026-11-13-batched-four-arm-dev-protocol.md)和[实现身份](../../docs/agent/note/proposed/feature/2026-11-13-batched-implementation-identity.md)。
 
@@ -78,7 +97,7 @@ consumer access 与 canonical 身份分开；输入 manifest/锁保留物理身�
 
 ## 滚动验证（walkforward）工具链
 
-单折band10四臂开发比较由 `four_arm_run.py` / `four_arm_launch.ps1` 提供，默认F1、dry-run。
+`four_arm_run.py` / `four_arm_launch.ps1` 比较 v2 `half_year` 分批策略，默认 F1、dry-run。该实验的 A/B/C/D 分别为固定策略、只分买、只分卖、双侧分批。
 F1沿用原引用检查，显式execute后按A→B→C→D串行；新树的代码漂移不会自动继承旧F1证据。
 F2–F10须提供 `--study-plan`、本折 `--gate1-reference` 及 `--gate1-manifest-sha256`。
 默认只读复用本折G-A的完整A，运行B→C→D；显式 `--replay-a` 必须与54次账户计划一致。
@@ -102,7 +121,7 @@ summary索引为 `{plan: <plan.json>, references: {"F2:B": {root: <generation>, 
 缺失/失败格不缩分母，全部四臂与逐折差值同时报告，证据完整性和经济判据分开。
 范围、复用约束及真实源清单前提见[逐折执行决策](../../docs/agent/note/implemented/feature/2026-11-14-four-arm-folds.md)。
 
-按预注册 `docs/research/walkforward_prereg_20261101.md` 实现，四步流水线。
+### 折集与通用脚本
 
 > **协议偏离（必读）**：预注册 §2（`walkforward_prereg_20261101.md:20-22`）规定的是
 > `expanding window`（`train` 自 2013-01-01 起膨胀）。D0 实际执行的是
@@ -112,7 +131,7 @@ summary索引为 `{plan: <plan.json>, references: {"F2:B": {root: <generation>, 
 > **从未执行**；现存 expanding 产物在 `logs/walkforward/`，用的是旧 parquet
 > `...26c3db036a26`（含前视），**不可与当前 D0 对比**。
 > `walkforward_folds.py` / `walkforward_train.py` 的 `--train_protocol` 默认值仍是
-> `expanding`，跑 D0 必须显式传 `half_year`。
+> `expanding`。复现 2026-11-06 的 D0 半年结果才需显式传 `--fold-set d0 --train_protocol half_year`。
 
 **默认数据文件**由 `config/defaults.py` 的 `DEFAULT_PARQUET` 指定。Windows 路径为
 `Z:/dev/train_data_t1_v2/train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet`
@@ -133,9 +152,9 @@ summary索引为 `{plan: <plan.json>, references: {"F2:B": {root: <generation>, 
 | `walkforward_period.py` | 逐折全期拼接：`matched`（策略与基准都只用实际预测窗）与 `continuous`（基准连续持有、策略用逐折账面 NAV 连乘、空档按 0 收益）双口径 + 折间空档 + 首尾边界 + 对账残差。**逐折连乘不是连续账户**：输出显式标注 `strategy_basis`，不称可部署全期收益 | `logs/walkforward/period_summary.json` |
 | `walkforward_continuous.py` | **连续账户**：一次引擎调用跑完 F1–F8，折边界只切换 preds 日期来源，账户状态（现金/持仓/冻结/成本）全程连续，折间不重新注资、不把余仓当现金；逐折切片取同一份快照序列，`strategy_span` / `benchmark_strategy_span` 同日对齐，结算缓冲期单列 `settlement_window_return` | `logs/walkforward/continuous_account.json` |
 | `early_stop_metric_diagnosis.py` | 只读既有产物，测 val 期指标与 test 年化的 Spearman（n=8 精确置换 + Bonferroni）；给出 best-epoch 与 epoch 级两种口径、替代指标（`t1/t10/t100/head_rev/十分位单调性`）与留一稳健性 | 终端表（无落盘） |
-| `f1_execution_attribution.py` | F1 单折执行路径归因：固定同一份 `preds.npz`，按 价格基准 × 费用口径 × 期末清算 跑 A/B/C（任务指定）与 D/E/H（补充正交格）；记录首笔成交分叉日账务、逐日收益差分解（持仓选择/同名收益差/残差）、拒单、封板成交审计、公司行动暴露与终值分项 | `tmp/f1attr/attribution.json` |
+| `f1_execution_attribution.py` | 历史 D0 F1（对应 v2 F3 的测试窗）执行归因。A 为原价、历史费率、期末估值，B 改固定费率，C 用复权价、固定费率与强制清算。[报告](../../docs/research/f1_execution_attribution_20261106.md) | `tmp/f1attr/attribution.json` |
 | `v2_pipeline.py` | v2 协议全流程编排（预注册 `docs/research/walkforward_prereg_v2_20261109.md`）：`select-cap`（按 §4.4 只读 val 与算力成本选 cap，禁止读 test 窗）→ `train`（逐折串行）→ `infer`（完整日历）→ `backtest`（主口径 / `--with-st-filter` 独立目录）→ `continuous` → `neighborhood`（§6.1 阈值邻域）→ `summary`（#1–#10）；每阶段幂等，`status` 只读进度，`all` 在 cap 未定选时直接退出 | `logs/v2_cap_selection.json`、`logs/walkforward_v2*` |
-| `run_fingerprint.py` | 源码 + 环境指纹快照（`FINGERPRINT_VERSION="v1"`、`SOURCE_FILES` 共 22 个文件）：逐文件 sha256 + `git_head` / `git_dirty` + Python/依赖/GPU；`write_fingerprint` 落 `source_fingerprint.json`，`verify_fingerprint` 重算比对（缺文件记 `missing`，不抛错） | `<out_dir>/source_fingerprint.json` |
+| `run_fingerprint.py` | 源码及环境指纹快照（`FINGERPRINT_VERSION="v1"`）。`SOURCE_FILES` 由训练和评估两组清单组成，当前分别为 23 和 6 个文件。`write_fingerprint` 记录逐文件 SHA-256、Git 状态及 Python、依赖、GPU 信息，`verify_fingerprint` 对快照已有条目重算比对。 | `<out_dir>/source_fingerprint.json` |
 
 **折集选择 `--fold-set {d0,v2}`**：`walkforward_train.py` / `walkforward_eval.py` /
 `walkforward_fullcalendar.py` / `walkforward_sample_counts.py` 均支持，**默认 `d0`**（既有 D0 行为不变）。
@@ -166,9 +185,7 @@ summary索引为 `{plan: <plan.json>, references: {"F2:B": {root: <generation>, 
 训练的 `--all` 串行运行 F1–F10。D0 验收只用 F1–F8，F9/F10 用于诊断。
 
 ```bash
-# 1) 训练：必须带 half_year 协议（6 月训练 / 6 月 val / 6 月 test；val RankIC 早停）
-#    统一 bs1024 + workers 4 + lr 1.2e-3 跑满 GPU 利用率（launch-bound，bs256 只有 ~37% util；
-#    lr 按 linear scaling 从 3e-4 放大 4x）。改 bs 后不可与历史 bs256 结果直接比较。
+# 1) D0 半年训练示例。历史结果复现按冻结 config.json；这里使用吞吐配置。
 uv run --project . python -m scripts.research.walkforward_train \
     --fold F1 --seed 42 --train_protocol half_year \
     --batch_size 1024 --num_workers 4 --lr 1.2e-3 \

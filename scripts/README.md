@@ -4,7 +4,7 @@
 > 当前权威以 `AGENTS.md` + `data/schema.py` 为准。
 
 当前共同契约：训练数据来自 parquet，先过滤 `is_trading=False`；默认 `relative` 输出 `F=80`
-（52 raw feature `P18+R16+N12+G6` + 1 共享 `g9_observed_mask` + 16 `cs_*` + 11 `mkt_*`；`--no-cs_rank --no-mkt-factors` 回落 `F=53`）。`48` 是 `EXPORT_FACTORS` 原始因子集合，`F=45`（39+6 mask）/`F=55` 为历史 schema。
+（52 raw feature `P18+R16+N12+G6` + 1 共享 `g9_observed_mask` + 16 `cs_*` + 11 `mkt_*`；`--no-cs_rank --no-mkt_factors` 回落 `F=53`）。`48` 是 `EXPORT_FACTORS` 原始因子集合，`F=45`（39+6 mask）/`F=55` 为历史 schema。
 序列长度 `T=60`，horizon=10，标签为 `open[t+1+horizon]/open[t+1]-1`；51 个 BINS 边界对应
 `C=52`。`per_code` 模式 scaler 由训练集 fit 并保存为 `logs/scaler_per_code.pkl`，验证集复用该统计（`relative` 无 scaler）。
 
@@ -38,7 +38,7 @@ uv run --project . python train.py [选项]
 | `--patience N` | 10 | 早停耐心轮数 |
 | `--scheduler NAME` | `CosineWarmup` | LR 调度器（可选 `CosineAnnealingWarmRestarts` / `ReduceLROnPlateau`） |
 | `--normalize MODE` | `relative` | 归一化模式（`relative` / `per_code` / `rolling`） |
-| `--no-cs_rank` / `--no-mkt-factors` | 开 | 关闭后 `F` 从 80 回落到 53 |
+| `--no-cs_rank` / `--no-mkt_factors` | 两组特征开启 | 同时关闭后 `F` 从 80 回落到 53 |
 | `--featurenum N` | 实测派生 | 显式≠实测值直接 raise |
 | `--num_workers N` | 4 | DataLoader worker 数 |
 | `--seq_len N` | 60 | 序列长度 |

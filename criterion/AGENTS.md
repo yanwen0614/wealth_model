@@ -1,4 +1,4 @@
-# criterion/ — EMDLoss 唯一损失
+# criterion/ — 训练损失
 
-- `emd_loss.py` 有序分类损失，`train.py:72,225` 以 `EMDLoss(num_classes=52, p=2, label_smoothing, smooth_eps=0.1)` 实例化；旧 `training/custom_loss.py` 已删。
-- 改损失保持 `(logits[batch,52], labels[batch])` 签名与 `Trainer` 兼容。
+- 主入口默认通过 `training.factory.build_criterion` 创建 `EMDLoss`，默认 52 类、`p=2`、标签平滑 `0.1`。工厂也支持双头、纯回归和零售损失。
+- 默认分类损失接收 `logits[batch, num_classes]` 和 `labels[batch]`。其他模式的参数由 `training.batch._compute_loss` 分派。

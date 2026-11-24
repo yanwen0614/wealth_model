@@ -1,6 +1,6 @@
 # docs/ — 归一化决策留档
 
-- `per_code_normalization_spec.md` 为归一化决策唯一事实源（P/R/N/G 分组 + relative/asinh/clip/robust/winsor/mask，正文含**历史** G1~G9 说明），与 `data/schema.py` `FEATURE_GROUPS`、`data/scaler.py` `COLUMN_RULES`/`data/rolling_scaler.py` 实现一一对应；改分组先改此表。
-- `README.md` 为文档导航唯一入口（含活跃研究线 `walkforward_prereg_20261101.md` / `causality_audit_20261101.md` / `neighborhood_validation_20261031.md` / `data_boundary_20261101.md` 与 `agent/handoff-*.md`）；新增文档先在此登记。
-- 活跃研究线脚本在 `scripts/research/`：`walkforward_folds.py`（折定义）、`walkforward_train.py`（按折训练）、`walkforward_eval.py`（逐折回测 + §5 判据 `summary.json`）、`walkforward_period.py`（全期 `period_summary.json`，matched/continuous 双口径）、`walkforward_fullcalendar.py`（完整日历重推理，`--run-dir` 参数化）、`walkforward_continuous.py`（连续账户，跨八折不重置资金）、`neighborhood_validation.py`；说明见 `scripts/research/README.md`。
-- `img/` 产物图不入库；`README_TRAINING_CHAIN.md` 根级仍为新人链路说明，与本 spec 互补。
+- 分组变更先更新 `per_code_normalization_spec.md` 的 P/R/N/G 表，并与 `data/schema.py`、`data/scaler.py` 和 `data/rolling_scaler.py` 同步。早期 G1–G9 表折叠保存，供查旧配置。
+- [文档索引](README.md)按当前计划、运行指南和历史证据定位入口。新增文档在对应栏目登记。
+- [当前实验计划](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)记录学习型仓位动作及正式验收前置条件。v2 十折使用 `scripts/research/walkforward_folds_v2.py`，编排与复现参数见[研究脚本](../scripts/research/README.md)。D0 八折入口按[历史协议](evidence_guide.md#折集训练窗与策略)解释。
+- `img/` 产物图不入库。首次运行见[根 AGENTS.md](../AGENTS.md#首次检出)，`README_TRAINING_CHAIN.md` 是历史交付快照。

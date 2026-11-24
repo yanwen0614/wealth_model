@@ -1,6 +1,6 @@
 # Agent Note: 学习股票选择与完整仓位动作
 
-Status: proposed — 方向与规划已明确；模型架构、动作训练与验证尚未实现
+Status: proposed — 完整学习方案仍待验证。本文保留 2026-11-16 的设计范围，已实现能力和未完成项见[当前 F3 进度](../../../../research/NEXT_EXPERIMENT_PLAN.md#v2-f3-已完成到哪里)。
 
 ## Problem
 

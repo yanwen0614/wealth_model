@@ -1,74 +1,62 @@
 # 工程总图 ENGINE_MAP（2026-10）
 
-> 唯一训练入口 `train.py`，默认 `relative E0 / F=80 / H10 / 52类EMD`。
-> 回测唯一入口 `backtest/cnn_adapter/`（open-open，佣万2min5+印花卖万5+过户万1双边，仅long-only）。
-> 红线：2026-01~08烧掉样本不验收，只认2026-09后干净样本；`logs/`不入库（除`KEEP/baseline`）。
+> `train.py` 默认使用 `relative` 归一化、80 列特征和 10 个交易日的收益标签（H10）。52 类训练损失为 EMD（Earth Mover's Distance）。
+> `scripts/run_backtest.py` 通过 `backtest/cnn_adapter/` 回测只做多的策略。`rolling` 每日按前 N 名调整，`target` 按买入带和退出阈值调整。预测标签的期限由 H10 表示。[固定与历史费率](evidence_guide.md#数据交易费用与收益边界)
+> 前瞻样本范围与当前验收状态见 [策略现状](../README.md#策略现状)。`logs/` 不入库（`KEEP/baseline` 除外）。
 
-## 1. 生产链路（改动走质量门）
+## 1. 工程链路
 
 | 层 | 文件 | 职责 |
 |---|---|---|
-| 入口 | `train.py`、`train_retail.py` | CLI→config→dataloader→模型→Trainer，`featurenum`实测派生 |
+| 入口 | `train.py` | 主链路从 CLI 到配置、数据、模型及 Trainer，`featurenum` 由数据派生。`train_retail.py` 为独立零售实验入口。 |
 | 配置 | `config/defaults.py` | `NORMALIZE=relative`、`BINS=linspace(-0.38,0.38,51)`、`AdamW 3e-4`、`SEQ60/H10` |
-| 数据 | `data/dataset.py`、`reader.py`、`cs_mkt.py`、`schema.py`、`scaler.py`、`rolling_scaler.py`、`feature_cache.py` | `P18/R16/N12/G6=52 + mask + cs16 + mkt11 = F80`（`--no-cs_rank --no-mkt-factors` 回落 `F53`），`COLUMN_RULES`集中注册，`is_trading`过滤，warmup不作标签，`CACHE v3`，`reader` 按 row group 流式读 + `kline_time` 下推 |
+| 数据 | `data/dataset.py`、`reader.py`、`cs_mkt.py`、`schema.py`、`scaler.py`、`rolling_scaler.py`、`feature_cache.py` | 流式读 Parquet，过滤非交易行，计算特征并构造窗口。窗口历史补齐行不作标签日。归一化特征使用 `v3_relative_groups` 缓存格式。[列序与变换](per_code_normalization_spec.md) |
 | 模型 | `models/cnn_transformer/model.py`、`retail_friendly/` | CNN[k1,3,5,7,10]+Transformer(d256/n8/L4)；零售BCE pos_weight=2 |
 | 损失 | `criterion/emd_loss.py`、`dual_loss.py` | 默认EMD(p2+smooth0.1)，双头λ0.2 |
-| 训练 | `training/trainer.py`、`factory.py` | 依赖`run_log_dir`预建，早停+`CosineWarmup`（`build_optimizer_scheduler`；`--scheduler ReduceLROnPlateau` 可选用） |
-| 回测 | `backtest/cnn_adapter/` | open-open，`rolling/target`两模式，无空头 |
+| 训练 | `training/trainer.py`、`factory.py` | 从配置读取并确保 `run_log_dir` 存在，使用早停与 `CosineWarmup` 调度器。可显式选择 `--scheduler ReduceLROnPlateau`。 |
+| 回测 | `backtest/cnn_adapter/` | `rolling` 按每日 Top-N 调整，`target` 按买入带和退出规则调整，信号后按可执行开盘撮合。H10 是预测标签期限。 |
 
-## 2. 脚本（生产评估 vs 只读研究）
+## 2. 评估脚本与历史研究目录
 
 生产（`scripts/`）：`run_backtest.py`（真实引擎）、`eval_bins_mapping.py`
 （推理出`preds_full*.npz`四键`exp_ret/true_ret/dates/codes`）、
 `eval_three_way.py`（截面复核基准）、`analyze_preds.py`、`plot_topn_curve.py`。
 `frozen/` READ ONLY禁import。
 
-研究（已入库）：`research/m_research/scripts/m00~m08,dt_*`（m_t全套）、
+2026-10 研究快照：`research/m_research/scripts/` 中的 `m00_build.py`、`m05_risk.py` 和 `dt_*`，以及
 `research/goal_repro/r1~r3`（树复现）、`research/precision/`、
 `research/alpha_attribution/`、`research/unified_recalc/`、
-`research/market_neutral/`（见§4，脚本+小产物入库，大npz留TEMP/logs）。
+`research/market_neutral/`。当前实验入口见[实验计划](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)。
 
-## 3. 文档（三层）
+## 3. 文档入口
 
-- 当前入口契约：`AGENTS.md`、根 `README.md`、`pyproject.toml`
-  （torch cu130/cu126，`wheels/*.whl` 为仓库内提交产物，别改路径）。
-- `README_TRAINING_CHAIN.md` 记录历史训练链路。F3 共同初始化、策略恢复及验收状态见 [当前实验计划](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)。
-- 决策事实源：`docs/per_code_normalization_spec.md`（P/R/N/G+ColumnRule）、
-  `docs/prediction_target_and_tree_2026.md`（α/m+损失+择时+树定位总收口）、
-  `docs/archive/`（冻结A/七路关闭/大扫除编目`logs_manifest.csv`）。
-- 研究报告：`research/m_research/REPORT.md`（m方向幅度不可行、仅波动
-  IC+0.18显著、双塔证伪+预注册§5）、`logs/tree_verify/REPORT.md`（已恢复）、
-  `paper_jkx/{README,STATE_FREEZE}`（已停止）。
-  > **2026-10-30 变更**：`logs/tree_rebuild/SUMMARY.md` 已不可恢复（目录删除且会话库无记录），
-  > 不要再引用。`logs/tree_verify/REPORT.md` 已从会话库完整恢复回原位（gitignore 忽略，不入库）。
+[运行契约](../AGENTS.md) · [归一化规范](per_code_normalization_spec.md) · [当前实验计划](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划) · [历史训练快照](../README_TRAINING_CHAIN.md)
 
 ## 4. 实验治理（注册表为准，此处只留规则）
 
-> 明细（总表/结论/待验收队列/TEMP草稿政策）见 `research/README.md`，
-> 此处不重复贴表，结论以注册表为准。
+> `research/README.md` 是历史实验注册表。现行验收条件见[证据导航](evidence_guide.md#工程检查与正式验收)。
 > 规则：脚本+小json/csv入库；`*.npz/parquet/pth`一律不入库；各研究目录与
 > `scripts/frozen`为只读快照（ruff exclude），生产禁import；`__pycache__`不入库。
 
-## 5. 产物资产（`logs/`不入库，指针在此）
+## 5. 历史资产
 
-- 主模型：`logs/preds_full{A,B}_{2025,2026}.npz`+`eval_full*.json`+
-  `bt_2026_final_*/`（2026 target -7%，rolling -40~-49%）。
-  > **已失效**：`bt_2026_final_*` 与 `preds_full*` 均由旧训练数据（F60 `..._20260831_26c3db036a26`，
-  > 财务列含前视偏差）产出，不得再作为验收或对比依据；当前有效结果需在 PIT 数据上重跑。
-- 树：`logs/tree_verify/preds_p1/p2_*.npz`（16个，close+openopen双口径）+
-  `metrics_table/bt_table.json`（VAL 0.10~0.11/TEST 0.07~0.08，target噪声区）。
-  > **2026-10-30 变更**：`logs/tree_verify/` 与 `logs/tree_rebuild/` 目录已删除（释放 3.21 GB），
-  > 上述 npz 与 metrics json 均不在原位。文本证据另存
-  > `D:/code/cnn_full_20260905/logs_tree_evidence_20261030/`；npz 为可再生产物，需重跑
-  > tree_verify 脚本才能复得。`research/alpha_attribution/scripts/alpha_m.py` 的 8 个
-  > `logs/tree_verify/preds_*.npz` 硬编码路径因此已断，复跑前需重新生成预测缓存。
-- m研究：`logs/m_research/`（naked +42.6%→门+7.2%，双塔+51.4%→+9.3%）。
-- 本轮：`%TEMP%/{unified_recalc,market_neutral}/`（树胜A显著+0.048，
-  树-B不显著，spread全不显著；IC恒等maxdiff 0）。
-- KEEP：`logs/KEEP/`唯一有效存档，`run_*`轮转（保留10/2GiB，dry-run先列清单）。
+| 资产 | 状态与入口 |
+|---|---|
+| 主模型预测与回测 | **历史，验收失效。** `logs/preds_full*`、`bt_2026_final_*/` 使用含财务前视的旧 F60。 |
+| 树模型文本证据 | **本机可读。** `logs/tree_verify/REPORT.md` 由 Git 忽略。版本化结论见[树模型对照](prediction_target_and_tree_2026.md)。 |
+| 树模型预测与指标 | **历史，旧产物已删除。** `logs/tree_verify/` 下的旧 NPZ 和指标表需重算。复跑 `alpha_m.py` 前须生成对应预测缓存。本机文本证据另存 `D:/code/cnn_full_20260905/logs_tree_evidence_20261030/`。 |
+| 树模型重建摘要 | **历史，不可恢复。** `logs/tree_rebuild/SUMMARY.md` 已删除，未找到副本。 |
+| 市场项与零售档案 | [市场项研究](../research/m_research/REPORT.md) · [零售冻结记录](../paper_jkx/STATE_FREEZE.md) |
+| 其他本机研究输出 | `logs/m_research/`、`%TEMP%/{unified_recalc,market_neutral}/` 为历史产物位置，结论见[研究注册表](../research/README.md)。 |
 
-## 6. 最终结论
+日志保留与轮转见[日志约定](../log_manager/AGENTS.md)。
 
-> 结论只写 `research/README.md` 总表一份，此处只留一句话：
-> 排序树胜A显著、与B相当但变不了钱；m方向/幅度关门，只留波动风控气窗；
-> 精确VAL可买、2026不跨regime；下一步等2026-09后干净样本一次性验收。
+## 6. 研究结论入口
+
+当前结果与正式验收边界见 [策略现状](../README.md#策略现状)。历史模型和信号实验见 [研究注册表](../research/README.md)。
+
+## Backtest-core wheel
+
+CNN 的 `pyproject.toml` 和 `uv.lock` 锁定 `wheels/backtest_core-0.2.3-py3-none-any.whl`。发布源码提交为 `82340b6`，已合入相邻 `../backtest-core` 的 `main`（合入点 `8ad59b9`）。wheel 中 45 个 Python 模块与这两个提交的源码统一换行符后逐字节一致。wheel SHA-256 为 `83b017f2e614ef175fb7b22ad56f1ff800211085fc75faa3cdbdb3aeab4fee7c`。CNN 运行时从环境安装的 wheel 加载，编辑源码仓后需要重新发布才会影响 CNN。
+
+升级 wheel 时，先在独立开发环境中更新 core 的包版本，运行发布测试，并执行 `uv build --wheel` 生成 `dist/backtest_core-<版本>-py3-none-any.whl`。将新文件放入 CNN 的 `wheels/`，更新 `pyproject.toml` 的 `[tool.uv.sources]` 路径，用 `uv lock --upgrade-package backtest-core` 更新锁文件。随后在非共享验证环境同步依赖，核对 `backtest_core.__file__` 指向该环境的 `site-packages` 及版本，运行 CNN 定向回归。提交时一起纳入 wheel、配置与锁文件。历史报告仍以各自注明的 core 版本为准。

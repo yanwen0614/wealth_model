@@ -1,5 +1,5 @@
 # models/cnn_transformer — CNNTransformer
 
-- 入口 `model.py:66` `CNNTransformer`：`MultiWindowInceptionCNN(inception_blocks.py:193)` → `proj Linear → PositionalEncoding → TransformerEncoder → LayerNorm+Linear` 输出 `[batch,52]`。
-- `config.py:1` 仅定义默认值，真实 `featurenum/seq_len/num_classes` 由 `train.py:206` 按数据集校正；改 `d_model/nhead/layers/kernels` 同步改此处与 `train CNNTransformerConfig`。
-- `model.py:116` `__main__` 自检 `ModelConfig()→CNNTransformer→randn[8,featurenum,seq_len]` 可做单模型冒烟，不依赖数据。
+- `model.py` 的 `CNNTransformer.forward` 接收 `[batch, featurenum, seq_len]`，经多窗口 CNN、线性投影、位置编码及 Transformer 编码后返回 `(logits, ret_pred)`。默认 `logits` 为 `[batch, 52]`，开启 `gate_head` 时返回 `(logits, ret_pred, gate)`。
+- `train.py` 使用数据集实测维度回填模型的 `featurenum`，显式传值须与实测一致。`seq_len` 和 `num_classes` 分别由窗口配置和标签分箱决定。
+- `model.py` 的 `__main__` 使用随机张量做单模型冒烟，无需 Parquet 数据。

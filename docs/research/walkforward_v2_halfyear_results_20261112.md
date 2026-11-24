@@ -1,5 +1,9 @@
 # v2 折集 × half_year 训练协议：十折完整日历结果（2026-11-12）
 
+> **证据范围。** 本报告的训练与回测依赖后来证实含财务公告日前视的 F60，结果属于 `hypothesis_only`。重建数据后，早停、RankIC、预测、交易路径和逐折判据均可能变化，幅度和方向待重算。交易费用按执行日计，股息按税前计。[数据与验收边界](../evidence_guide.md#数据交易费用与收益边界)
+
+`hypothesis_only` 表示这些是历史开发结果。**#1–#10** 对应[预注册 §5 的十项判据](walkforward_prereg_v2_20261109.md)。其中 #1 看收益，#3 看股票占用并集，#7–#9 看参数稳定性，#10 看因果性。PIT 是时点可得性（point-in-time），要求决策只用当时已知的数据。`ledger` 是账户事件账本，`ExecutionOccupancy` 是按证券代码去重的占用。`validity="ok"` 表示账本结构校验通过；`early stop` 指用验证集指标选定训练轮次。
+
 > 产物根：`logs/walkforward_v2_halfyear/`（训练 + 回测）、`logs/walkforward_v2_halfyear_fullcalendar/`（推理）、
 > `logs/walkforward_v2_halfyear_7thr/`（预注册七点阈值回测，只回测不重训）、
 > `logs/walkforward_v2_halfyear_ledger/`（判据 #3 的逐笔 ledger，主档参数重跑回测）

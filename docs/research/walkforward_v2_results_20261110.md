@@ -1,5 +1,9 @@
 # v2 十折完整日历回测结果（backtest-core 0.1.3，2026-11-10）
 
+> **证据范围。** 本报告的逐折和连续账户结果依赖后来证实含财务公告日前视的 F60，结果属于 `hypothesis_only`。修订输入并重训后，预测、账户路径和连续净值均可能变化，幅度和方向待重算。交易费用按执行日计，股息按税前计。[数据与验收边界](../evidence_guide.md#数据交易费用与收益边界)
+
+**运行身份。** 本页数字来自 v2 十折 `expanding`，训练窗从 2015-07 起逐折扩展，主档为 `target(100,500)`，回测产物根为 `logs/walkforward_v2_core013_fullcalendar_bt/`。启动指纹记录当时的 Git 提交与工作区状态，core 0.1.3 由事后核对 wheel 和实装文件哈希确认，见 §1.1。[半年训练的独立结果](walkforward_v2_halfyear_results_20261112.md)
+
 > 对象：`logs/walkforward_v2_core013_fullcalendar_bt/`（10 折全量，已全部落盘）
 > 邻域网格：`logs/walkforward_v2_neighborhood/`（F1–F10 显式阈值 590/595/598/600/602/605/610，band=5）
 > 连续账户：`logs/walkforward_v2_continuous_fullcalendar/`（单一账户跨折不重置资金）
