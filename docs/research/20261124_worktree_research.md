@@ -2,9 +2,11 @@
 
 ## 汇总
 
-本轮登记了 30 个 worktree：主树 `cnn` 与 29 个 detached worktree；截至整理时全部 HEAD 为 `b404701b2cdb1872fe3c530655e4b6d89e410a4b`，非主树没有独有提交、tracked 修改或未跟踪 Git 文件。主树已有的 `.opencode/memory/HISTORY.md` 和 `MEMORY.md` 修改保留。
+本轮登记了 30 个 worktree：主树 `cnn` 与 29 个 detached worktree；全部 HEAD 为 `b404701b2cdb1872fe3c530655e4b6d89e410a4b`，非主树没有独有提交、tracked 修改或未跟踪 Git 文件。
 
-29 个研究树在整合时有 7,518 个文件、9,538,493,127 字节纳入核验清单，其中 246 个文件（8,983,411,260 字节）曾以硬链接镜像，其余 7,272 个文件普通复制。主树镜像副本已清理；研究文件仍保留在各原 worktree 的 ignored `tmp` 中。逐文件路径、采集时 SHA-256、汇集方式和隔离分类见[交付清单](20261124_worktree_research_manifest.csv)，其中镜像路径记录为历史位置。
+29 个研究树合计 15,227 个文件、约 15.1 GB。主树 `tmp/worktree_research_20261124/` 现存放筛选后的有效产物：**4,233 个文件、约 0.72 GB，全部以同盘硬链接落地**，覆盖每棵树的报告（271 份 .md）、协议、脚本、时间线日志（523 份）、清单和小于 10 MB 的结果表（含 CSV/JSON/JSONL/GZ/图片）。可再生的二进制中间缓存（`.npz/.npy/.parquet/.pth/.pkl`，10,970 个文件、约 10.7 GB）与 24 个 ≥10 MB 的文本结果（约 2.1 GB）未归集，保留在各原 worktree 的 ignored `tmp` 中，可按需重生成或再链接。保留与跳过逐文件记录见 `tmp/worktree_research_20261124/_kept_manifest.csv` 和 `_skipped_manifest.csv`；早期全量采集清单见[历史交付清单](20261124_worktree_research_manifest.csv)，其中镜像路径为历史位置。
+
+镜像内报告的超链接以原 worktree 相对结构为准。树内对小型 CSV/JSON 的引用可解析，指向被跳过缓存或原树的跨目录链接留在原 worktree 位置访问。
 
 微盘池内量价模型在历史主十折达到 8/10，平均每半年领先同池随机十股 4.76 个百分点，最近两个半年平均落后细风格匹配组合 1.13 个百分点。五日反转单独使用时在主窗领先同池随机，但在共同支持微盘池里去掉这一列重新训练，早期、主窗、近期三个阶段的平均收益均略有提高。现有结果支持继续检验池内选股，尚未确定收益来自哪项独立特征。原 CNN 加市值百分位后，主十折的微盘入选次数未增加。[池内量价模型](../../../sol-cross-1124/tmp/micro_skill/REPORT.md) · [反转特征删除检验](../../../sol-cross-1124/tmp/reversal_matrix/REPORT.md) · [原 CNN 市值输入对照](../../../sol-broad-1124/tmp/size_rank_cnn/RESULTS.md)
 
