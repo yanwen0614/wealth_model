@@ -234,6 +234,8 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 | [2026-11-11 v2 F10 退化门](agent/gate1-f10-pending-start-20261111.md) | 历史单折执行与一致性结果。 |
 | [D0 汇总文件覆盖事故](agent/incident-d0-summary-overwrite-20261109.md) | 原始字节不可恢复，记录重建与写保护。 |
 | [工程整理交接](agent/handoff-cnn-engineering-consolidation-20261030.md) · [3070 训练交接](agent/handoff-3070-training.md) | 历史环境和工作范围。 |
+| [2026-11-27 纯 F71 交接](agent/handoff-exp-xgb-cnn-blend-20261127.md) | worktree `exp-xgb-cnn-blend` 的断点续跑状态。 |
+| [2026-11-28 纯 F71 对账报告](agent/f71-pastonly-verification-report-20261128.md) | 纯 F71 + `past_only_v1` 的真实逐笔回测完整结论：优胜 `seed_ens_3` 7/10 pass、宽域平原、7 点邻域与 C3 审计、诚实边界。 |
 
 ### 问题跟踪（`docs/agent/issue/`）
 
