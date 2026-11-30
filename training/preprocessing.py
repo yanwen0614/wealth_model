@@ -95,6 +95,16 @@ def resolve_eval_mode_scope(
     return mode, scope
 
 
+def resolve_eval_context_membership(run_cfg: dict) -> str:
+    from data.reader import LEGACY_CONTEXT_MEMBERSHIP
+
+    metadata = run_cfg.get("preprocessing") or {}
+    membership = run_cfg.get("CONTEXT_MEMBERSHIP", metadata.get("context_membership", LEGACY_CONTEXT_MEMBERSHIP))
+    if metadata.get("context_membership", membership) != membership:
+        raise ValueError("checkpoint context_membership 与训练配置不匹配")
+    return membership
+
+
 def resolve_eval_featurenum(run_cfg: dict, cli_featurenum: int | None = None) -> int:
     """featurenum 实测派生：CLI 显式 > metadata.featurenum > len(feature_cols_out)。"""
     metadata = run_cfg.get("preprocessing") or {}

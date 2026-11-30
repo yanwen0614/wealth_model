@@ -7,11 +7,27 @@ import numpy as np
 import torch
 
 if sys.platform == "win32":
-    _DEFAULT_PARQUET = "Z:/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet"
+    # 股本 as-of 修复版（消息可知日口径），止于 2026-09-30。财务因子
+    # 逐版本 as-of + 公告 T+1 生效；TOT_SHARE 按 max(公告日, 变动日) 可知，
+    # 首条记录前为 NaN（不再 bfill 倒推）。旧 PIT 版 ``...e4b4814f0786``
+    # 的 TOT_SHARE 按变动日生效，公告滞后最长达 961 天。
+    _DEFAULT_PARQUET = (
+        "Z:/dev/train_data_t1_v2/"
+        "train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet"
+    )
 else:
-    _DEFAULT_PARQUET = "data/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet"
+    _DEFAULT_PARQUET = (
+        "data/test/train_data/"
+        "train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet"
+    )
 
 DEFAULT_PARQUET = _DEFAULT_PARQUET
+# 含财务前视偏差的历史数据集；仅在复现旧实验时显式传入。
+LEGACY_PARQUET_WITH_LOOKAHEAD = (
+    "Z:/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet"
+    if sys.platform == "win32"
+    else "data/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet"
+)
 DEFAULT_BINS = (np.linspace(-38, 38, 51) / 100).tolist()
 
 
@@ -83,6 +99,9 @@ _BASE_CONFIG = {
     "WARMUP_EPOCHS": 3, "LEARNING_RATE": 3e-4, "WEIGHT_DECAY": 1e-5, "EPOCHS": 50,
     "PATIENCE": 10, "LOG_DIR": "./logs",
     "CACHE_ENABLED": True, "CACHE_DIR": None, "REBUILD_CACHE": False,
+    # DataLoader 预取批数；None = PyTorch 默认（workers>0 时 2）。降到 1 可省
+    # 每 worker 1 个 batch 的常驻内存（峰值 ≈ workers × prefetch × batch）。
+    "PREFETCH_FACTOR": None,
     "SAMPLE_WEIGHT": False, "SAMPLE_WEIGHT_THRESHOLD": -0.02, "SAMPLE_WEIGHT_FACTOR": 2.0,
     # 交易门头（默认关）
     "GATE_HEAD": False, "GATE_LOSS_LAMBDA": 0.3, "GATE_POS_WEIGHT": 0.5,

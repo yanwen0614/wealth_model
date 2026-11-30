@@ -220,6 +220,7 @@ def cache_key(cfg, bins: np.ndarray, expected_identity: dict, feature_cols: list
         mkt_factors=cfg.mkt_factors,
         mkt_factor_list=resolve_mkt_factor_list(cfg.mkt_factor_list)
         if cfg.mkt_factors else None,
+        require_labels=getattr(cfg, "require_labels", True),
     )
 
 

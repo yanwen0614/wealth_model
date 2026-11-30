@@ -83,7 +83,7 @@ from models.cnn_transformer.config import ModelConfig
 from models.cnn_transformer.model import CNNTransformer
 from scripts.build_ohlc_path import build_ohlc_path
 from training.checkpoint import load_model_state
-from training.preprocessing import DEFAULT_ROLLING_SCOPE, ROLLING_SCOPES
+from training.preprocessing import DEFAULT_ROLLING_SCOPE, ROLLING_SCOPES, resolve_eval_context_membership
 from training.preprocessing import resolve_eval_featurenum as _resolve_eval_featurenum_canonical
 from training.preprocessing import resolve_eval_mode_scope as _resolve_eval_mode_scope_canonical
 from training.preprocessing import resolve_eval_scaler_path as _resolve_eval_scaler_path_canonical
@@ -120,11 +120,17 @@ def resolve_latest_checkpoint() -> str:
 
 
 def load_checkpoint_config(ckpt_path: str) -> tuple[dict, dict]:
+    from data.reader import LEGACY_CONTEXT_MEMBERSHIP
+
     cfg_path = os.path.join(os.path.dirname(ckpt_path), "config.json")
     if not os.path.exists(cfg_path):
         raise FileNotFoundError(f"checkpoint 同目录缺少 config.json: {cfg_path}")
     with open(cfg_path) as f:
         run_cfg = json.load(f)
+    membership = resolve_eval_context_membership(run_cfg)
+    if membership != LEGACY_CONTEXT_MEMBERSHIP:
+        raise ValueError(f"run_eval_pipeline 不支持 context_membership={membership!r}，"
+                         "请使用 walkforward_fullcalendar 或 eval_bins_mapping")
     mc = run_cfg.get("CNNTransformerConfig") or {}
     mc["pure_reg"] = bool(run_cfg.get("PURE_REG", False))
     return mc, run_cfg

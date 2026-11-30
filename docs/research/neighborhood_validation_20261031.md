@@ -2,6 +2,7 @@
 
 > 按 `docs/agent/handoff-cnn-experiment-20261031.md` §4 执行。
 > 所有数字为 2026-10-31 实测，脚本已固化在 `scripts/research/neighborhood_validation.py`（邻域扫描）/ `scripts/research/neighborhood_stability.py`（月度/季度分解、剔除最强月、排名翻转），复现命令见文末附录。
+> **数据口径**：本次实验使用旧 F60（`..._20260831_26c3db036a26.parquet`），其 13 个财务列含前视偏差；结论仅作历史参照，不得用于验收。
 
 ---
 

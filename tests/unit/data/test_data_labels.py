@@ -62,6 +62,19 @@ class TestRankIc(unittest.TestCase):
         expected = float((xr * yr).sum() / np.sqrt((xr ** 2).sum() * (yr ** 2).sum()))
         self.assertAlmostEqual(rank_ic(x, y), expected)
 
+    def test_rejects_nan_instead_of_silently_ranking_it(self):
+        """NaN 参与 argsort 会得到看似正常的值，必须显式拒绝。
+
+        推理路径的尾部样本 future_ret 为 NaN；若静默参与，IC 看似可算实为错误。
+        """
+        x = np.array([1.0, 2.0, 3.0, 4.0])
+        with self.assertRaises(ValueError):
+            rank_ic(x, np.array([1.0, 2.0, 3.0, np.nan]))
+        with self.assertRaises(ValueError):
+            rank_ic(np.array([1.0, np.nan, 3.0, 4.0]), x)
+        with self.assertRaises(ValueError):
+            rank_ic(x, np.array([1.0, 2.0, 3.0, np.inf]))
+
 
 if __name__ == "__main__":
     unittest.main()

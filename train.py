@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import random
+import sys
 from typing import Any, cast
 
 import numpy as np
@@ -34,6 +35,7 @@ import torch
 from config.defaults import make_default_config
 from data.dataset import ParquetDataConfig, ParquetDataset, _RollingDatasetState
 from data.feature_cache import resolve_cache_root
+from data.reader import LEGACY_CONTEXT_MEMBERSHIP
 from log_manager import LoggerManager
 from training import Trainer, load_model_state
 from training.factory import build_criterion, build_model, build_optimizer_scheduler
@@ -58,6 +60,18 @@ def set_all_seeds(seed: int):
     torch.cuda.manual_seed_all(seed)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
+
+
+def apply_cudnn_settings(benchmark: bool) -> None:
+    """--cudnn_benchmark：输入尺寸固定（seq_len/F/batch 恒定）时自动选最快卷积算法。
+
+    ``set_all_seeds`` 恒置 ``deterministic=True, benchmark=False``（可复现优先）；本开关
+    显式覆盖为 ``deterministic=False, benchmark=True``。两者互斥：benchmark 会选非确定性
+    算法，同种子不再逐位可复现，故默认关且必须显式 opt-in。
+    """
+    if benchmark:
+        torch.backends.cudnn.deterministic = False
+        torch.backends.cudnn.benchmark = True
 
 
 def configure_preprocessing(config: dict, normalize: str, rolling_scope: str = "e5") -> None:
@@ -132,6 +146,10 @@ def build_preprocessing_metadata(
 def parse_args(argv: list[str] | None = None, *, retail: bool = False):
     """CLI 解析；retail=True 取零售默认值（供 train_retail thin wrapper 复用，零行为漂移）。"""
     p = argparse.ArgumentParser(description="Parquet 直通训练")
+    p.add_argument("--bound_supervised_init", action="store_true", default=False,
+                   help="显式同进程 fresh 双角色绑定监督初始化（不支持目录恢复）")
+    p.add_argument("--bound_run_spec", type=str, default=None,
+                   help="绑定初始化的显式 JSON source/splits/budgets/model 参数")
     p.add_argument("--parquet", type=str, default=config['PARQUET_PATH'], help="parquet 路径")
     p.add_argument("--train_start", type=str, default=config['TRAIN_START'])
     p.add_argument("--train_end", type=str, default=config['TRAIN_END'])
@@ -184,6 +202,12 @@ def parse_args(argv: list[str] | None = None, *, retail: bool = False):
                    help="feature memmap 缓存根目录（默认 None：CNN_DATA_CACHE > 平台默认）")
     p.add_argument("--no_cache", action="store_true", help="关闭 feature memmap 缓存，回到原内存路径")
     p.add_argument("--rebuild_cache", action="store_true", help="跳过缓存命中，强制重建并写新 generation")
+    p.add_argument("--prefetch_factor", type=int, default=config["PREFETCH_FACTOR"],
+                   help="DataLoader 每 worker 预取批数（默认 None=PyTorch 的 2）。"
+                        "调低到 1 可省每 worker 1 个 batch 常驻内存；需 --num_workers>0")
+    p.add_argument("--cudnn_benchmark", action="store_true",
+                   help="设 torch.backends.cudnn.benchmark=True（输入尺寸固定时自动选最快卷积算法）。"
+                        "注意与 set_all_seeds 的 deterministic=True 冲突：开启后同种子不再逐位可复现")
     # 模型选择
     p.add_argument("--model", choices=["cnn_transformer", "retail_friendly"],
                    default=("retail_friendly" if retail else "cnn_transformer"),
@@ -212,7 +236,16 @@ def parse_args(argv: list[str] | None = None, *, retail: bool = False):
                    help="封存评估区间结束（默认 TEST_END）")
     p.add_argument("--sealed_manifest", type=str, default="auto",
                    help="封存清单路径（默认 run_log_dir/sealed_manifest.json；'auto' 自动派生）")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.bound_supervised_init:
+        provided = sys.argv[1:] if argv is None else argv
+        allowed = {"--bound_supervised_init", "--bound_run_spec"}
+        if retail or args.bound_run_spec is None or any(
+                token.startswith("--") and token.split("=",1)[0] not in allowed for token in provided):
+            p.error("bound initialization requires --bound_run_spec only; legacy/retail overrides unsupported")
+    elif args.bound_run_spec is not None:
+        p.error("--bound_run_spec requires explicit --bound_supervised_init")
+    return args
 
 
 def apply_args_to_config(cfg: dict, args, *, retail: bool = False) -> None:
@@ -226,6 +259,7 @@ def apply_args_to_config(cfg: dict, args, *, retail: bool = False) -> None:
     cfg['HORIZON'] = args.horizon
     cfg['BATCH_SIZE'] = args.batch_size
     cfg['NUM_WORKERS'] = args.num_workers
+    cfg['PREFETCH_FACTOR'] = args.prefetch_factor
     cfg['TRAIN_START'] = args.train_start
     cfg['TRAIN_END'] = args.train_end
     cfg['VAL_START'] = args.val_start
@@ -291,6 +325,8 @@ def build_parquet_data_config(cfg: dict) -> ParquetDataConfig:
         cache_enabled=cfg.get('CACHE_ENABLED', False),
         cache_dir=cfg.get('CACHE_DIR'),
         rebuild_cache=cfg.get('REBUILD_CACHE', False),
+        context_membership=cfg.get("CONTEXT_MEMBERSHIP", LEGACY_CONTEXT_MEMBERSHIP),
+        prefetch_factor=cfg.get('PREFETCH_FACTOR'),
         sample_weight=cfg.get('SAMPLE_WEIGHT', False),
         sample_weight_threshold=cfg.get('SAMPLE_WEIGHT_THRESHOLD', -0.02),
         sample_weight_factor=cfg.get('SAMPLE_WEIGHT_FACTOR', 2.0),
@@ -378,6 +414,12 @@ def _create_sealed_manifest_after_training(args, config: dict, history, best_pat
 
 def main():
     args = parse_args()
+    if args.bound_supervised_init:
+        from training.bound_initialization import execute_bound_initialization, read_run_spec
+
+        result = execute_bound_initialization(read_run_spec(args.bound_run_spec))
+        print(f"BOUND_INITIALIZATION status={result.status} run_dir={result.held.logger_manager.run_log_dir}")
+        return result
     # seed 必须在数据构建与模型初始化之前生效，保证 E1–E4 同一种子可复现
     set_all_seeds(args.seed)
     if args.smoke:
@@ -390,6 +432,7 @@ def main():
 
     # 覆盖 config（T13：经 apply_args_to_config 单一装配，主/零售共享）
     apply_args_to_config(config, args)
+    apply_cudnn_settings(args.cudnn_benchmark)
     if args.smoke and args.max_codes is None:
         config['MAX_CODES'] = 20
     config["CNNTransformerConfig"]['seq_len'] = config['SEQ_LEN']

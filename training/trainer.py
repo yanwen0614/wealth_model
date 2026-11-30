@@ -1,6 +1,7 @@
 import csv
 import logging
 import os
+from collections.abc import Callable
 from typing import Any, cast
 
 import numpy as np
@@ -12,6 +13,7 @@ from tqdm import tqdm
 from criterion.gate_loss import GateLoss
 
 from .batch import _compute_loss, _unpack_batch, _unpack_outputs
+from .bound_supervision import BoundSupervision, class_centers, daily_rank_ic, expected_return
 from .checkpoint import load_model_state
 from .early_stopping import EarlyStopping
 from .metrics import calculate_latter_half_metrics
@@ -52,11 +54,27 @@ class Trainer:
     """
     def __init__(self, model: nn.Module, config: dict,
                  train_loader: torch.utils.data.DataLoader, val_loader: torch.utils.data.DataLoader | None = None,
-                 criterion: nn.Module | None = None, optimizer: optim.Optimizer | None = None, scheduler: optim.lr_scheduler._LRScheduler | None = None):
+                 criterion: nn.Module | None = None, optimizer: optim.Optimizer | None = None, scheduler: optim.lr_scheduler.LRScheduler | None = None,
+                 *, bound_supervision: BoundSupervision | None = None,
+                 bound_device_observer: Callable[[str], None] | None = None):
         self.model = model
         self.config = config
         self.train_loader = train_loader
         self.val_loader = val_loader
+        self.bound_supervision = bound_supervision
+        if bound_device_observer is not None and bound_supervision is None:
+            raise ValueError("device observer requires explicit bound supervision")
+        self._bound_device_observer = bound_device_observer
+        self.bound_receipts: list[dict] = []
+        self.bound_rank_ics: list[dict] = []
+        self.bound_completed = False
+        self._bound_attempted = False
+        self.best_selected_epoch: int | None = None
+        self._bound_epoch_number = 0
+        if bound_supervision is not None:
+            self._init_bound(criterion, optimizer, scheduler)
+        elif config.get("EARLY_STOP_METRIC") == "rank_ic":
+            raise ValueError("rank_ic requires explicit bound_supervision")
         
         # 初始化训练组件
         self.criterion = criterion
@@ -92,7 +110,7 @@ class Trainer:
         self.val_accs = []
         
         # 设备配置
-        self.device = config.get('DEVICE', 'cuda' if torch.cuda.is_available() else 'cpu')
+        self.device = config['DEVICE'] if bound_supervision is not None else config.get('DEVICE', 'cuda' if torch.cuda.is_available() else 'cpu')
         self.model.to(self.device)
         assert self.criterion is not None, "Trainer 需要 criterion（损失函数）"
         self.criterion.to(self.device)
@@ -114,6 +132,142 @@ class Trainer:
             self.calibration_report: dict = {}
             self._metrics_csv_path = os.path.join(config["run_log_dir"], "epoch_metrics.csv")
             self._init_metrics_csv()
+
+    def _init_bound(self, criterion, optimizer, scheduler):
+        from criterion.emd_loss import EMDLoss
+
+        cfg = self.config
+        if cfg.get("EARLY_STOP_METRIC") != "rank_ic" or cfg.get("EARLY_STOP_MODE") != "max":
+            raise ValueError("bound supervision requires EARLY_STOP_METRIC=rank_ic, EARLY_STOP_MODE=max")
+        if self.val_loader is None or cfg.get("MODEL") == "retail_friendly":
+            raise ValueError("bound supervision requires ordinary classification train/validation")
+        if any(cfg.get(k, False) for k in ("DUAL_HEAD", "PURE_REG", "GATE_HEAD", "SAMPLE_WEIGHT")):
+            raise ValueError("bound supervision disables dual/pure_reg/gate/sample weights")
+        if cfg.get("SEED") != 42 or cfg.get("LEARNING_RATE") != 1.2e-3:
+            raise ValueError("bound fresh training requires declared seed42/lr1.2e-3")
+        if not isinstance(criterion, EMDLoss) or criterion.num_classes != 52:
+            raise ValueError("bound supervision requires 52-class EMDLoss")
+        if not isinstance(optimizer, optim.AdamW) or optimizer.state:
+            raise ValueError("bound supervision requires fresh AdamW")
+        if (cfg.get("scheduler") != "CosineWarmup" or not isinstance(scheduler, optim.lr_scheduler.LambdaLR)
+                or scheduler.optimizer is not optimizer or any(lr != 1.2e-3 for lr in scheduler.base_lrs)):
+            raise ValueError("bound supervision requires CosineWarmup LambdaLR at base lr1.2e-3")
+        self._bound_centers = class_centers(cfg["BINS"], cfg["num_classes"])
+        if "CENTERS" in cfg and not np.array_equal(np.asarray(cfg["CENTERS"]), self._bound_centers):
+            raise ValueError("CENTERS must match centers derived from BINS")
+        model_cfg = cfg.get("CNNTransformerConfig", {})
+        self._bound_shape = (model_cfg.get("featurenum"), model_cfg.get("seq_len"))
+        if any(not isinstance(d, int) or d < 1 for d in self._bound_shape):
+            raise ValueError("bound supervision requires explicit CNNTransformerConfig featurenum/seq_len")
+
+    def _observe_bound_device(self, boundary: str):
+        if self._bound_device_observer is not None:
+            self._bound_device_observer(boundary)
+
+    def _run_bound_epoch(self, role: str, epoch: int) -> dict:
+        bound = self.bound_supervision
+        assert bound is not None and self.optimizer is not None
+        training = role == "training"
+        loader = self.train_loader if training else self.val_loader
+        assert loader is not None
+        receipt = bound.begin(role, epoch)
+        self.model.train(training)
+        total_loss, correct, count = 0., 0, 0
+        labels_all, preds_all, scores, targets, dates = [], [], [], [], []
+        try:
+            with torch.enable_grad() if training else torch.no_grad():
+                for batch_index, batch in enumerate(loader):
+                    receipt.validate(batch)
+                    if tuple(batch.payload[0].shape[1:]) != self._bound_shape:
+                        raise ValueError("bound x feature/sequence shape differs from configured model")
+                    x, labels, y_ret = (t.to(self.device) for t in batch.payload)
+                    if training:
+                        self.optimizer.zero_grad()
+                    logits, _ret_pred, _gate_pred = _unpack_outputs(self.model(x))
+                    if not isinstance(logits, torch.Tensor) or logits.shape != (len(batch.sample_ids), 52):
+                        raise ValueError("bound model requires one logits tensor [B,52]")
+                    batch_scores = expected_return(logits, self._bound_centers)
+                    loss = _compute_loss(self.criterion, logits, None, labels, y_ret)
+                    if loss.ndim != 0 or not bool(torch.isfinite(loss)):
+                        raise ValueError("bound loss must be a finite scalar")
+                    if training:
+                        loss.backward()
+                        self._observe_bound_device("backward")
+                        self.optimizer.step()
+                        self._observe_bound_device("adam_step")
+                        self.global_step += 1
+                        receipt.confirm(batch, batch_index, self.global_step)
+                    preds = logits.argmax(dim=1)
+                    total_loss += float(loss.detach()) * len(labels)
+                    correct += int((preds == labels).sum())
+                    count += len(labels)
+                    labels_all.append(labels.detach().cpu())
+                    preds_all.append(preds.detach().cpu())
+                    if not training:
+                        scores.extend(batch_scores.tolist())
+                        targets.extend(y_ret.detach().cpu().double().tolist())
+                        dates.extend(batch.label_dates)
+                        self._observe_bound_device("validation")
+                        receipt.confirm(batch, batch_index, self.global_step)
+            rank = {} if training else daily_rank_ic(scores, targets, tuple(dates))
+            receipt.finish(bound.rng_end_provider(role, epoch))
+            result = {"loss": total_loss / count, "accuracy": correct / count,
+                      "labels": torch.cat(labels_all), "preds": torch.cat(preds_all)}
+            if not training:
+                result["rank_ic"] = rank
+                self.bound_rank_ics.append(rank)
+            return result
+        except BaseException as exc:
+            receipt.status = "partial" if receipt.status != "unknown" else "unknown"
+            receipt.failure = type(exc).__name__
+            self.bound_completed = False
+            raise
+        finally:
+            self.bound_receipts.append(receipt.summary())
+
+    def _train_bound(self):
+        if self.global_step or self._bound_attempted:
+            raise ValueError("bound train requires a fresh Trainer")
+        self._bound_attempted = True
+        epochs = self.config.get("EPOCHS", 50)
+        if not isinstance(epochs, int) or epochs < 1:
+            raise ValueError("bound EPOCHS must be positive")
+        for epoch in range(epochs):
+            train_loss, train_acc = self.train_epoch(epoch)
+            self.train_losses.append(train_loss)
+            self.train_accs.append(train_acc)
+            val = self.validate_epoch()
+            self.val_losses.append(val["loss"])
+            self.val_accs.append(val["accuracy"])
+            metric = val["rank_ic"]["rank_ic"]
+            checkpoint_config = dict(self.config)
+            checkpoint_config["bound_supervision"] = {
+                "epoch": epoch, "global_step": self.global_step,
+                "best_selected_epoch": epoch, "selection_metric": "rank_ic", "selection_mode": "max",
+                "rank_ic": val["rank_ic"], "train_receipt": self.bound_receipts[-2],
+                "val_receipt": self.bound_receipts[-1],
+                "preprocessing": {"training": self.bound_receipts[-2]["identity"]["preprocessing_id"],
+                                  "validation": self.bound_receipts[-1]["identity"]["preprocessing_id"]},
+            }
+            selected = self.early_stopping.best_score is None or metric >= self.early_stopping.best_score
+            # EarlyStopping minimizes; negation preserves all finite negative RankIC values.
+            self._observe_bound_device("before_checkpoint_save")
+            self.early_stopping(-metric, self.model, optimizer=self.optimizer,
+                                 scheduler=self.scheduler, epoch=epoch, config=checkpoint_config)
+            self._observe_bound_device("after_checkpoint_save")
+            if selected:
+                self.best_selected_epoch = epoch
+            if self.early_stopping.early_stop:
+                break
+            self.update_scheduler_epoch()
+        self._observe_bound_device("before_best_reload")
+        cpu_payload = self._bound_device_observer is not None and str(self.device).startswith("cuda:")
+        meta = load_model_state(self.early_stopping.path, self.model,
+                                map_location="cpu" if cpu_payload else self.device)
+        self._observe_bound_device("after_best_reload")
+        if meta["epoch"] != self.best_selected_epoch:
+            raise ValueError("bound checkpoint selected epoch mismatch")
+        self.bound_completed = True
 
     # ── 标签二值化（零售；原 RetailTrainer.binarize_labels）──
 
@@ -177,6 +331,10 @@ class Trainer:
             avg_train_loss: 平均训练损失
             avg_train_acc: 平均训练准确率
         """
+        if self.bound_supervision is not None:
+            self._bound_epoch_number = epoch
+            result = self._run_bound_epoch("training", epoch)
+            return result["loss"], result["accuracy"]
         assert self.optimizer is not None, "训练需要 optimizer"
         self.model.train()
         train_loss = 0.0
@@ -229,6 +387,9 @@ class Trainer:
         零售模式追加 ``precision/recall/f1/avg_p_bin/pos_ratio/n_val``；
         支持旧式 ``loss, acc, labels, preds = validate_epoch()`` 解包。
         """
+        if self.bound_supervision is not None:
+            result = self._run_bound_epoch("validation", self._bound_epoch_number)
+            return ValidationResult(**result)
         assert self.val_loader is not None, "验证需要 val_loader"
         self.model.eval()
         val_loss = 0.0 
@@ -408,6 +569,8 @@ class Trainer:
     
     def train(self):
         """执行完整的训练流程"""
+        if self.bound_supervision is not None:
+            return self._train_bound()
         # 检查验证集是否存在
         val_loader = self.val_loader
         has_val = val_loader is not None

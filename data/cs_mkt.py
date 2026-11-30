@@ -1,9 +1,4 @@
-"""截面 rank / 全市场因子：自 data.dataset 纯移动（T11 零逻辑改动）。
-
- canonical 位置：本模块为截面特征的唯一事实源；data.dataset 仅保留
- ParquetDataset._resolve/_compute_* 薄包装以兼容旧导入路径。
- 约束：cs/mkt 列旁路归一化、缺失填充与列序契约均与移动前逐位一致。
-"""
+"""计算截面排名与市场因子，并将填充后的派生列附加到归一化特征。"""
 from __future__ import annotations
 
 import numpy as np
@@ -17,6 +12,28 @@ from data.schema import (
 
 # 截面 rank 缺失（原始值 NaN/inf 或当日无有效截面）时的中性填充：rank∈[0,1] 的中位数。
 CS_RANK_FILL = 0.5
+
+
+def append_cross_sectional_features(
+    features: np.ndarray,
+    group: pd.DataFrame,
+    cs_rank_cols: list[str],
+    mkt_factor_cols: list[str],
+) -> np.ndarray:
+    """Append neutral-filled CS ranks and market factors in output column order."""
+    if cs_rank_cols:
+        ranks = np.nan_to_num(
+            group[cs_rank_cols].values.astype(np.float64),
+            nan=CS_RANK_FILL, posinf=CS_RANK_FILL, neginf=CS_RANK_FILL,
+        )
+        features = np.concatenate([features, ranks], axis=1)
+    if mkt_factor_cols:
+        factors = group[mkt_factor_cols].values.astype(np.float64)
+        fills = np.array([MKT_FACTOR_NEUTRAL[column] for column in mkt_factor_cols], dtype=np.float64)
+        missing_rows, missing_cols = np.nonzero(~np.isfinite(factors))
+        factors[missing_rows, missing_cols] = fills[missing_cols]
+        features = np.concatenate([features, factors], axis=1)
+    return features
 
 
 def resolve_cs_rank_features(feature_cols: list[str], requested: list[str] | None) -> list[str]:

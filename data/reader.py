@@ -29,7 +29,7 @@ from data.cached_dataset import (
     cache_key as _cache_key_for,
 )
 from data.cs_mkt import (
-    CS_RANK_FILL,
+    append_cross_sectional_features,
     compute_cross_sectional_rank,
     compute_market_factors,
     resolve_cs_rank_features,
@@ -40,7 +40,7 @@ from data.feature_cache import FeatureCache, resolve_cache_root
 from data.labels import _future_ret_open_open
 from data.rolling_scaler import RollingNormalizationConfig, RollingNormalizer
 from data.scaler import PerCodeGroupedScaler, RelativeScaler
-from data.schema import MKT_FACTOR_NEUTRAL, _default_feature_cols
+from data.schema import _default_feature_cols
 
 
 def resolve_feature_cols(pf: pq.ParquetFile, cfg: Any) -> tuple[list[str], list[str]]:
@@ -76,6 +76,32 @@ def build_read_cols(cfg: Any, feature_cols: list[str], all_cols: list[str]) -> l
     return list(dict.fromkeys(read_cols))
 
 
+LEGACY_CONTEXT_MEMBERSHIP = "legacy_future_live_v1"
+PAST_ONLY_CONTEXT_MEMBERSHIP = "past_only_v1"
+
+
+def context_membership_for(cfg: Any, *, calendar_mode: str = "supervised",
+                           context_membership: str | None = None) -> str:
+    """Validate explicit membership; legacy remains reproducible, not leak-free."""
+    if calendar_mode not in ("supervised", "label_free"):
+        raise ValueError("explicit supported calendar mode required")
+    default = PAST_ONLY_CONTEXT_MEMBERSHIP if calendar_mode == "label_free" else LEGACY_CONTEXT_MEMBERSHIP
+    mode = getattr(cfg, "context_membership", default)
+    if type(mode) is not str or mode not in (LEGACY_CONTEXT_MEMBERSHIP, PAST_ONLY_CONTEXT_MEMBERSHIP):
+        raise ValueError("unsupported context_membership")
+    if context_membership is not None and context_membership != mode:
+        raise ValueError("explicit context membership differs from config")
+    if calendar_mode == "label_free" and mode != PAST_ONLY_CONTEXT_MEMBERSHIP:
+        raise ValueError("label-free calendar requires past_only_v1")
+    if mode == PAST_ONLY_CONTEXT_MEMBERSHIP:
+        if cfg.normalize != "relative" or type(cfg.seq_len) is not int or cfg.seq_len != 60:
+            raise ValueError("past_only_v1 requires relative/seq60")
+        if (getattr(cfg, "cache_enabled", False) or getattr(cfg, "rebuild_cache", False)
+                or getattr(cfg, "cache_dir", None) is not None):
+            raise ValueError("past_only_v1 does not support dataset caches")
+    return mode
+
+
 def context_limit_for(cfg: Any) -> int:
     """context warmup 行数上限：rolling 且 role!=training 为 max(seq_len-1,251)，否则 max(seq_len-1,1)。"""
     if cfg.normalize == "rolling" and cfg.role != "training":
@@ -92,12 +118,120 @@ def _timestamp_scalar(pf: pq.ParquetFile, value: Any) -> pa.Scalar | None:
 
 
 def _filter_row_group(pf: pq.ParquetFile, row_group: int, columns: list[str],
-                      predicate: pc.Expression | None) -> pa.Table:
+                      predicate: pc.Expression | None, *, source_row_offset: int | None = None,
+                      decode_report: dict[str, int] | None = None) -> pa.Table:
     """读单个 row group 并按 arrow predicate 过滤（顺序保持文件物理顺序）。"""
     table = pf.read_row_group(row_group, columns=columns)
+    if decode_report is not None:
+        decode_report.update(row_group=row_group, decoded_bytes=table.nbytes,
+                             code_bytes=table.column("code").nbytes, rows=table.num_rows)
+    if source_row_offset is not None:
+        table = table.append_column("_source_row", pa.array(
+            np.arange(source_row_offset, source_row_offset + table.num_rows, dtype=np.int64)))
     if predicate is not None:
         table = table.filter(predicate)
     return table
+
+
+def read_training_positions(cfg: Any, feature_cols: list[str], all_cols: list[str]) -> pd.DataFrame:
+    """Explicit opt-in two-pass reader with physical positions and bounded context.
+
+    Narrow row groups retain at most 59 pre-start rows per code plus in-range
+    positions. Wide row groups decode normally, but only selected positions survive.
+    Physical source rows remain columns through all filters and date sorting.
+    """
+    with pq.ParquetFile(cfg.parquet_path) as pf:
+        return _read_training_positions(pf, cfg, feature_cols, all_cols)
+
+
+def _read_training_positions(pf: pq.ParquetFile, cfg: Any, feature_cols: list[str],
+                             all_cols: list[str]) -> pd.DataFrame:
+    selected = read_training_calendar(pf, cfg)
+    return read_training_selected(pf, cfg, feature_cols, all_cols, selected)
+
+
+def _retain_training_context(frame: pd.DataFrame, cfg: Any, start: pd.Timestamp,
+                              pre: dict[str, pd.DataFrame], active: list[pd.DataFrame]) -> None:
+    """Own bounded prehistory buffers; RG-local group/sort references die on return."""
+    in_range = cast(pd.DataFrame, frame[frame["kline_time"] >= start])
+    if len(in_range):
+        active.append(in_range)
+    for code, part in cast(pd.DataFrame, frame[frame["kline_time"] < start]).groupby("code", sort=False):
+        key = str(code)
+        merged = pd.concat([pre[key], part]) if key in pre else part
+        tail = merged.sort_values("kline_time").tail(context_limit_for(cfg))
+        pre[key] = pd.DataFrame({"code": [key]*len(tail), "is_trading": True,
+                                 "kline_time": tail["kline_time"].to_numpy(copy=True),
+                                 "_source_row": tail["_source_row"].to_numpy(dtype=np.int64, copy=True)})
+
+
+def read_training_calendar(pf: pq.ParquetFile, cfg: Any, *,
+                            decode_reports: list[dict[str, int]] | None = None,
+                            stage_guard: Any = None, calendar_mode: str = "supervised",
+                            context_membership: str | None = None) -> pd.DataFrame:
+    """Narrow calendar only; preserve physical locators and bounded prehistory."""
+    membership = context_membership_for(cfg, calendar_mode=calendar_mode, context_membership=context_membership)
+    start, end = pd.Timestamp(cfg.start_date), pd.Timestamp(cfg.end_date)
+    pre: dict[str, pd.DataFrame] = {}
+    active: list[pd.DataFrame] = []
+    offset = 0
+    for rg in range(pf.metadata.num_row_groups):
+        report: dict[str, int] | None = {} if decode_reports is not None else None
+        table = _filter_row_group(pf, rg, ["code", "kline_time", "is_trading"],
+                                  pc.field("is_trading") == True, source_row_offset=offset, decode_report=report)
+        if decode_reports is not None and report is not None:
+            decode_reports.append(report)
+        offset += pf.metadata.row_group(rg).num_rows
+        frame = table.to_pandas()
+        del table
+        if frame["kline_time"].isna().any() or frame["code"].isna().any():
+            raise ValueError("NaT/null source calendar")
+        frame = frame[frame["kline_time"] <= end]
+        _retain_training_context(frame, cfg, cast(pd.Timestamp, start), pre, active)
+        del frame
+        if stage_guard is not None:
+            stage_guard()
+    eligible = pd.concat(active, ignore_index=True) if active else pd.DataFrame(
+        {"code": pd.Series(dtype=str), "kline_time": pd.Series(dtype="datetime64[ns]"),
+         "is_trading": pd.Series(dtype=bool), "_source_row": pd.Series(dtype=np.int64)})
+    live = set(eligible["code"])
+    selected = pd.concat([*(v for k, v in pre.items() if membership == PAST_ONLY_CONTEXT_MEMBERSHIP or k in live),
+                          eligible], ignore_index=True)
+    selected = apply_excluded_codes_filter(cfg, selected)
+    selected = apply_time_filter_with_context(selected, cfg, calendar_mode=calendar_mode, context_membership=membership)
+    return selected.sort_values(["code", "kline_time"])
+
+
+def read_training_selected(pf: pq.ParquetFile, cfg: Any, feature_cols: list[str],
+                           all_cols: list[str], selected: pd.DataFrame, *,
+                           decode_reports: list[dict[str, int]] | None = None,
+                           stage_guard: Any = None) -> pd.DataFrame:
+    """Decode complete selected RG chunks, take physical rows, release each RG."""
+    positions = np.sort(selected["_source_row"].to_numpy(dtype=np.int64))
+    pieces: list[pd.DataFrame] = []
+    offset = 0
+    read_cols = build_read_cols(cfg, feature_cols, all_cols)
+    for rg in range(pf.metadata.num_row_groups):
+        size = pf.metadata.row_group(rg).num_rows
+        local = positions[(positions >= offset) & (positions < offset + size)] - offset
+        if len(local):
+            report: dict[str, int] | None = {} if decode_reports is not None else None
+            table = _filter_row_group(pf, rg, read_cols, None, source_row_offset=offset, decode_report=report)
+            taken = table.take(pa.array(local))
+            if decode_reports is not None and report is not None:
+                report["selected_decoded_bytes"] = taken.nbytes
+                decode_reports.append(report)
+            pieces.append(taken.to_pandas())
+            del taken, table
+            if stage_guard is not None:
+                stage_guard()
+        offset += size
+    if not pieces:
+        raise ValueError("no filtered source rows")
+    wide = pd.concat(pieces, ignore_index=True)
+    context_by_row = cast(pd.Series, selected.set_index("_source_row")["_transform_context"])
+    wide["_transform_context"] = cast(Any, wide["_source_row"]).map(context_by_row).astype(bool)
+    return wide.sort_values(["code", "kline_time"])
 
 
 def resolve_context_cutoff(pf: pq.ParquetFile, cfg: Any, start: pd.Timestamp | None) -> pd.Timestamp | None:
@@ -162,6 +296,8 @@ def read_parquet_streaming(cfg: Any, feature_cols: list[str], all_cols: list[str
 
     行数需预分配，故先用窄列过一遍拿每块行数与下界，再整列读一遍填充。
     """
+    if context_membership_for(cfg) == PAST_ONLY_CONTEXT_MEMBERSHIP:
+        return read_training_positions(cfg, feature_cols, all_cols)
     print(f"[ParquetDataset] 读取 parquet（流式）: {cfg.parquet_path}")
     pf = pq.ParquetFile(cfg.parquet_path)
     read_cols = build_read_cols(cfg, feature_cols, all_cols)
@@ -268,7 +404,8 @@ def apply_excluded_codes_filter(cfg: Any, df: pd.DataFrame) -> pd.DataFrame:
     return filter_excluded_codes(df, load_excluded_codes(resolved))
 
 
-def apply_time_filter_with_context(df: pd.DataFrame, cfg: Any) -> pd.DataFrame:
+def apply_time_filter_with_context(df: pd.DataFrame, cfg: Any, *, calendar_mode: str = "supervised",
+                                    context_membership: str | None = None) -> pd.DataFrame:
     """时间过滤并保留 context warmup 行（原 _load_and_prepare 时间段逐行移动）。
 
     context 上限：rolling 且 role!=training 为 max(seq_len-1,251)，否则 max(seq_len-1,1)；
@@ -278,6 +415,7 @@ def apply_time_filter_with_context(df: pd.DataFrame, cfg: Any) -> pd.DataFrame:
     路径），再用 `take(positions)` 一次性取行；避免对全列 DataFrame 做
     `sort_values/groupby.tail/isin/concat` 的多次整表复制（原实现峰值约 2 倍表宽）。
     """
+    membership = context_membership_for(cfg, calendar_mode=calendar_mode, context_membership=context_membership)
     df["kline_time"] = pd.to_datetime(df["kline_time"])
     if cfg.start_date:
         start = pd.to_datetime(cfg.start_date)
@@ -291,8 +429,9 @@ def apply_time_filter_with_context(df: pd.DataFrame, cfg: Any) -> pd.DataFrame:
         context = (
             narrow.sort_values("kline_time").groupby("code", sort=False).tail(context_limit)
         )
-        eligible_codes = pd.unique(df.iloc[np.flatnonzero(eligible_mask)]["code"])
-        context = context[context["code"].isin(eligible_codes)]
+        if membership == LEGACY_CONTEXT_MEMBERSHIP:
+            eligible_codes = pd.unique(df.iloc[np.flatnonzero(eligible_mask)]["code"])
+            context = context[context["code"].isin(eligible_codes)]
         context_pos = context.index.to_numpy()
         positions = np.concatenate([context_pos, np.flatnonzero(eligible_mask)])
         is_context = np.zeros(len(positions), dtype=bool)
@@ -405,6 +544,7 @@ def load_and_prepare(dataset: Any, scaler_stats: dict | object | None) -> None:
     F 列序恒为 [P→R→N→G→mask]+cs+mkt；warmup 不作标签日。
     """
     cfg = dataset.config
+    membership = context_membership_for(cfg)
     pf = pq.ParquetFile(cfg.parquet_path)
     feature_cols, _all_cols = resolve_feature_cols(pf, cfg)
 
@@ -432,12 +572,13 @@ def load_and_prepare(dataset: Any, scaler_stats: dict | object | None) -> None:
             apply_cache_hit(dataset, cache_data, scaler_stats, expected_identity, feature_cols)
             return
 
-    df = read_parquet_streaming(cfg, feature_cols, _all_cols)
+    df = (read_training_positions(cfg, feature_cols, _all_cols)
+          if membership == PAST_ONLY_CONTEXT_MEMBERSHIP else read_parquet_streaming(cfg, feature_cols, _all_cols))
     # is_trading 已由流式读取的箭头 predicate 过滤（恒为 True）；此处保留统一日志点。
     df = filter_is_trading(df)
     # 代码级黑名单紧随其后：只剔“整只股不可用”的代码，不读/不改 parquet 原文件。
     df = apply_excluded_codes_filter(cfg, df)
-    df = apply_time_filter_with_context(df, cfg)
+    df = apply_time_filter_with_context(df, cfg, context_membership=membership)
 
     # 截面 rank：必须在按 code 分组/排序与 max_codes 截断之前，在全体股票（含 context 行）
     # 的逐日截面上计算；否则 rank 只相对被保留的少数股票，语义错误。
@@ -482,7 +623,23 @@ def load_and_prepare(dataset: Any, scaler_stats: dict | object | None) -> None:
         save_cache(dataset, key)
 
 
-def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[str]) -> None:
+def transform_relative_group(code: str, group: pd.DataFrame, feature_cols: list[str],
+                             scaler: RelativeScaler, cs_rank_cols: list[str],
+                             mkt_factor_cols: list[str]) -> np.ndarray:
+    """Transform one code in the supplied row order; caller supplies chronological rows.
+
+    CS/MKT columns must already describe the full cross-section. This is the
+    relative build_groups path without label/window eligibility or group removal.
+    """
+    feat = group[feature_cols].values.astype(np.float64)
+    close = group["close"].values.astype(np.float64)
+    feat = scaler.transform_code(code, feat, feature_cols, close)
+    feat = append_cross_sectional_features(feat, group, cs_rank_cols, mkt_factor_cols)
+    return feat.astype(np.float32)
+
+
+def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[str],
+                 *, capture_contributor: Any = None) -> None:
     """按 code 建分组特征与滑动窗口索引（原 _load_and_prepare 分组段逐行移动）。
 
     context 保留为窗口 warmup 输入：group/feat/close/open 保留全部行（context 在先），
@@ -514,23 +671,6 @@ def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[st
         feat = group[feature_cols].values.astype(np.float64)  # 先 float64 便于处理 NaN
         close = group["close"].values.astype(np.float64)
         open_arr = group["open"].values.astype(np.float64)
-        # cs rank 提取为独立旁路矩阵：不进入 scaler/COLUMN_RULES，缺失填 neutral。
-        cs_feat = None
-        if dataset.cs_rank_cols:
-            cs_feat = np.nan_to_num(
-                group[dataset.cs_rank_cols].values.astype(np.float64),
-                nan=CS_RANK_FILL, posinf=CS_RANK_FILL, neginf=CS_RANK_FILL,
-            )
-        # 市场因子提取为独立旁路矩阵：不进入 scaler，缺失按 MKT_FACTOR_NEUTRAL 逐列填充。
-        mkt_feat = None
-        if dataset.mkt_factor_cols:
-            raw_mkt = group[dataset.mkt_factor_cols].values.astype(np.float64)
-            fills = np.array([MKT_FACTOR_NEUTRAL[column] for column in dataset.mkt_factor_cols],
-                             dtype=np.float64)
-            bad = ~np.isfinite(raw_mkt)
-            raw_mkt[bad] = np.take(fills, np.broadcast_to(np.arange(len(fills)), bad.shape)[bad])
-            mkt_feat = raw_mkt
-
         # NaN 填充 + 归一化（per_code / relative 按 code 独立）
         if cfg.normalize == "per_code":
             # per-code：需传入 close 供 P 组 relative
@@ -539,7 +679,8 @@ def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[st
         elif cfg.normalize == "relative":
             if not isinstance(dataset.scaler_stats, RelativeScaler):
                 raise ValueError("relative 数据集缺少有效 preprocessing")
-            feat = dataset.scaler_stats.transform_code(code, feat, feature_cols, close)
+            feat = transform_relative_group(code, group, feature_cols, dataset.scaler_stats,
+                                             dataset.cs_rank_cols, dataset.mkt_factor_cols)
         elif cfg.normalize == "rolling":
             if not isinstance(dataset.scaler_stats, _RollingDatasetState):
                 raise ValueError("rolling 数据集缺少有效 preprocessing identity")
@@ -555,39 +696,49 @@ def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[st
         else:
             feat = dataset._preprocess_features(feat, feature_cols)
 
-        # cs/mkt 输出列顺序 = 归一化输出（含 mask）后先 cs 后 mkt，与 feature_cols_out 一致。
-        if cs_feat is not None:
-            feat = np.concatenate([feat, cs_feat], axis=1)
-        if mkt_feat is not None:
-            feat = np.concatenate([feat, mkt_feat], axis=1)
+        if cfg.normalize != "relative":
+            feat = append_cross_sectional_features(
+                feat, group, dataset.cs_rank_cols, dataset.mkt_factor_cols,
+            )
 
         # context 保留为窗口 warmup 输入：group/feat/close/open_arr 保留全部行（context 在先），
         # 用 is_context 保证标签日恒为非 context 的真实交易日。
         is_context = group["_transform_context"].to_numpy()
         n = len(group)
-        if n < cfg.seq_len + cfg.horizon + 1:
+        require_labels = getattr(cfg, "require_labels", True)
+        # 推理模式只需完整历史窗口；带标签模式还需 horizon 的未来行算标签。
+        min_rows = cfg.seq_len + (cfg.horizon + 1 if require_labels else 0)
+        if capture_contributor is not None:
+            capture_contributor(code, group, _future_ret_open_open(open_arr, cfg.horizon))
+        if n < min_rows:
             skipped_codes += 1
             continue
 
         future_ret = _future_ret_open_open(open_arr, cfg.horizon)
 
-        max_s = n - cfg.seq_len - cfg.horizon
+        # 带标签：max_s = n - seq_len - horizon（窗口末行 + horizon 必须存在）
+        # 推理：  max_s = n - seq_len + 1     （只要窗口末行存在即可出信号）
+        max_s = (n - cfg.seq_len - cfg.horizon) if require_labels else (n - cfg.seq_len + 1)
         if max_s <= 0:
             skipped_codes += 1
             continue
 
-        # 预先过滤 context 标签日与标签 NaN 的窗口
+        # 预先过滤 context 标签日；带标签模式额外要求标签非 NaN。
+        # 推理模式不因未来标签缺失丢弃样本（标签只用于事后评价）。
         valid_starts = []
         for s in range(max_s):
             label_pos = s + cfg.seq_len - 1
             if is_context[label_pos]:
                 continue
-            if not np.isnan(future_ret[label_pos]):
-                # 可选：过滤特征窗口内全 NaN 过多的样本（已填充，此处可跳过）
-                valid_starts.append(s)
+            if require_labels and np.isnan(future_ret[label_pos]):
+                continue
+            valid_starts.append(s)
 
-        # 限制每股最大窗口数（随机采样或截断）
-        if cfg.max_windows_per_code is not None and len(valid_starts) > cfg.max_windows_per_code:
+        # 限制每股最大窗口数（随机采样或截断）。
+        # 推理模式（require_labels=False）由 ParquetDataset 保证传入上限为 None，
+        # 此处不再静默覆盖调用方值。
+        if (cfg.max_windows_per_code is not None
+                and len(valid_starts) > cfg.max_windows_per_code):
             # 均匀采样以保留时序覆盖
             idx = np.linspace(0, len(valid_starts) - 1, cfg.max_windows_per_code, dtype=int)
             valid_starts = [valid_starts[i] for i in idx]

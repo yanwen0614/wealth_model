@@ -4,7 +4,7 @@
 > 当前权威以 `AGENTS.md` + `data/schema.py` 为准。
 
 当前共同契约：训练数据来自 parquet，先过滤 `is_trading=False`；默认 `relative` 输出 `F=80`
-（52 raw feature `P18+R16+N12+G6` + 1 共享 `g9_observed_mask` + 16 `cs_*` + 11 `mkt_*`；`--no-cs_rank --no-mkt-factors` 回落 `F=53`）。`48` 是 `EXPORT_FACTORS` 原始因子集合，`F=45`（39+6 mask）/`F=55` 为历史 schema。
+（52 raw feature `P18+R16+N12+G6` + 1 共享 `g9_observed_mask` + 16 `cs_*` + 11 `mkt_*`；`--no-cs_rank --no-mkt_factors` 回落 `F=53`）。`48` 是 `EXPORT_FACTORS` 原始因子集合，`F=45`（39+6 mask）/`F=55` 为历史 schema。
 序列长度 `T=60`，horizon=10，标签为 `open[t+1+horizon]/open[t+1]-1`；51 个 BINS 边界对应
 `C=52`。`per_code` 模式 scaler 由训练集 fit 并保存为 `logs/scaler_per_code.pkl`，验证集复用该统计（`relative` 无 scaler）。
 
@@ -38,7 +38,7 @@ uv run --project . python train.py [选项]
 | `--patience N` | 10 | 早停耐心轮数 |
 | `--scheduler NAME` | `CosineWarmup` | LR 调度器（可选 `CosineAnnealingWarmRestarts` / `ReduceLROnPlateau`） |
 | `--normalize MODE` | `relative` | 归一化模式（`relative` / `per_code` / `rolling`） |
-| `--no-cs_rank` / `--no-mkt-factors` | 开 | 关闭后 `F` 从 80 回落到 53 |
+| `--no-cs_rank` / `--no-mkt_factors` | 两组特征开启 | 同时关闭后 `F` 从 80 回落到 53 |
 | `--featurenum N` | 实测派生 | 显式≠实测值直接 raise |
 | `--num_workers N` | 4 | DataLoader worker 数 |
 | `--seq_len N` | 60 | 序列长度 |
@@ -158,23 +158,24 @@ uv run --project . python scripts/plot_topn_curve.py \
 
 ## `scripts/run_backtest.py` — 逐日回测
 
-回测时序固定为 T 日决策、T+1 open 买入、T+1+horizon open 卖出（默认 horizon=10，即 T+11 open）。输入预测缓存与 `--parquet` 必须
-来自同一 open-open 口径；旧 close-close 缓存不可混用。
+策略在 T 日收盘后决策，订单在下一交易日开盘按规则执行。T+11 开盘是 H10 标签的终点，实际退出由策略决定。`--parquet` 使用生成该预测缓存的同一份数据和标签口径。[F60 版本与证据边界](../docs/evidence_guide.md#三代-f60-文件)
+
+运行前准备预测缓存、匹配的 Parquet 和可读的指数日线目录。旧 Windows 默认指数路径 `Z:/test/kline_index/day` 曾不可用，建议显式传 `--index_dir`。将下例的数据路径换为本机文件。
 
 ```
 uv run --project . python scripts/run_backtest.py \
   --preds logs/preds_a.npz logs/preds_b.npz \
-  --parquet "Z:/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet" \
-  --index_dir Z:/prd/kline_index/day --topn 10 --out_dir logs/bt_check
+  --parquet "D:/data/train.parquet" \
+  --index_dir "D:/data/kline_index/day" --topn 10 --out_dir logs/bt_check
 ```
 
 | 选项 | 说明 |
 |------|------|
 | `--preds` | 一个或多个 preds npz |
 | `--ohlc` | **已废弃**：adapter 直读 `--parquet` 真实 OHLC，显式传入仅告警并忽略 |
-| `--mode` | `rolling`（默认 TopN 固定持有）或 `target`（目标持仓数） |
-| `--target_size N` | target 模式下的目标持仓数 |
-| `--sell_buffer N` | target 模式的缓冲池大小（默认 500） |
+| `--mode` | `rolling` 按日调整前 N 名，`target` 按买入带与退出名次管理持仓。 |
+| `--target_size N` | `target` 的买入候选带宽度，默认 100。实际持仓受槽位和执行规则限制。 |
+| `--sell_buffer N` | 默认 500，持仓排名超过 `target_size + sell_buffer` 时触发排名退出。 |
 | `--exit-on-nonpositive` | target 模式：持仓预测 `<= exit_threshold` 即卖出（忽略缓冲池） |
 | `--exit_threshold F` | `--exit-on-nonpositive` 的预测阈值（默认 0.0） |
 | `--strong_buy_threshold F` | target 模式：绝对预测收益强买门槛，买入带内候选 `exp_ret >= F` 才买入，不满足者跳过留现金不补位（默认 0.0 = 关闭；负值报错；先 `strong_buy` 后涨停检查） |
@@ -183,7 +184,7 @@ uv run --project . python scripts/run_backtest.py \
 | `--stamp_rate F` | 卖出印花税费率（默认 0.0005，单边） |
 | `--min_commission F` | 单笔最低佣金（元，默认 5.0） |
 | `--topn N...` | rolling 模式各档位持仓数（默认 `5 10 20`） |
-| `--index_dir DIR` | 大盘指数日线 parquet 目录（默认 win32 `Z:/test/kline_index/day`；该路径实测不存在，当前可用 `Z:/prd/kline_index/day`） |
+| `--index_dir DIR` | 本机可读的指数日线 Parquet 目录。 |
 | `--benchmark_index CODE` | 基准指数代码（默认 `000300.SH` 沪深300） |
 | `--transfer_rate F` | 过户费费率（默认 0.00001，双边） |
 | `--cost_rate F` | **已废弃**：显式传入仅告警并忽略 |

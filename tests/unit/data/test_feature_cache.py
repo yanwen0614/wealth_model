@@ -206,6 +206,17 @@ class TestComputeCacheKey(unittest.TestCase):
         self.assertEqual(compute_bins_digest(bins), compute_bins_digest([float(b) for b in bins]))
         self.assertNotEqual(compute_bins_digest(bins), compute_bins_digest(bins[:-1]))
 
+    def test_require_labels_partitions_cache(self):
+        """无标签推理缓存必须与带标签缓存分开，双向都不能串用。"""
+        labeled = compute_cache_key(**_key_kwargs(require_labels=True))
+        default = compute_cache_key(**_key_kwargs())
+        inference = compute_cache_key(**_key_kwargs(require_labels=False))
+
+        # 默认保持旧语义：与显式 True 同 key，不无谓失效既有缓存
+        self.assertEqual(default, labeled)
+        # 推理模式索引不同，必须落到不同 key
+        self.assertNotEqual(inference, labeled)
+
 
 class TestCacheFormatVersion(_CacheTestCase):
     """T02: warmup 语义变更必须使携带旧语义的 generation 失效。"""

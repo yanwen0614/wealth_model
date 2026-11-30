@@ -18,8 +18,12 @@ from scripts.research.walkforward_folds import (
     COVERAGE_START,
     DIAGNOSTIC_FOLDS,
     FOLDS,
+    HALF_YEAR_MONTHS,
     TRAIN_START,
+    fold_for_protocol,
+    folds_for_protocol,
     get_fold,
+    half_year_train_start,
     main,
     validate_folds,
 )
@@ -106,6 +110,68 @@ class TestFoldDefinitions(unittest.TestCase):
         self.assertEqual(payload["coverage"], [COVERAGE_START, COVERAGE_END])
 
 
+class TestTrainProtocols(unittest.TestCase):
+    """训练窗协议：expanding 默认不变，half_year 每折 train_end 前 6 个日历月。"""
+
+    def test_expanding_is_default_and_unchanged(self):
+        self.assertEqual(folds_for_protocol("expanding"), FOLDS)
+        self.assertIs(folds_for_protocol(), FOLDS)
+        for fold in FOLDS:
+            self.assertIs(fold_for_protocol(fold), fold)
+            self.assertEqual(fold.train_start, TRAIN_START)
+
+    def test_half_year_window_is_previous_six_calendar_months(self):
+        expected = {
+            "F1": "2020-10-01",
+            "F2": "2021-04-01",
+            "F3": "2021-10-01",
+            "F4": "2022-04-01",
+            "F5": "2022-10-01",
+            "F6": "2023-04-01",
+            "F7": "2023-10-01",
+            "F8": "2024-04-01",
+            "F9": "2024-10-01",
+            "F10": "2025-04-01",
+        }
+        for fold in folds_for_protocol("half_year"):
+            self.assertEqual(fold.train_start, expected[fold.name], fold.name)
+            self.assertEqual(fold.train_end, get_fold(fold.name).train_end, fold.name)
+            # val/test 窗必须与 expanding 完全一致（只有训练窗变化）
+            base = get_fold(fold.name)
+            self.assertEqual((fold.val_start, fold.val_end, fold.test_start, fold.test_end),
+                             (base.val_start, base.val_end, base.test_start, base.test_end),
+                             fold.name)
+            validate_folds(folds_for_protocol("half_year"), protocol="half_year")
+
+    def test_half_year_train_start_is_first_of_month(self):
+        self.assertEqual(half_year_train_start("2021-03-31"), "2020-10-01")
+        self.assertEqual(half_year_train_start("2021-09-30"), "2021-04-01")
+        self.assertEqual(half_year_train_start("2024-03-31", HALF_YEAR_MONTHS), "2023-10-01")
+        self.assertEqual(half_year_train_start("2025-09-30"), "2025-04-01")
+
+    def test_unknown_protocol_rejected(self):
+        with self.assertRaises(ValueError):
+            folds_for_protocol("quarter")
+        with self.assertRaises(ValueError):
+            validate_folds(FOLDS, protocol="quarter")
+
+    def test_half_year_mismatch_rejected(self):
+        """协议与窗口不符必须显式失败，不得静默按错误窗口训练。"""
+        with self.assertRaises(ValueError) as ctx:
+            validate_folds(FOLDS, protocol="half_year")
+        self.assertIn("half_year", str(ctx.exception))
+
+    def test_cli_writes_protocol_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "half_year_folds.json")
+            self.assertEqual(main(["--out", out, "--protocol", "half_year"]), 0)
+            with open(out, encoding="utf-8") as handle:
+                payload = json.loads(handle.read())
+        self.assertEqual(payload["train_protocol"], "half_year")
+        self.assertEqual(payload["half_year_months"], HALF_YEAR_MONTHS)
+        self.assertEqual(payload["folds"][0]["train_start"], "2020-10-01")
+
+
 class TestBuildFoldArgs(unittest.TestCase):
     def _base(self):
         from train import parse_args
@@ -135,6 +201,13 @@ class TestBuildFoldArgs(unittest.TestCase):
         build_fold_args(base, get_fold("F1"), seed=42, patience=5, epochs=1, lr=3e-4,
                         batch_size=8, num_workers=0)
         self.assertEqual(snapshot, dict(vars(base)))
+
+    def test_half_year_fold_window_applied(self):
+        base = self._base()
+        fold = folds_for_protocol("half_year")[0]
+        args = build_fold_args(base, fold, seed=42, patience=5, epochs=1, lr=3e-4,
+                               batch_size=8, num_workers=0)
+        self.assertEqual((args.train_start, args.train_end), ("2020-10-01", "2021-03-31"))
 
 
 class _FakeGroup(dict):

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from backtest_core.contracts import Side
+from backtest_core.contracts.order import QuantityRule as CoreQuantityRule
 
 _PLACEHOLDERS = frozenset({"", "unknown", "none", "null", "n/a", "na", "tbd", "placeholder"})
 
@@ -78,3 +79,15 @@ class MappingQuantityRuleResolver:
         if len(matches) != 1:
             raise QuantityRuleError("代码或日期未唯一匹配数量规则")
         return matches[0]
+
+
+def to_core_quantity_rule(rule: QuantityRule, trading_date: date, side: Side) -> CoreQuantityRule:
+    """Convert an explicitly sourced, dated rule without inventing side-specific grids.
+
+    The caller retains the source rule for provenance/audit; core receives only
+    its neutral execution grid. Validation also rejects missing/expired rules.
+    """
+    if not isinstance(rule, QuantityRule):
+        raise QuantityRuleError("转换必须提供带来源的 QuantityRule")
+    rule.validate(side, rule.minimum, trading_date)
+    return CoreQuantityRule(rule.minimum, rule.step, rule.maximum, allow_full_available_exit=True)

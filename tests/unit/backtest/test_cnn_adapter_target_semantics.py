@@ -546,5 +546,56 @@ class TestTargetHoldingCap(_TargetFixtureMixin):
         self.assertEqual(len(after_entry.positions), 10)
 
 
+class TestBuyBudgetDenominator(_TargetFixtureMixin):
+    """``buy_budget_denominator`` 三档口径（``actual`` / ``pre_filter`` / ``fixed_nav``）。
+
+    ``actual``（默认）把全部可用现金均分给当日候选，因此**只买 1 只时该票接近满仓**。
+    ``fixed_nav`` 把每笔预算钉在 ``nav / _MAX_HOLDINGS``（受可用现金与空槽封顶），
+    因此**只买 1 只时其余资金留作现金**——这正是两者可区分的观测点。
+    """
+
+    def test_fixed_nav_keeps_cash_when_single_candidate(self):
+        """单候选场景：actual 近乎满仓；fixed_nav 只投约 nav/10，其余留现金。"""
+        days = trading_days(4)
+        sample = [(day, "000001.SZ", 0.30, 10.0, 10.0) for day in days]
+        pred_cache, parquet_path = self.build(sample, "fixed_nav_single")
+
+        actual = self.run_target(pred_cache, parquet_path, target_size=10, sell_buffer=500)
+        fixed = self.run_target(pred_cache, parquet_path, target_size=10, sell_buffer=500,
+                                buy_budget_denominator="fixed_nav")
+
+        # 取建仓后首个快照（index 1）；[-1] 是尾日强平后的 1.0 现金，不具区分力。
+        actual_cash = cash_ratios(actual)[1]
+        fixed_cash = cash_ratios(fixed)[1]
+        # actual 把 100% 可用现金压到唯一候选；fixed_nav 只投约 1/10。
+        self.assertLess(actual_cash, 0.05)
+        self.assertGreater(fixed_cash, 0.80)
+        self.assertGreater(fixed_cash, actual_cash)
+
+    def test_fixed_nav_matches_actual_when_slots_full_of_candidates(self):
+        """候选数 == 空槽数时两档等价：每笔都约 nav/10，故现金比接近。"""
+        days = trading_days(4)
+        codes = [f"{index:06d}.SZ" for index in range(1, 11)]
+        sample = [(day, code, 0.30 - 0.001 * index, 10.0, 10.0)
+                  for day in days for index, code in enumerate(codes)]
+        pred_cache, parquet_path = self.build(sample, "fixed_nav_full")
+
+        actual = self.run_target(pred_cache, parquet_path, target_size=10, sell_buffer=500)
+        fixed = self.run_target(pred_cache, parquet_path, target_size=10, sell_buffer=500,
+                                buy_budget_denominator="fixed_nav")
+
+        self.assertEqual(len(_snapshots(fixed)[1].positions), 10)
+        self.assertAlmostEqual(cash_ratios(actual)[1], cash_ratios(fixed)[1], places=3)
+
+    def test_unknown_denominator_rejected(self):
+        """未知口径显式拒绝，不做隐式回退。"""
+        days = trading_days(3)
+        sample = [(day, "000001.SZ", 0.30, 10.0, 10.0) for day in days]
+        pred_cache, parquet_path = self.build(sample, "fixed_nav_bad")
+        with self.assertRaisesRegex(ValueError, "buy_budget_denominator"):
+            self.run_target(pred_cache, parquet_path, target_size=1,
+                            buy_budget_denominator="not_a_mode")
+
+
 if __name__ == "__main__":
     unittest.main()

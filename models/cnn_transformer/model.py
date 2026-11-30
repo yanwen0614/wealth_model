@@ -105,7 +105,8 @@ class CNNTransformer(nn.Module):
                 nn.Linear(config.d_model, 1)
             )
 
-    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def encode(self, x: torch.Tensor) -> torch.Tensor:
+        """Return the shared time-pooled embedding without invoking prediction heads."""
         # x: [batch_size, featurenum, seq_len]
         # Step1: 多窗口CNN提取局部特征
         cnn_feat = self.multi_window_cnn(x)  # [batch, cnn_total_channels, seq_len']
@@ -122,6 +123,10 @@ class CNNTransformer(nn.Module):
         
         # Step5: 全局池化+双头/三头 (在seq_len维度求平均，共享 pooled_feat)
         pooled_feat = trans_out.mean(dim=0)  # [batch, d_model]
+        return pooled_feat
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        pooled_feat = self.encode(x)
         logits = self.fc_cls(pooled_feat)        # [batch, num_classes]
         ret_pred = self.fc_reg(pooled_feat).squeeze(-1)  # [batch]
         # 交易门头（可选）

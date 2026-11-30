@@ -95,6 +95,7 @@ def compute_cache_key(
     cs_rank_features: Sequence[str] | None = None,
     mkt_factors: bool = False,
     mkt_factor_list: Sequence[str] | None = None,
+    require_labels: bool = True,
 ) -> str:
     """由影响缓存内容/索引/标签的全部字段派生稳定 16-hex 短 key。"""
     payload = {
@@ -120,6 +121,10 @@ def compute_cache_key(
     if mkt_factors:
         payload["mkt_factors"] = True
         payload["mkt_factor_list"] = list(mkt_factor_list) if mkt_factor_list else []
+    # require_labels=False 会改变索引与样本数（推理覆盖到数据末日），必须使 key 失效，
+    # 否则会命中带标签语义的旧缓存。默认 True 不写入 key，保持既有缓存不变。
+    if not require_labels:
+        payload["require_labels"] = False
     return _canonical_digest(payload)[:16]
 
 

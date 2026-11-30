@@ -53,6 +53,7 @@ from data.cs_mkt import (
     resolve_mkt_factor_list as _resolve_mkt_impl,
 )
 from data.labels import _cross_sectional_excess, _future_ret_open_open, crash_conditioned_labels
+from data.reader import context_membership_for
 from data.reader import load_and_prepare as _load_and_prepare_impl
 from data.rolling_scaler import (  # canonical在data.rolling_scaler，兼容patch("data.dataset.RollingNormalizer")
     RollingNormalizationConfig,
@@ -142,18 +143,31 @@ class ParquetDataConfig:
     max_codes: int | None = None
     # 采样：每股最大窗口数（用于快速验证）
     max_windows_per_code: int | None = None
+    # 推理模式：False 时只要求历史窗口完整（seq_len），不要求未来标签可用。
+    # 训练/验证/带标签评价必须保持 True（默认），否则样本集合会变。
+    # 关闭时 valid_starts 用 `n - seq_len + 1`，标签位置为 NaN 的样本仍可产生预测；
+    # 下游评价需自行把缺失标签当缺失处理，不得当 0。
+    require_labels: bool = True
     # per_code 专用：是否添加 G9 mask
     per_code_add_mask: bool = True
-    # feature memmap 磁盘缓存（默认关，train.py 默认开；见 data/feature_cache.py）
+    # 特征 memmap 磁盘缓存（默认关，train.py 默认开；见 data/feature_cache.py）
     cache_enabled: bool = False
     cache_dir: str | None = None  # None -> 由 resolve_cache_root 决定（env/平台默认）
     rebuild_cache: bool = False  # True 时跳过命中、强制重建并写新 generation
+    # DataLoader 预取：None 用 PyTorch 默认（workers>0 时为 2）。每个 worker 预取
+    # prefetch_factor 个 batch，故峰值驻留 ≈ workers × prefetch × batch × 单样本字节。
+    prefetch_factor: int | None = None
     # 交易门头（head gate）：gate_label = 1（正常交易）if y_ret >= -0.015 else 0（跳过）
     gate_head: bool = False
     # 市场状态自适应损失加权
     sample_weight: bool = False  # 默认关，不影响已有 checkpoint
     sample_weight_threshold: float = -0.02  # 截面中位数收益低于此阈值时视为崩盘日
     sample_weight_factor: float = 2.0  # 崩盘日样本权重倍数
+    # Legacy preserves historical selection; only explicit past_only_v1 is causal here.
+    context_membership: str = "legacy_future_live_v1"
+
+    def __post_init__(self) -> None:
+        context_membership_for(self)
 
 
 class ParquetDataset(Dataset):
@@ -165,12 +179,24 @@ class ParquetDataset(Dataset):
     """
 
     def __init__(self, config: ParquetDataConfig, scaler_stats: dict | object | None = None):
+        context_membership_for(config)
         if not config.filter_is_trading:
             raise ValueError("filter_is_trading 必须为 True，禁止将合成行用于训练/评估")
         if config.role not in {"training", "validation", "evaluation"}:
             raise ValueError(f"未知 dataset role: {config.role}")
         if config.label_mode not in {"absolute", "excess", "crash_conditioned"}:
             raise ValueError(f"未知 label_mode: {config.label_mode}, 可选 absolute/excess/crash_conditioned")
+        if not getattr(config, "require_labels", True):
+            # 推理模式要覆盖完整日历；沿用训练采样上限会让某些交易日整日无信号。
+            if config.max_windows_per_code is not None:
+                raise ValueError(
+                    "require_labels=False 时禁止设置 max_windows_per_code"
+                    f"（当前 {config.max_windows_per_code}）：完整日历推理不能按股采样，"
+                    "请删除训练侧的采样配置；小样本调试请另行显式标记为 sampled")
+            if config.role == "training":
+                raise ValueError(
+                    "require_labels=False 只用于推理，不能用于 training role："
+                    "训练入口必须要求标签可用")
         self.config = config
         self.bins = np.array(config.bins, dtype=np.float64)
 
@@ -353,6 +379,25 @@ class ParquetDataset(Dataset):
     def __len__(self):
         return len(self.index)
 
+    def label_available(self, idx: int) -> bool:
+        """该样本是否有可用的评价标签（而非 F80 输入特征）。
+
+        ``require_labels=False`` 的推理样本可能覆盖到数据末日，此时
+        ``future_ret`` 为 NaN。下游 IC/准确率必须按本方法过滤，
+        不能用 ``np.digitize`` 得到的离散值（NaN 会落成看似合法的类别）。
+        """
+        code, s = self.index[idx]
+        label_pos = s + self.config.seq_len - 1
+        return bool(np.isfinite(self.groups[code]["future_ret"][label_pos]))
+
+    def label_availability(self) -> np.ndarray:
+        """逐样本的标签可用性布尔数组（长度 = ``len(self)``）。"""
+        out = np.zeros(len(self.index), dtype=bool)
+        for i, (code, s) in enumerate(self.index):
+            label_pos = s + self.config.seq_len - 1
+            out[i] = np.isfinite(self.groups[code]["future_ret"][label_pos])
+        return out
+
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         code, s = self.index[idx]
         g = self.groups[code]
@@ -442,14 +487,7 @@ class ParquetDataset(Dataset):
         print("=" * 60)
         print(f"[create_dataloaders] 创建训练集: {train_start} -> {train_end}")
         train_dataset = cls(train_cfg)
-        train_loader = DataLoader(
-            train_dataset,
-            batch_size=config.batch_size,
-            shuffle=True,
-            num_workers=config.num_workers,
-            pin_memory=True,
-            persistent_workers=config.num_workers > 0,
-        )
+        train_loader = cls._make_loader(train_dataset, config, shuffle=True)
         print(f"[create_dataloaders] 训练集样本数: {len(train_dataset):,} 特征数: {train_dataset.num_features}")
 
         val_loader = None
@@ -470,17 +508,28 @@ class ParquetDataset(Dataset):
             # 校验训练集与验证集输出特征数一致
             if val_dataset.num_features != train_dataset.num_features:
                 print(f"[create_dataloaders] 警告：训练/验证特征数不一致 {train_dataset.num_features} vs {val_dataset.num_features}，以训练集为准")
-            val_loader = DataLoader(
-                val_dataset,
-                batch_size=config.batch_size,
-                shuffle=False,
-                num_workers=config.num_workers,
-                pin_memory=True,
-                persistent_workers=config.num_workers > 0,
-            )
+            val_loader = cls._make_loader(val_dataset, config, shuffle=False)
             print(f"[create_dataloaders] 验证集样本数: {len(val_dataset):,} 特征数: {val_dataset.num_features}")
 
         return train_loader, val_loader, train_dataset.scaler_stats
+
+    @staticmethod
+    def _make_loader(dataset, config: ParquetDataConfig, *, shuffle: bool) -> DataLoader:
+        """按 config 构建 DataLoader；prefetch_factor 仅在 workers>0 且显式指定时下传。
+
+        PyTorch 在 ``num_workers=0`` 时对 ``prefetch_factor`` 报错，故 None 一律不下传；
+        显式值同时用于压低峰值内存（workers × prefetch 个 batch 常驻）。
+        """
+        kwargs: dict = {
+            "batch_size": config.batch_size,
+            "shuffle": shuffle,
+            "num_workers": config.num_workers,
+            "pin_memory": True,
+            "persistent_workers": config.num_workers > 0,
+        }
+        if config.num_workers > 0 and config.prefetch_factor is not None:
+            kwargs["prefetch_factor"] = int(config.prefetch_factor)
+        return DataLoader(dataset, **kwargs)
 
 
 if __name__ == "__main__":
