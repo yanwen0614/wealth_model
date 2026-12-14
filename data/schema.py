@@ -115,6 +115,20 @@ G9_RAW_FEATURES = (
 G9_OBSERVATION_SOURCE = G9_RAW_FEATURES
 G9_MASK_COLUMNS = ("g9_observed_mask",)
 
+# 上游 manifest v1.4 预计算面板列（cs_* 16 + mkt_* 11 + g9_observed_mask 1 = 28）。
+# 这些列由导出端按全市场 legacy 成员口径算好，读取后旁路使用；它们不是 raw 特征，
+# 因此不进入 FEATURE_GROUPS/APPROVED_RAW_FEATURES，但必须被认作合法 parquet 列，
+# 否则 `_default_feature_cols` 会把它们当 schema drift 告警并排除。
+PANEL_CS_RANK_COLUMNS: tuple[str, ...] = tuple(
+    f"cs_{column}" for column in DEFAULT_CS_RANK_FEATURES
+)
+PANEL_MKT_FACTOR_COLUMNS: tuple[str, ...] = DEFAULT_MKT_FACTOR_FEATURES
+PANEL_FEATURE_COLUMNS: tuple[str, ...] = (
+    *PANEL_CS_RANK_COLUMNS,
+    *PANEL_MKT_FACTOR_COLUMNS,
+    *G9_MASK_COLUMNS,
+)
+
 NORMALIZE_MODES = frozenset({"relative", "per_code", "rolling", "none"})
 
 PROHIBITED_COLUMNS = {
@@ -148,7 +162,9 @@ def _default_feature_cols(all_columns: list[str]) -> list[str]:
     missing = [col for col in APPROVED_RAW_FEATURES if col not in all_columns]
     if missing:
         raise ValueError(f"批准特征列缺失于 parquet: {missing}")
-    unknown = sorted(set(all_columns) - set(APPROVED_RAW_FEATURES) - PROHIBITED_COLUMNS)
+    unknown = sorted(
+        set(all_columns) - set(APPROVED_RAW_FEATURES) - set(PANEL_FEATURE_COLUMNS) - PROHIBITED_COLUMNS
+    )
     if unknown:
         warnings.warn(
             f"未知 parquet 列将被排除: {unknown}; 请更新 whitelist/blacklist 后再纳入训练。",
