@@ -25,6 +25,19 @@ from scripts.research.walkforward_folds_v2 import FOLD_NAMES_V2, get_fold_v2_for
 CACHE_PATH = Path("logs/f71_pastonly_cache_2019_2026.npz")
 OUT_ROOT = Path("logs/exp_f71_hyperparam_plateau")
 
+# Variants around baseline xgb_f71_exp (depth=6, seed=42, decay=None). The seed
+# trio is the only requirement for seed_ens_3; the rest are optional plateau arms.
+ALL_VARIANTS = [
+    ("depth4_s42", 4, 42, None),
+    ("depth6_s42", 6, 42, None),
+    ("depth8_s42", 8, 42, None),
+    ("depth6_s123", 6, 123, None),
+    ("depth6_s2024", 6, 2024, None),
+    ("depth6_decay547", 6, 42, 547.0),
+    ("depth6_decay365", 6, 42, 365.0),
+]
+SEED_VARIANTS = ("depth6_s42", "depth6_s123", "depth6_s2024")
+
 
 def _daily_centered_rank(values: np.ndarray, dates: np.ndarray) -> np.ndarray:
     df = pd.DataFrame({"date": dates, "val": values})
@@ -46,7 +59,15 @@ def _safe_label_mask(dates: np.ndarray, start_date: str, end_date: str, horizon_
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument(
+        "--variants", nargs="+", choices=[v[0] for v in ALL_VARIANTS],
+        default=[v[0] for v in ALL_VARIANTS],
+        help="Subset of variants to train; seed_ens_3 is built only if all three seeds are included.",
+    )
     args = parser.parse_args()
+    selected = set(args.variants)
+    variants = [v for v in ALL_VARIANTS if v[0] in selected]
+    build_ensemble = all(name in selected for name in SEED_VARIANTS)
 
     OUT_ROOT.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
@@ -56,17 +77,6 @@ def main() -> None:
     dates_all = cache["dates"]
     codes_all = cache["codes"]
     print(f"Loaded {len(y_all)} rows x {x_all.shape[1]} cols in {time.perf_counter()-t0:.1f}s", flush=True)
-
-    # Variants around baseline xgb_f71_exp (depth=6, seed=42, decay=None):
-    variants = [
-        ("depth4_s42", 4, 42, None),
-        ("depth6_s42", 6, 42, None),
-        ("depth8_s42", 8, 42, None),
-        ("depth6_s123", 6, 123, None),
-        ("depth6_s2024", 6, 2024, None),
-        ("depth6_decay547", 6, 42, 547.0),
-        ("depth6_decay365", 6, 42, 365.0),
-    ]
 
     preds_dir = OUT_ROOT / "preds"
     preds_dir.mkdir(parents=True, exist_ok=True)
@@ -105,7 +115,7 @@ def main() -> None:
 
         # Also build 3-seed ensemble (42, 123, 2024)
         ens_npz = preds_dir / "seed_ens_3" / f"{fold_name}.npz"
-        if not ens_npz.exists():
+        if build_ensemble and not ens_npz.exists():
             ens_npz.parent.mkdir(parents=True, exist_ok=True)
             s42 = np.load(preds_dir / "depth6_s42" / f"{fold_name}.npz")["exp_ret"]
             s123 = np.load(preds_dir / "depth6_s123" / f"{fold_name}.npz")["exp_ret"]
@@ -113,9 +123,10 @@ def main() -> None:
             r_ens = _daily_centered_rank(s42 + s123 + s2024, d_te).astype(np.float64) * 0.05
             np.savez(ens_npz, exp_ret=r_ens, true_ret=y_te_raw.astype(np.float64), dates=d_te, codes=c_te)
 
-        print(f"[{fold_name}] trained all 7 XGB hyperparam/seed variants + seed_ens_3", flush=True)
+        trained = f"{len(variants)} XGB variant(s)" + (" + seed_ens_3" if build_ensemble else "")
+        print(f"[{fold_name}] trained {trained}", flush=True)
 
-    all_vnames = [v[0] for v in variants] + ["seed_ens_3"]
+    all_vnames = [v[0] for v in variants] + (["seed_ens_3"] if build_ensemble else [])
     bt_dir = OUT_ROOT / "fold_bt"
     bt_dir.mkdir(parents=True, exist_ok=True)
 

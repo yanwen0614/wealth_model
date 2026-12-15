@@ -237,6 +237,7 @@ class ∈ `feature|bug-fix|simplification|architecture|process|testing`。规范
 | [2026-11-27 纯 F71 交接](agent/handoff-exp-xgb-cnn-blend-20261127.md) | worktree `exp-xgb-cnn-blend` 的断点续跑状态。 |
 | [2026-11-28 纯 F71 对账报告](agent/f71-pastonly-verification-report-20261128.md) | 纯 F71 + `past_only_v1` 的真实逐笔回测完整结论：优胜 `seed_ens_3` 7/10 pass、宽域平原、7 点邻域与 C3 审计、诚实边界。 |
 | [2026-12-01 纯 F71 独立复现](agent/f71-repro-official-window-20261201.md) | 官方 2015-07 窗复现到 7/10（折组成不同、F8 stale=1）；2016 放大窗降到 6/10，阈值平原不稳健；仍未达 8/10。 |
+| [2026-12-15 v1.4 产物复现 7/10](agent/f71-repro-v14-panel-20261215.md) | 用新 schema v1.4（含 28 预计算面板列）重建 F71 cache；`seed_ens_3` 在 thr810–1200 复现 7/10、stale=0，thr900 中位指标与原报告接近；thr800 退化为 5/10。 |
 
 ### 问题跟踪（`docs/agent/issue/`）
 
