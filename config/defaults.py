@@ -16,9 +16,11 @@ if sys.platform == "win32":
         "train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet"
     )
 else:
+    # v1.4 full export（2026-12-15）：60 raw + 28 预计算面板列，供 F71/past_only_v1
+    # 复现使用；旧 2026-09-30 产物仍保留在原路径，不覆盖/删除。
     _DEFAULT_PARQUET = (
-        "data/test/train_data/"
-        "train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet"
+        "/tmp/opencode/v14_full/"
+        "train_data_v1_F60-883a62c3_20130101-20260831_2fb22cbff370.parquet"
     )
 
 DEFAULT_PARQUET = _DEFAULT_PARQUET
