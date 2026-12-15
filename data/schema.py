@@ -134,6 +134,9 @@ NORMALIZE_MODES = frozenset({"relative", "per_code", "rolling", "none"})
 PROHIBITED_COLUMNS = {
     "code", "kline_time", "is_trading", "return_1d", "return_5d", "return_10d", "return_20d",
     "TOT_SHARE", "volume", "amount", "pe", "pb", "pcf", "ps",
+    # vwap 是价格水平类冗余列（与 open/high/low/close 同量纲且高度共线），
+    # 上游 61 raw 新增后明确排除，不进入训练特征。
+    "vwap",
     "revenue_growth", "profit_growth", "revenue_growth_qoq", "profit_growth_qoq",
 }
 

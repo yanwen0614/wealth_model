@@ -30,6 +30,12 @@ from data.schema import (
 BINS = (np.linspace(-25, 25, 51) / 100).tolist()
 CODES = {"A": 1.0, "B": 2.0, "C": 3.0}
 
+# 上游 manifest v1.4 的 61 raw = 52 批准特征 + 这些显式排除列；vwap 是最新新增列。
+EXTRA_RAW_61 = [
+    "return_1d", "return_5d", "return_10d", "return_20d",
+    "pe", "pb", "pcf", "ps", "vwap",
+]
+
 
 def _frame(n_days: int = 4, *, panel: bool = False, mask_by_code: dict | None = None) -> pd.DataFrame:
     dates = pd.date_range("2024-01-01", periods=n_days, freq="D")
@@ -90,14 +96,16 @@ class TestPanelSchemaWhitelist(unittest.TestCase):
     def test_panel_columns_are_known_and_raw_set_unchanged(self):
         self.assertEqual(len(PANEL_FEATURE_COLUMNS), 28)
         self.assertIn("g9_observed_mask", PANEL_FEATURE_COLUMNS)
-        all_columns = [*APPROVED_RAW_FEATURES, *PANEL_FEATURE_COLUMNS]
+        raw_61 = [*APPROVED_RAW_FEATURES, *EXTRA_RAW_61]
+        self.assertEqual(len(raw_61), 61)
+        all_columns = [*raw_61, *PANEL_FEATURE_COLUMNS]
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             cols = _default_feature_cols(all_columns)
         self.assertEqual(cols, list(APPROVED_RAW_FEATURES))
         self.assertFalse(
             [w for w in caught if "未知 parquet 列" in str(w.message)],
-            msg=f"面板列不应触发未知列告警: {[str(w.message) for w in caught]}",
+            msg=f"面板列/61 raw 不应触发未知列告警: {[str(w.message) for w in caught]}",
         )
 
 
