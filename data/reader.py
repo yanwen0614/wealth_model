@@ -57,7 +57,7 @@ def resolve_precomputed_panel_columns(
 
     判定仅按列名存在性，不假设 parquet schema 版本；整组列必须全部存在才采用，
     缺任一列即整组回退到本地重算，避免半组预计算/半组重算导致同批口径不一致。
-    `allow_cs_mkt=False`（past_only_v1）时只保留与截面成员无关的 g9 mask。
+    `allow_cs_mkt=False` 时只保留与截面成员无关的 g9 mask。
     """
     cs_cols: list[str] = []
     mkt_cols: list[str] = []
@@ -103,14 +103,21 @@ def read_parquet_table(cfg: Any, feature_cols: list[str], all_cols: list[str]) -
     return df
 
 
+def allow_precomputed_cs_mkt(cfg: Any, membership: str) -> bool:
+    """是否允许消费上游预计算 cs/mkt；past_only_v1 可用开关显式退出。"""
+    if membership != PAST_ONLY_CONTEXT_MEMBERSHIP:
+        return True
+    return bool(getattr(cfg, "use_precomputed_panel", True))
+
+
 def build_read_cols(cfg: Any, feature_cols: list[str], all_cols: list[str]) -> list[str]:
     """必需列清单（基础列 + 特征列 + 预计算面板列 + 重算 mkt 的额外列，保序去重）。"""
     membership = context_membership_for(cfg)
-    # past_only_v1 的截面成员口径与上游全市场 legacy 预计算不同，故不读取预计算 cs/mkt，
-    # 交由本地按本窗口成员重算；g9 mask 逐行独立于成员，可照常复用。
+    # 上游 precomputed 面板整组存在时直接读取；past_only_v1 默认消费，
+    # 仅在 use_precomputed_panel=False 时跳过读取、交由本地按本窗口成员重算。
     cs_cols, mkt_cols, use_g9_mask = resolve_precomputed_panel_columns(
         cfg, feature_cols, all_cols,
-        allow_cs_mkt=membership != PAST_ONLY_CONTEXT_MEMBERSHIP,
+        allow_cs_mkt=allow_precomputed_cs_mkt(cfg, membership),
     )
     read_cols = ["code", "kline_time", "close", "open", "is_trading"] + feature_cols
     if cfg.mkt_factors and not mkt_cols:
@@ -612,7 +619,7 @@ def load_and_prepare(dataset: Any, scaler_stats: dict | object | None) -> None:
     # 优先消费上游预计算面板列；整组列存在才采用，否则由下方 compute_* 本地重算。
     precomputed_cs_cols, precomputed_mkt_cols, precomputed_g9_mask = resolve_precomputed_panel_columns(
         cfg, feature_cols, _all_cols,
-        allow_cs_mkt=membership != PAST_ONLY_CONTEXT_MEMBERSHIP,
+        allow_cs_mkt=allow_precomputed_cs_mkt(cfg, membership),
     )
     dataset.precomputed_cs_cols = precomputed_cs_cols
     dataset.precomputed_mkt_cols = precomputed_mkt_cols

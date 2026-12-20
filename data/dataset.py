@@ -125,6 +125,10 @@ class ParquetDataConfig:
     #   （因子已是标准化时间序列：占比∈[0,1]、动量/波动/偏度为 z-score 量级，绝不能再做时序归一化）。
     mkt_factors: bool = False
     mkt_factor_list: list[str] | None = None
+    # 上游 parquet 已带整组 cs_*/mkt_* 时，默认直接消费（past_only_v1 亦同）；
+    # 置 False 时 past_only_v1 强制按本窗口成员重算 cs/mkt，legacy 行为不受影响。
+    # 注意：past_only_v1 不支持 dataset cache，故该开关不影响缓存 key。
+    use_precomputed_panel: bool = True
     # 数据集职责决定缓存失配时是否允许拟合。
     role: str = "training"  # "training" | "validation" | "evaluation"
     # 时间切分

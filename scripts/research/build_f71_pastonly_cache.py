@@ -1,6 +1,7 @@
 """Build single-pass causal F71 (no financial features) + past_only_v1 cache for 2019-10-01..2026-09-30."""
 from __future__ import annotations
 
+import argparse
 import time
 from pathlib import Path
 
@@ -16,8 +17,16 @@ F71_CS = [c for c in DEFAULT_CS_RANK_FEATURES if c not in FINANCIAL_FEATURES]
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", default="logs/f71_pastonly_cache_2019_2026.npz")
+    parser.add_argument(
+        "--recompute-panel", action="store_true",
+        help="Force past_only_v1 to recompute cs/mkt locally instead of consuming upstream panel columns.",
+    )
+    args = parser.parse_args()
+
     t0 = time.perf_counter()
-    out_path = Path("logs/f71_pastonly_cache_2019_2026.npz")
+    out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     cfg = ParquetDataConfig(
@@ -36,6 +45,7 @@ def main() -> None:
         require_labels=False,
         cache_enabled=False,
         context_membership="past_only_v1",
+        use_precomputed_panel=not args.recompute_panel,
     )
     ds = ParquetDataset(cfg)
     n = len(ds.index)
@@ -43,6 +53,11 @@ def main() -> None:
     first_code = ds.index[0][0]
     n_feat = ds.groups[first_code]["features"].shape[1]
     assert n_feat == 71, f"Expected 71 features, got {n_feat}"
+    print(
+        f"Precomputed panel: cs={len(ds.precomputed_cs_cols)} "
+        f"mkt={len(ds.precomputed_mkt_cols)} g9_mask={ds.precomputed_g9_mask}",
+        flush=True,
+    )
 
     print(f"Extracting {n} samples x {n_feat} features (F71 + past_only_v1, 2019-10~2026-09)...", flush=True)
     x = np.empty((n, n_feat), dtype=np.float32)

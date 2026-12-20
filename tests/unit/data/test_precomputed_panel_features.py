@@ -4,8 +4,8 @@
 1. schema 白名单识别 28 个面板列，不再告警为未知列，且不改变 52 列 raw 特征。
 2. parquet 已含整组面板列时直接复用，跳过本地 cs/mkt 重算与 g9 mask 重算。
 3. parquet 缺面板列时回退到原重算路径。
-4. past_only_v1 因截面成员口径不同，忽略预计算 cs/mkt 并按本窗口成员重算，
-   g9 mask 与成员无关仍可复用。
+4. past_only_v1 默认也消费预计算 cs/mkt（use_precomputed_panel=True）；
+   置 False 时可回退按本窗口成员重算 cs/mkt，g9 mask 始终复用预计算列。
 """
 import os
 import shutil
@@ -157,8 +157,8 @@ class TestPrecomputedPanelConsumption(unittest.TestCase):
         np.testing.assert_allclose(ds.groups["A"]["features"][:, mkt_col], 1.0, rtol=0, atol=1e-6)
 
 
-class TestPastOnlyIgnoresPrecomputedCsMkt(unittest.TestCase):
-    def test_past_only_recomputes_cs_mkt_but_reuses_g9_mask(self):
+class TestPastOnlyPrecomputedPanelSwitch(unittest.TestCase):
+    def test_past_only_uses_precomputed_cs_mkt_by_default(self):
         n_days = 70
         frame = _frame(n_days, panel=True, mask_by_code={"A": 0.0, "B": 1.0, "C": 1.0})
         with _parquet(frame) as path:
@@ -171,6 +171,38 @@ class TestPastOnlyIgnoresPrecomputedCsMkt(unittest.TestCase):
                 cs_rank_features=["dmi"],
             )
             with mock.patch(
+                "data.reader.compute_cross_sectional_rank",
+                side_effect=AssertionError("past_only 默认消费预计算 cs，不应重算"),
+            ), mock.patch(
+                "data.reader.compute_market_factors",
+                side_effect=AssertionError("past_only 默认消费预计算 mkt，不应重算"),
+            ):
+                ds = ParquetDataset(cfg)
+        self.assertEqual(ds.precomputed_cs_cols, ["cs_dmi"])
+        self.assertEqual(ds.precomputed_mkt_cols, ["mkt_breadth_up"])
+        self.assertTrue(ds.precomputed_g9_mask)
+        feat = ds.groups["A"]["features"]
+        cs_col = ds.feature_cols_out.index("cs_dmi")
+        mkt_col = ds.feature_cols_out.index("mkt_breadth_up")
+        mask_col = ds.feature_cols_out.index("g9_observed_mask")
+        np.testing.assert_allclose(feat[:, cs_col], 0.111, rtol=0, atol=1e-6)
+        np.testing.assert_allclose(feat[:, mkt_col], 0.777, rtol=0, atol=1e-6)
+        np.testing.assert_allclose(feat[:, mask_col], 0.0, rtol=0, atol=0)
+
+    def test_past_only_can_opt_out_and_recompute_cs_mkt(self):
+        n_days = 70
+        frame = _frame(n_days, panel=True, mask_by_code={"A": 0.0, "B": 1.0, "C": 1.0})
+        with _parquet(frame) as path:
+            cfg = _config(
+                path,
+                seq_len=60,
+                start_date="2024-01-06",
+                end_date="2024-12-31",
+                context_membership="past_only_v1",
+                cs_rank_features=["dmi"],
+                use_precomputed_panel=False,
+            )
+            with mock.patch(
                 "data.reader.compute_cross_sectional_rank", wraps=compute_cross_sectional_rank
             ) as cs_call, mock.patch(
                 "data.reader.compute_market_factors", wraps=compute_market_factors
@@ -180,13 +212,14 @@ class TestPastOnlyIgnoresPrecomputedCsMkt(unittest.TestCase):
         self.assertTrue(mkt_call.called)
         self.assertEqual(ds.precomputed_cs_cols, [])
         self.assertEqual(ds.precomputed_mkt_cols, [])
+        feat = ds.groups["A"]["features"]
         cs_col = ds.feature_cols_out.index("cs_dmi")
-        # 若误用预计算常量会得到 0.111；past_only 必须按本窗口成员重算得到 A=1/3。
-        np.testing.assert_allclose(ds.groups["A"]["features"][:, cs_col], 1.0 / 3.0, rtol=0, atol=1e-6)
-        # g9 mask 逐行独立于成员，仍复用预计算列（A=0 而非本地重算的 1）。
+        mkt_col = ds.feature_cols_out.index("mkt_breadth_up")
         mask_col = ds.feature_cols_out.index("g9_observed_mask")
-        np.testing.assert_allclose(ds.groups["A"]["features"][:, mask_col], 0.0, rtol=0, atol=0)
-
+        # 退出预计算后按本窗口成员重算：A 的真实 rank=1/3；预计算常量 0.111 未被使用。
+        np.testing.assert_allclose(feat[:, cs_col], 1.0 / 3.0, rtol=0, atol=1e-6)
+        np.testing.assert_allclose(feat[:, mkt_col], 1.0, rtol=0, atol=1e-6)
+        np.testing.assert_allclose(feat[:, mask_col], 0.0, rtol=0, atol=0)
 
 if __name__ == "__main__":
     unittest.main()
