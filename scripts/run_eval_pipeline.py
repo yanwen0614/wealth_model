@@ -238,12 +238,16 @@ def run_inference(
     model.eval()
     print(f"[pipeline] model loaded: {ckpt_path}, featurenum={featurenum}, device={device}")
 
+    # F80 等含面板特征的 checkpoint：必须按训练 config 开启 cs_rank/mkt_factors，
+    # 否则数据集只输出 52+mask、与 checkpoint featurenum=80 不匹配。
+    cs_rank = bool(run_cfg.get("CS_RANK", False))
+    mkt_factors = bool(run_cfg.get("MKT_FACTORS", False))
     ds = ParquetDataset(
         ParquetDataConfig(
             parquet_path=parquet,
             seq_len=seq_len,
             horizon=PREDICTED_HORIZON,
-            bins=list(DEFAULT_BINS),
+            bins=list(run_cfg.get("BINS") or DEFAULT_BINS),
             batch_size=batch_size,
             num_workers=0,
             normalize=mode,
@@ -253,6 +257,12 @@ def run_inference(
             start_date=start,
             end_date=end,
             feature_cols=feature_cols,
+            cs_rank=cs_rank,
+            cs_rank_features=run_cfg.get("CS_RANK_FEATURES"),
+            mkt_factors=mkt_factors,
+            mkt_factor_list=run_cfg.get("MKT_FACTOR_LIST"),
+            use_precomputed_panel=bool(run_cfg.get("use_precomputed_panel", True)),
+            context_membership="legacy_future_live_v1",
             role="evaluation",
             label_mode=run_cfg.get("LABEL_MODE", "absolute"),
         ),
