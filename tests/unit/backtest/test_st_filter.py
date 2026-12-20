@@ -15,6 +15,7 @@ from backtest.cnn_adapter.st_filter import (
     build_st_buy_eligible,
     st_filter_summary,
 )
+from config.paths import ST_FILTER_DB
 
 COLUMNS = (
     "id", "证券代码", "交易日期", "是否ST", "是否除权除息", "是否退市风险警示",
@@ -268,7 +269,7 @@ class TestCliDefaults(unittest.TestCase):
 
         opts, _rest = _build_parser().parse_known_args(["--fold", "F6", "--backtest"])
         self.assertFalse(opts.st_filter)
-        self.assertEqual(opts.st_filter_db, "Z:/prd/quant_data_prd.db")
+        self.assertEqual(opts.st_filter_db, ST_FILTER_DB)
         self.assertEqual(opts.st_filter_lookback_days, 10)
 
     def test_flag_on(self):

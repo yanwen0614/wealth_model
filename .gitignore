@@ -36,3 +36,8 @@ tmp/
 .opencode/*
 !.opencode/memory/
 .bluecode/
+
+# 跨平台路径兼容：Linux 上如手动建 Z: / data/test/kline_index 软链，不入库
+# 正式跨平台配置见 config/paths.py
+/Z:
+data/test/kline_index

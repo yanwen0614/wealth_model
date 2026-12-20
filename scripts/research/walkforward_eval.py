@@ -93,6 +93,7 @@ from backtest.cnn_adapter.st_filter import (
 )
 from backtest.engine import benchmark_index_nav, nav_metrics
 from config.defaults import DEFAULT_PARQUET
+from config.paths import INDEX_DIR, RAW_MARKET_DIR, ST_FILTER_DB, STATUS_DB
 from scripts.research.neighborhood_validation import (
     FEE_MODES,
     INITIAL_CAPITAL,
@@ -135,11 +136,12 @@ from scripts.run_backtest import (
 
 __all__ = ["backtest_fold", "evaluate_fold", "summarize", "verify_labels_horizon"]
 
-# 原始价执行上下文的数据源（与审计/quant 导出同源）
-DEFAULT_RAW_MARKET_DIR = "Z:/dev/kline/day"
-DEFAULT_STATUS_DB = "Z:/dev/quant_data_dev.db"
+# 原始价执行上下文的数据源（与审计/quant 导出同源）。
+# 路径由 config.paths 统一解析：Windows 实验机 Z: / Linux 本机 quant-data。
+DEFAULT_RAW_MARKET_DIR = RAW_MARKET_DIR
+DEFAULT_STATUS_DB = STATUS_DB
 # 策略层 ST/退市风险过滤（--st-filter）的默认事件库与自然日窗口。
-DEFAULT_ST_FILTER_DB = "Z:/prd/quant_data_prd.db"
+DEFAULT_ST_FILTER_DB = ST_FILTER_DB
 DEFAULT_ST_FILTER_LOOKBACK_DAYS = 10
 # 期末清仓缓冲交易日数（runner 的 build_terminal_plan 硬编码 3，必须一致）
 TERMINAL_BUFFER_DAYS = 3
@@ -188,8 +190,10 @@ STRATEGY_DAYS_PER_YEAR = 242
 # 硬约束：任意交易日持仓 ≤ 10（与 target_strategy._MAX_HOLDINGS 同值）。
 MAX_HOLDINGS = 10
 
-DEFAULT_INDEX_DIR_WIN = "Z:/prd/kline_index/day"
-DEFAULT_INDEX_DIR_POSIX = "data/test/kline_index/day"
+# 基准指数目录：两平台都取 config.paths.INDEX_DIR（Windows Z:/prd/...，
+# Linux <quant-data>/prd/...）。保留 _WIN/_POSIX 别名以兼容既有调用点。
+DEFAULT_INDEX_DIR_WIN = INDEX_DIR
+DEFAULT_INDEX_DIR_POSIX = INDEX_DIR
 DEFAULT_BENCHMARK = "000300.SH"
 
 

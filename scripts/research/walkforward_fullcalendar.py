@@ -627,10 +627,8 @@ def main(argv: list[str] | None = None) -> int:
         args.fold_set, args.out_root, args.old_root, args.train_protocol)
     folds = resolve_folds(args.fold_set, args.folds)
 
-    import sys
-    index_dir = args.index_dir or (
-        "Z:/prd/kline_index/day" if sys.platform == "win32"
-        else "data/test/kline_index/day")
+    from config.paths import INDEX_DIR
+    index_dir = args.index_dir or INDEX_DIR
 
     out_root = Path(out_root_str)
     out_root.mkdir(parents=True, exist_ok=True)

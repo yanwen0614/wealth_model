@@ -45,8 +45,11 @@ logger = logging.getLogger(__name__)
 # 统一实盘费率引用 backtest.cnn_adapter.common 唯一事实源（旧 engine 费率常量已冻结退役，
 # 此处不再引用；CLI 默认即统一口径：佣万2/min5 + 印花卖万5 + 过户万1双边）。
 
-DEFAULT_INDEX_DIR_WIN = "Z:/test/kline_index/day"
-DEFAULT_INDEX_DIR_POSIX = "data/test/kline_index/day"
+from config.paths import INDEX_DIR
+
+# 两平台统一取 config.paths.INDEX_DIR；保留 _WIN/_POSIX 别名兼容既有调用点。
+DEFAULT_INDEX_DIR_WIN = INDEX_DIR
+DEFAULT_INDEX_DIR_POSIX = INDEX_DIR
 DEFAULT_BENCHMARK_INDEX = "000300.SH"
 NOTE = ("adapter 口径：parquet 直读真实 OHLC（停牌 None 语义），不走 ohlc 路径表；"
         "策略为 open-open 口径（T+1 open 买入，T+1+horizon open 卖出）。"

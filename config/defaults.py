@@ -1,35 +1,20 @@
 """训练入口共用的默认配置。"""
 
-import sys
 from copy import deepcopy
 
 import numpy as np
 import torch
 
-if sys.platform == "win32":
-    # 股本 as-of 修复版（消息可知日口径），止于 2026-09-30。财务因子
-    # 逐版本 as-of + 公告 T+1 生效；TOT_SHARE 按 max(公告日, 变动日) 可知，
-    # 首条记录前为 NaN（不再 bfill 倒推）。旧 PIT 版 ``...e4b4814f0786``
-    # 的 TOT_SHARE 按变动日生效，公告滞后最长达 961 天。
-    _DEFAULT_PARQUET = (
-        "Z:/dev/train_data_t1_v2/"
-        "train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet"
-    )
-else:
-    # v1.4 full export（2026-12-15）：60 raw + 28 预计算面板列，供 F71/past_only_v1
-    # 复现使用；旧 2026-09-30 产物仍保留在原路径，不覆盖/删除。
-    _DEFAULT_PARQUET = (
-        "/tmp/opencode/v14_full/"
-        "train_data_v1_F60-883a62c3_20130101-20260831_2fb22cbff370.parquet"
-    )
+from config.paths import DEFAULT_TRAIN_PARQUET, LEGACY_PARQUET
 
-DEFAULT_PARQUET = _DEFAULT_PARQUET
+# 跨平台路径统一由 config.paths 解析（Windows 实验机 Z: / Linux 本机 quant-data）。
+# 训练 parquet = 股本 as-of 修复版（消息可知日口径），止于 2026-09-30。财务因子
+# 逐版本 as-of + 公告 T+1 生效；TOT_SHARE 按 max(公告日, 变动日) 可知，
+# 首条记录前为 NaN（不再 bfill 倒推）。旧 PIT 版 ``...e4b4814f0786``
+# 的 TOT_SHARE 按变动日生效，公告滞后最长达 961 天。
+DEFAULT_PARQUET = DEFAULT_TRAIN_PARQUET
 # 含财务前视偏差的历史数据集；仅在复现旧实验时显式传入。
-LEGACY_PARQUET_WITH_LOOKAHEAD = (
-    "Z:/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet"
-    if sys.platform == "win32"
-    else "data/test/train_data/train_data_v1_F60_20130101-20260831_26c3db036a26.parquet"
-)
+LEGACY_PARQUET_WITH_LOOKAHEAD = LEGACY_PARQUET
 DEFAULT_BINS = (np.linspace(-38, 38, 51) / 100).tolist()
 
 
