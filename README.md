@@ -1,67 +1,42 @@
 # CNN 股票策略研究
 
-本项目用 CNN-Transformer 为 A 股排序，再通过账户回测检验策略收益。
+本项目用排序模型（CNN-Transformer 及全市场 PIT XGBoost 对照）为 A 股选股，再通过 `backtest-core` 真实账户回测检验收益。
 
-**目前没有策略通过正式验收。** 策略须只用决策时已知的信息，扣除交易成本、滑点和股息税后，主窗收益非负且严格跑赢沪深300，并通过半年滚动与参数稳定性验证。实际持仓、锁定仓位、未上市权益和活跃买单涉及的股票去重后，任意时刻最多 10 只。
+**目前尚无策略通过正式验收。** 正式验收须只用决策时已知信息，扣除交易成本、滑点与完整税后股息税，主窗收益非负且严格跑赢沪深300，通过半年滚动与参数稳定性验证，且持仓、锁定、未上市权益与活跃买单去重后任意时刻 ≤ 10 只。
 
-**历史 v2 基线数据截至 2026-09-30；2026-12-26 已接入 `Z:/prd/` 最新数据至 2026-12-18（含 1 个月留出窗 2026-11-19..2026-12-18）。** 正式执行门禁（ST 封闭名册、完整持股期差别化股息税账本）仍未解除，目前仍没有策略通过正式验收。
-
-首次运行从[运行指南](AGENTS.md#commands)开始。查研究与工程材料用[文档索引](docs/README.md)。
+- **数据现状**：历史 v2 CNN 基线截至 `2026-09-30`；`2026-12-26` 已接入 `Z:/prd/` 最新数据至 `2026-12-18`（含 1 个月留出窗 `2026-11-19..2026-12-18`）。正式执行门禁（ST 封闭名册、完整持股期差别化股息税账本）仍未解除。
+- **导航**：运行与开发契约见 [AGENTS.md](AGENTS.md) · 文档总导航见 [docs/README.md](docs/README.md) · 口径与门禁见 [evidence_guide.md](docs/evidence_guide.md) · 研究报告总目录见 [docs/research/README.md](docs/research/README.md)。
 
 ## 策略现状
 
-**半年主档账面通过 6/10，退市估值归零后 5/10，均低于 8/10 门槛。七点稳定性未通过。** 半年与扩展两套 v2 结果均为 `hypothesis_only`，比较期止于 2025-09-30，输入有已确认的财务前视，股息按税前计。执行状态、行业 PIT 和税务门禁仍未解除。[半年结果](docs/research/walkforward_v2_halfyear_results_20261112.md) · [预注册协议](docs/research/walkforward_prereg_v2_20261109.md) · [当前计划](docs/research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划) · [证据范围](docs/evidence_guide.md)
+| 方案（数据 / 税口径） | F1–F10 | 关键指标 | 新数据 / OOD | 状态 |
+|---|---:|---|---|---|
+| **`B4060_p10_t1000`**（2026-12 PIT 170 维 XGB，20% 股息税压力） | **8/10** | `pos=9/10`、中位年化 `+35.92%`、超额 `+26.43pp`、MDD `11.09%`、`C3` 10/10 | `F11 +9.63%` · `F12 +1.37%`* · `F13_POST +1.75%` · **`OOD_1M +9.14%`** | 候选（`#8 undefined`、ST/税务门禁未解）[报告](docs/research/walkforward_b4060_pit_5215_20261226.md) · [脚本](scripts/research/walkforward_b4060_pit.py) |
+| `B4060_p10_t1200` / `p08_t1000`（同上） | 8/10 / **9/10** | `t1200`: `pos=10/10`；`p08`: 中位超额 `+28.68pp`、MDD `10.66%` | `t1200`: `F13_POST +2.37%`, `OOD +4.37%`；`p08`: `F13_POST −0.18%`, `OOD +9.14%` | 邻域对照（见上报告） |
+| `v2 half_year` CNN `target(100,500)`（截至 2026-09-30，税前） | 6/10（归零 5/10） | 中位累计 `+13.17%`、#7 `8/10`、#8 `−0.066`；事后 `(100,0)` `7/10`（归零 `6/10`） | 仅截至 2025-09-30 | 历史基线（含财务前视）[报告](docs/research/walkforward_v2_halfyear_results_20261112.md) · [预注册](docs/research/walkforward_prereg_v2_20261109.md) |
+| `v2 expanding` CNN `target(100,500)`（截至 2026-09-30，税前） | 6/10 | 五年连续账户 `+89.20%`（含 27.6 万元陈旧估值） | 仅截至 2025-09-30 | 历史对照 [报告 §2.2](docs/research/walkforward_v2_results_20261110.md#22-连续账户跨折不重置资金) |
+| `0017` v2 F3 联合仓位学习（单折税前） | 单折 | 联合 `−15.04%` vs 零更新 `−25.98%` vs 沪深300 `−14.35%` | — | 探索未过 [回放](docs/archive/f3_0017_full_candidate.md) · [计划](docs/research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划) |
 
-- **2026-12-26 全市场 5,215 股新数据 PIT 候选（`B4060_p10`）。** 修复 `v14_panel_latest` 财报列空值缺陷并重建严格 T+1 合并累计 YTD 财务特征（170 维）后，双时间尺度 GPU XGBoost 融合（40% expanding + 60% half_year）叠加相对流动性过滤（`cs_log_amt_20d >= 0.10`、`raw_price >= 2.0 元`）在 20% 现金股息预扣压力、`stale=0` 口径下达 **8/10**（`pos_exc=9/10`，中位年化 **+35.92%**，中位超额 **+26.43pp**，中位 MDD **11.09%**，`F11 +9.63%`、`F12 +1.37%` [`adjusted_fallback`]、`F13_POST +1.75%`、`OOD_1M +9.14%`，`C3` 账本 10/10 `union > 10 = 0`）；`thr=1200` 达 **8/10** 且 **10/10** 正超额（`F13_POST +2.37%`、`OOD_1M +4.37%`）；剔除底 8%（`p08_t1000`）达 **9/10**（`F13_POST −0.18%`、`OOD_1M +9.14%`）。正式门禁仍未解除：`#8` 因 F9/F10 七点零方差记 `undefined`，`st_verification="unverifiable"`，完整持股期差别化股息税账本待补。配套回测提速已合入 `main`（`60c7b7b`，单折热缓存约 60×）。[完整报告](docs/research/walkforward_b4060_pit_5215_20261226.md) · [复现脚本](scripts/research/walkforward_b4060_pit.py)
-- **证据最完整的是事前固定的排名带基线 `target(100,500)`。** 收盘按预测收益排序，从前 100 名中为最多 10 个槽位补仓，新增买单按现金预算等额分配。已有持仓跌出前 600 名时发出卖单，订单在下一交易日开盘按市场规则执行。H10 衡量未来 10 个交易日的标签收益，持仓期限由退出规则决定。半年训练、半年验证用 RankIC 选轮，再用下一半年做账户测试（将 2020-10 至 2025-09 按半年切为 10 个不重叠窗口，称「折」，编号 F1–F10）。RankIC 衡量排序质量，经济验收使用账户净值与同期基准。[预注册主档](docs/research/walkforward_prereg_v2_20261109.md) · [半年验证协议与结果](docs/research/walkforward_v2_halfyear_results_20261112.md)
-- **半年逐折表现。** 十个独立 `target(100,500)` 测试账户的主窗累计收益中位数为 **+13.17%**。最佳 v2 F5 **+40.59%** 对 **+8.87%**，最差 v2 F7 **−25.48%** 对 **−4.00%**，F7 最大回撤 **45.16%**。账面通过数使用 `peak_holdings` 实际持仓峰值代理。另行复核的历史 #3 三项并集在每折观测状态中均达 10 只，完整覆盖和活跃买单占用仍待核实。稳定性 #7 内侧五点同号 **8/10**，#8 留一 Spearman **−0.066**，两项均未通过。[主窗与计数口径](docs/evidence_guide.md#主窗与验收计数) · [逐折报告](docs/research/walkforward_v2_halfyear_results_20261112.md)
-- **多年扩展训练（expanding）的固定主档账面为 6/10。** 其五年跨折连续账户账面累计 **+89.20%**、年化 **+13.58%**，同期沪深300年化 **+0.23%**。账户跨折沿用仓位与现金，期末约 **27.6 万元**来自三只无当期价格历史的持仓（`002089.SZ`、`000971.SZ`、`002435.SZ`），均沿用最后有效价估值。半年逐折结果每折重置资金。[扩展训练与连续账户 §2.2](docs/research/walkforward_v2_results_20261110.md#22-连续账户跨折不重置资金)
-- **次选与对照。** 固定分批的「买三批／卖一批」「买一批／卖两批」「买三批／卖两批」分别账面通过 **6/10、5/10、5/10**。每日等权滚动 Top10 通过 **2/10**。历史树模型在与旧 CNN 的对比中排序更强，新 F80 主链路的策略收益仍未验证。[固定分批](docs/research/halfyear_four_arm_band10_results_20261114.md) · [滚动 Top10](docs/research/walkforward_v2_halfyear_results_20261112.md#42-rollingtop_n-变体) · [历史模型对比](docs/prediction_target_and_tree_2026.md)
-- **已知局限。** ST 状态库覆盖不足（`st_verification="unverifiable"`），申万 2021 版新增行业被回填到 1999 年。股息按税前计（`dividend_tax_status="pretax"`），固定路径静态扣 20% 毛股息后判定不变，完整税后路径尚未运行。`000004.SZ` 的 ROE、净利率和 ROA 在公告前切换为后来披露的值，依赖当前 Parquet 的实验只作历史开发证据。[门禁与重建状态](docs/evidence_guide.md)
-- **当前研究优先项是让模型共同学习选股和仓位动作。** 0017 单折全候选回放中，联合学习策略 **−15.04%**、零更新对照 **−25.98%**、沪深300 **−14.35%**。联合策略已保存，零更新对照可由共同初始化 0015 重建，冻结编码器的训练臂更新超时。回放使用已确认存在财务前视的输入，股息按税前处理。正式验证仍待重建数据及完成训练交付。[0017 结论](docs/archive/f3_0017_full_candidate.md) · [当前实验计划](docs/research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划)
+*\* `F12` 因原始库存在 `open=0.0` 异常走 `adjusted_fallback`。*
 
-### 半年主档与事后网格
-
-| 半年十折 `target` | 原账面 | 期末退市估值归零 |
-|---|---:|---:|
-| 事前主档 `(100,500)` | 6/10（距门槛 2 折） | 5/10 |
-| 事后 18 点最佳账面配置 `(100,0)` | 7/10（距门槛 1 折） | 6/10 |
-
-门槛为 8/10。事后最佳点仅作敏感性观察，仍未达到门槛，也未晋级。[半年报告 §4.1.2](docs/research/walkforward_v2_halfyear_results_20261112.md)
+- **`B4060_p10` 要点**：修复 `v14_panel_latest` 财报列空值缺陷并从 `quant_data_prd.db` 重建严格 T+1 合并累计 YTD 财务特征后，以 `40% expanding + 60% half_year` GPU XGBoost 融合叠加相对流动性过滤（`cs_log_amt_20d >= 0.10`、`raw_price >= 2.0 元`），全程无主动空仓（仅满仓轮动，退出阈值 `1000` / `1200`）。配套回测提速已合入 `main`（`60c7b7b`，单折热缓存约 `60×`）。
+- **历史 CNN 变体对照**：固定分批「买三卖一 / 买一卖二 / 买三卖二」账面分别 `6/10、5/10、5/10`；滚动 Top10 为 `2/10`；早期树模型对照见 [prediction_target_and_tree_2026.md](docs/prediction_target_and_tree_2026.md)。[固定分批](docs/research/halfyear_four_arm_band10_results_20261114.md) · [滚动 Top10](docs/research/walkforward_v2_halfyear_results_20261112.md#42-rollingtop_n-变体)
+- **未解除门禁（诚实披露）**：`st_verification="unverifiable"`（`history_status` 稀疏异常事件表）、申万 2021 行业回填、默认旧 Parquet `990e3d03e1f9` 的 `000004.SZ` 财务公告日前视、完整持股期差别化股息税账本尚未跑全 10 折，以及 `B4060_p10` 的 `#8` 因 F9/F10 七点零方差记 `undefined`。细节见 [证据与门禁总表](docs/evidence_guide.md#工程检查与正式验收)。
 
 ### 术语说明
 
-- **折**是一次独立训练、早停和测试回测。十折各用一个互不重叠的半年测试窗，`6/10` 表示其中六个窗口满足条件。
-- **F1–F10** 是测试窗的编号。F1 对应 2020-10 至 2021-03，F10 对应 2025-04 至 2025-09。
-- **排名带策略 `target`** 是回测策略名，`target_size=100` 指买入候选带的宽度，叠加 `sell_buffer=500` 得到退出阈值 600。`y` 是监督训练的标签。
-- **H10** 原始个股收益从信号日后的第 1 个交易日开盘算到第 11 个交易日开盘。历史半年主档训练用 `label_mode=excess`，先从个股 H10 收益减去同日有效股票的 H10 均值，再分箱。实际持仓期限由退出规则决定。[标签实现](data/labels.py)
-- **RankIC（验证集选轮）**是预测排序与实际标签收益排序的 Spearman 秩相关系数，用于选训练轮次。账户验收使用净值、同期基准和占用记录。
-- **沪深300**（`000300.SH`）是基准指数，按窗口首末收盘价计算收益，基准不计交易费。
-- **账户超额**是策略收益减同期沪深300收益，以百分点表示。v2 通过判据比较年化超额。0017 的 −0.69 个百分点比较同窗累计收益。训练标签的 `excess` 则扣同日股票截面均值。
-- **`expanding` / `half_year`** 共用同一套测试窗。`expanding` 从 2015-07 起逐折延长训练窗，约 4.75 至 9.25 年。`half_year` 每折训练恰半年，半年十折是正式验收口径。
-- **七点稳定性**在退出名次阈值 590、595、598、600、602、605、610 上分别回测。#7 要求 **10/10** 折的内侧五点均与本折主参数 600 的超额符号一致，实测 8/10，未过。#8 要求七点留一 Spearman 均值 ≥0.5，实测未过。#9 的局部超额极差通过。半年账面联合通过的 **8/10 门槛**是另一项计数。
-- **#3（冻结 v2 判据）**按代码去重计算实际持仓、锁定仓位和未上市权益，峰值上限为 10。现行全程硬约束还计活跃买单。[口径对照](docs/evidence_guide.md#主窗与验收计数)
-- **PIT**（point-in-time）要求只使用决策时点已知的数据。
-- **ST**（Special Treatment）是沪深交易所对财务状况或其他情况异常的股票实施的特别处理标记。
-- **E0（归一化实验臂）**是使用 `relative` 模式的历史对照。
-- **0017 / F3（仓位学习）**分别是一次训练尝试的编号和它使用的 v2 折号。F3 的测试窗为 2021-10 至 2022-03。
-- **U0 / UD（历史 D0 的 E 组股票池实验）**是共同候选池及其中符合上市时长、成交活跃度和市值要求的新买入子集。完整定义见[原 D0 冻结设计](docs/research/NEXT_EXPERIMENT_PLAN.md#原-d0-冻结设计)，展开后读 §6.1。
+- **折（F1–F10）**：互不重叠的半年测试窗（F1 `2020-10..2021-03`，F10 `2025-04..2025-09`）；`B4060` 另扩展至 `F11`（`25Q4–26Q1`）、`F12`（`26Q2–26Q3`）、`F13_POST`（`26.10–12`）与 `OOD_1M`（`26.11.19–12.18`）。
+- **排名带策略 `target(target_size, sell_buffer)`**：从前 `target_size` 名为最多 10 个槽位补仓，跌出 `target_size + sell_buffer` 卖出。
+- **H10 / `expanding` / `half_year`**：H10 为 `open[t+11]/open[t+1]-1`；`expanding` 从 `2015-07` 逐折延长训练窗，`half_year` 训练恰半年。
+- **七点稳定性（#7/#8/#9）**：在主退出阈值邻域 7 点回测；#7 检查内侧五点超额同号，#8 检查留一法 Spearman（均值 ≥ 0.5 且 10/10 有定义），#9 检查平台极差（≤ 15pp）。
+- **PIT / ST / #3**：PIT 指仅用决策时已知信息；ST 为特别处理股票；#3 冻结判据统计持仓、锁定与未上市权益并集 ≤ 10（现行目标另计活跃买单）。[完整口径](docs/evidence_guide.md#主窗与验收计数)
+- **0017 / U0 / UD / E0**：0017 为 F3 仓位学习运行号；E0 为 `relative` 归一化对照；U0/UD 为旧 D0 候选池与防御子集。[原 D0 设计](docs/research/NEXT_EXPERIMENT_PLAN.md#原-d0-冻结设计)
 
-## 默认训练配置
+## 默认训练与数据契约（速览）
 
-`train.py` 读取 Parquet。以下是当前代码默认值，半年基线的冻结运行参数见对应报告。
+详细命令、归一化分组与测试基线以 [AGENTS.md](AGENTS.md) 和 [per_code_normalization_spec.md](docs/per_code_normalization_spec.md) 为准（不在此重复展开）：
 
-当前默认契约（与 `config/defaults.py` + `data/schema.py` + `data/scaler.py` 一致）：
-
-- 默认读取 `train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet`，Windows 根为 `Z:/dev/train_data_t1_v2/`，其他平台根为 `data/test/train_data/`，并过滤 `is_trading=False` 的合成行。当前默认文件的财务列仍待重建。旧 `…20260831_26c3db036a26.parquet` 列为 `LEGACY_PARQUET_WITH_LOOKAHEAD`，供历史复现。
-- P 组在默认 `relative` 模式下做「相对昨收 → 裁剪」。`per_code` 做「相对昨收 → 稳健标准化 → 裁剪」。[三种模式的处理顺序](docs/per_code_normalization_spec.md#3-per-code-语义)
-- 默认模型输入为 `F=80`（52 个原始特征 + 1 个共享观测标记 + 16 个截面排名 + 11 个市场因子）。显式传入 `--no-cs_rank --no-mkt_factors` 得到 `F=53`。[特征维度与列序](docs/per_code_normalization_spec.md#输入维度)
-- 序列长度 `T=60`，预测期限为 10 个交易日。通用 `train.py` 默认使用原始 H10 收益（`label_mode=absolute`），历史 v2 主档使用截面超额标签。
-- `BINS` 含 51 个边界（`linspace(-0.38,0.38,51)`），对应 `C=52` 个类别。
-- 时序切分默认：训练 `2013-01-01~2025-06-30` / 验证 `2025-07-01~2025-12-31` / 测试 `2026-01-01~`。
-- **窗口历史补齐（context）**借用历史行构造首批 60 日输入，标签日仍在评估区间内。**滚动统计量预热**期间，rolling 在有效观测不足时用本折训练期的冻结统计量。[数据契约](AGENTS.md#data-contract)
-- 默认补齐用区间起始日及之后有数据的证券名单筛选历史行，早期截面可受后续成员影响。按折训练可显式选择 `past_only_v1`，其适用范围和命令见[历史成员选择](AGENTS.md#历史成员选择)。
-- 回测入口在 `backtest/cnn_adapter/`，默认基准为沪深300（`000300.SH`）。通用 CLI 使用固定费率，v2 滚动报告的印花税和过户费按执行日解析。[费用口径](docs/evidence_guide.md#数据交易费用与收益边界)
-- `scripts/frozen/*` 为冻结归档（自 `scripts/h10_rolling/*` + `scripts/wf_xgb_cs.py` 迁入，READ ONLY）：生产代码禁 import，复现命令见 `scripts/frozen/README.md`。
-
-当前运行契约见 [AGENTS.md](AGENTS.md)，归一化细节见 [per-code 归一化规范](docs/per_code_normalization_spec.md)。[README_TRAINING_CHAIN.md](README_TRAINING_CHAIN.md) 是历史交付快照，其中旧数据路径、参数和冒烟记录不作为当前默认或共同初始化完成证据。
+- **默认数据**：`train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet`（Windows 根 `Z:/dev/train_data_t1_v2/`，过滤 `is_trading=False`，旧财务列待正式重建）；`26c3db036a26` 为历史复现文件。
+- **默认特征与标签**：`relative` 归一化，`F=80`（52 原始 + 1 共享掩码 + 16 截面排名 + 11 市场因子），`T=60`，`H10`，52 类（51 边界 `linspace(-0.38,0.38,51)`）；默认切分 `2013-01-01~2025-06-30` / `2025-07-01~2025-12-31` / `2026-01-01~`。
+- **历史成员与回测**：按折训练可选 `--context-membership past_only_v1`（见 [AGENTS.md](AGENTS.md#历史成员选择)）；回测统一走 `backtest/cnn_adapter/`（基准 `000300.SH`，费用口径见 [evidence_guide.md](docs/evidence_guide.md#数据交易费用与收益边界)）。
+- **冻结快照**：`scripts/frozen/*` 只读归档（禁生产 import）；[README_TRAINING_CHAIN.md](README_TRAINING_CHAIN.md) 仅为 2026-09-01 历史交付快照。
