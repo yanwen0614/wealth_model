@@ -361,6 +361,6 @@ W1 和 2025 的 18 个源码及测试文件见 `8cd25a9`。W1 专用接口缺少
 
 | 子目录 | 文件数 | 说明 |
 |---|---:|---|
-| [`archive_202611_xgb_blend/`](archive_202611_xgb_blend/README.md) | 18 | 2026-11 `exp/xgb-cnn-blend` 与 F71 `past_only_v1` 独立探索脚本归档（无生产/测试引用；历史 `990e3d03e1f9` 含财务前视） |
+| [`archive_202611_xgb_blend/`](archive_202611_xgb_blend/AGENTS.md) | 18 | 2026-11 `exp/xgb-cnn-blend` 与 F71 `past_only_v1` 独立探索脚本归档（无生产/测试引用；历史 `990e3d03e1f9` 含财务前视） |
 | `causal_probe/` | 18 | 合成因果边界探针工具包 |
 | `commoninit_capacity_profile/` | 19 | 共同初始化容量与性能剖析工具包 |

@@ -1,6 +1,6 @@
-# `docs/research/` 研究报告总目录
+# `docs/research/AGENTS.md` — 研究报告总目录（AI Agent 入口）
 
-本目录是全部研究报告的**唯一详表索引**（顶层文件名保持不变以保护全仓交叉链接）。全仓文档分工见 [docs/README.md](../README.md)，策略结论速览见 [README.md](../../README.md#策略现状)，口径与门禁见 [evidence_guide.md](../evidence_guide.md)。
+本目录是全部研究报告的**唯一详表索引**（顶层文件名保持不变以保护全仓交叉链接）。面向人类的导航见上级 [docs/README.md](../README.md) 与 [README.md](../../README.md#策略现状)，口径与门禁见 [evidence_guide.md](../evidence_guide.md)。
 
 > 过程性审计与旧计划已于 2026-10-31 精简；下表按**状态与时间**分层归档。
 

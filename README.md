@@ -5,7 +5,7 @@
 **目前尚无策略通过正式验收。** 正式验收须只用决策时已知信息，扣除交易成本、滑点与完整税后股息税，主窗收益非负且严格跑赢沪深300，通过半年滚动与参数稳定性验证，且持仓、锁定、未上市权益与活跃买单去重后任意时刻 ≤ 10 只。
 
 - **数据现状**：历史 v2 CNN 基线截至 `2026-09-30`；`2026-12-26` 已接入 `Z:/prd/` 最新数据至 `2026-12-18`（含 1 个月留出窗 `2026-11-19..2026-12-18`）。正式执行门禁（ST 封闭名册、完整持股期差别化股息税账本）仍未解除。
-- **导航**：运行与开发契约见 [AGENTS.md](AGENTS.md) · 文档总导航见 [docs/README.md](docs/README.md) · 口径与门禁见 [evidence_guide.md](docs/evidence_guide.md) · 研究报告总目录见 [docs/research/README.md](docs/research/README.md)。
+- **导航**：运行与开发契约见 [AGENTS.md](AGENTS.md) · 文档总导航见 [docs/README.md](docs/README.md) · 口径与门禁见 [evidence_guide.md](docs/evidence_guide.md) · 研究报告总目录（AI/详表）见 [docs/research/AGENTS.md](docs/research/AGENTS.md)。
 
 ## 策略现状
 
