@@ -11,7 +11,7 @@
 
 | 方案（数据 / 税口径） | F1–F10 | 关键指标 | 新数据 / OOD | 状态 |
 |---|---:|---|---|---|
-| **`B4060_p10_t1000`**（2026-12 PIT 170 维 XGB，20% 股息税压力） | **8/10** | `pos=9/10`、中位年化 `+35.92%`、超额 `+26.43pp`、MDD `11.09%`、`C3` 10/10 | `F11 +9.63%` · `F12 +1.37%`* · `F13_POST +1.75%` · **`OOD_1M +9.14%`** | 候选（`#8 undefined`、ST/税务门禁未解）[报告](docs/research/walkforward_b4060_pit_5215_20261226.md) · [脚本](scripts/research/walkforward_b4060_pit.py) |
+| **`B4060_p10_t1000`**（2026-12 PIT 170 维 XGB，20% 股息税压力） | **8/10** | `pos=9/10`、中位年化 `+35.92%`、超额 `+26.43pp`、MDD `11.09%`、`C3` 10/10 | `F11 +9.63%` · `F12 +1.37%`* · `F13_POST +1.75%` · **`OOD_1M +9.14%`** | 候选（超额稳健，但 3 种子 headline 偏右上尾；`#8`/ST/税务未解）[主报告](docs/research/walkforward_b4060_pit_5215_20261226.md) · [超参](docs/research/hparam_validation_b4060_20261226.md) · [空仓](docs/research/cash_policy_evaluation_b4060_20261226.md) |
 | `B4060_p10_t1200` / `p08_t1000`（同上） | 8/10 / **9/10** | `t1200`: `pos=10/10`；`p08`: 中位超额 `+28.68pp`、MDD `10.66%` | `t1200`: `F13_POST +2.37%`, `OOD +4.37%`；`p08`: `F13_POST −0.18%`, `OOD +9.14%` | 邻域对照（见上报告） |
 | `v2 half_year` CNN `target(100,500)`（截至 2026-09-30，税前） | 6/10（归零 5/10） | 中位累计 `+13.17%`、#7 `8/10`、#8 `−0.066`；事后 `(100,0)` `7/10`（归零 `6/10`） | 仅截至 2025-09-30 | 历史基线（含财务前视）[报告](docs/research/walkforward_v2_halfyear_results_20261112.md) · [预注册](docs/research/walkforward_prereg_v2_20261109.md) |
 | `v2 expanding` CNN `target(100,500)`（截至 2026-09-30，税前） | 6/10 | 五年连续账户 `+89.20%`（含 27.6 万元陈旧估值） | 仅截至 2025-09-30 | 历史对照 [报告 §2.2](docs/research/walkforward_v2_results_20261110.md#22-连续账户跨折不重置资金) |
@@ -19,7 +19,10 @@
 
 *\* `F12` 因原始库存在 `open=0.0` 异常走 `adjusted_fallback`。*
 
-- **`B4060_p10` 要点**：修复 `v14_panel_latest` 财报列空值缺陷并从 `quant_data_prd.db` 重建严格 T+1 合并累计 YTD 财务特征后，以 `40% expanding + 60% half_year` GPU XGBoost 融合叠加相对流动性过滤（`cs_log_amt_20d >= 0.10`、`raw_price >= 2.0 元`），全程无主动空仓（仅满仓轮动，退出阈值 `1000` / `1200`）。配套回测提速已合入 `main`（`60c7b7b`，单折热缓存约 `60×`）。
+- **`B4060_p10` 要点与 2026-12-26 验证结论**：修复 `v14_panel_latest` 财报列空值缺陷并重建严格 T+1 合并累计 YTD 财务特征后，以 `40% expanding + 60% half_year` GPU XGBoost 融合叠加相对流动性过滤（剔除当日 20 日均成交额底 `10%`、`raw_price >= 2.0 元`，仅限新买入），无主动空仓；配套回测提速已合入 `main`（`60c7b7b`，单折热缓存约 `60×`）。[主脚本](scripts/research/walkforward_b4060_pit.py)
+  - **超参与排序稳健性**（[报告](docs/research/hparam_validation_b4060_20261226.md)）：20 个非基线训练扰动臂在 `F11` 与 `OOD_1M` 上 **20/20 全正**（中位超额 `+22.0pp`），确认超额 Alpha 属宽高原；但 3 种子 `8/10` / `+35.92%` / `F13 +1.75%` 偏右上尾（独立种子组 `(7,99,777)` 年化跌至 `+11.66%`、`E6_pit_hy` 早停中位仅 10 棵树；`mcw=150` 最均衡；日内排序标签不可替换）。
+  - **空仓与择时验证**（[报告](docs/research/cash_policy_evaluation_b4060_20261226.md)，累计 3,290 次真实回测）：纯规则、个股绝对胜率过滤与硬清仓开关均暂不替换默认满仓；`Tier 2E` 接入 `Z:/prd/` 外生源后发现 **「风格剪刀差 × 波动/回撤」浅层树（`XGB5` 预测逆回购 `cash_rank_t`）** 在严格非重叠 10 日检验下 **13/13 折正 IC**、五分位单调（`+5.08% → −0.77%`），温和停买 `q80_pause` 将年化由 `+35.9%` 提至 `+37.3%`、MDD 由 `11.1%` 降至 `9.8%`。
+  - **进行中**：围绕「10 种子 × 深度 `5/6` + `mcw=150` + 消除 `E6` 过早停 + `Tier 2E` 平滑软控仓」的稳健升级实验正在运行，完成后回填结论。
 - **历史 CNN 变体对照**：固定分批「买三卖一 / 买一卖二 / 买三卖二」账面分别 `6/10、5/10、5/10`；滚动 Top10 为 `2/10`；早期树模型对照见 [prediction_target_and_tree_2026.md](docs/prediction_target_and_tree_2026.md)。[固定分批](docs/research/halfyear_four_arm_band10_results_20261114.md) · [滚动 Top10](docs/research/walkforward_v2_halfyear_results_20261112.md#42-rollingtop_n-变体)
 - **未解除门禁（诚实披露）**：`st_verification="unverifiable"`（`history_status` 稀疏异常事件表）、申万 2021 行业回填、默认旧 Parquet `990e3d03e1f9` 的 `000004.SZ` 财务公告日前视、完整持股期差别化股息税账本尚未跑全 10 折，以及 `B4060_p10` 的 `#8` 因 F9/F10 七点零方差记 `undefined`。细节见 [证据与门禁总表](docs/evidence_guide.md#工程检查与正式验收)。
 

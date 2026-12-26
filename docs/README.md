@@ -6,7 +6,7 @@
 
 | 要做什么 | 从哪里开始 |
 |---|---|
-| 看最新候选与历史基线 | [策略现状](../README.md#策略现状) → [5,215 股 `B4060_p10` PIT 报告](research/walkforward_b4060_pit_5215_20261226.md) · [v2 半年 CNN 基线](research/walkforward_v2_halfyear_results_20261112.md) |
+| 看最新候选与历史基线 | [策略现状](../README.md#策略现状) → [5,215 股 `B4060_p10` PIT](research/walkforward_b4060_pit_5215_20261226.md) · [超参校验](research/hparam_validation_b4060_20261226.md) · [空仓与择时](research/cash_policy_evaluation_b4060_20261226.md) · [v2 半年 CNN](research/walkforward_v2_halfyear_results_20261112.md) |
 | 判断口径、对比数字与门禁 | [研究口径与验收导航](evidence_guide.md) |
 | 查全部研究报告（70 份 + 3 子目录） | [研究报告总目录](research/AGENTS.md) |
 | 查仓位学习结论 | [0017 全候选回放](archive/f3_0017_full_candidate.md) · [七股价量实验](archive/f3_seven_stock_learned_actions.md) · [当前计划](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划) |
