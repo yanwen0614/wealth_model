@@ -313,19 +313,21 @@ class CnnTargetOrderStrategy:
         ensure_tz_aware(signal_time, "signal_time")
         if signal_time.date() != trading_date:
             raise ValueError(f"signal_time {signal_time!r} 与 trading_date {trading_date!r} 不一致")
-        if trading_date not in set(self._adapter.available_dates):
+        available_set = getattr(self._adapter, "_available_dates_set", None)
+        if available_set is None:
+            available_set = set(self._adapter.available_dates)
+        if trading_date not in available_set:
             raise ValueError(f"trading_date {trading_date!r} 不在预测缓存覆盖内，拒绝误传日期（fail-fast）")
-        ranked = _ranked_predictions(self._adapter, trading_date)
         rank_universe = _resolve_lookup(self._rank_universe_lookup, trading_date,
                                         "rank_universe_lookup")
-        if rank_universe is not None:
-            ranked = tuple(pred for pred in ranked
-                           if pred.instrument_id in rank_universe)
         buy_eligible = _resolve_lookup(self._buy_eligible_lookup, trading_date,
                                        "buy_eligible_lookup")
-        order_list = [pred.instrument_id for pred in ranked]
-        rank_map = {code: pos + 1 for pos, code in enumerate(order_list)}
-        exp_map = {pred.instrument_id: pred.value for pred in ranked}
+        ranked_pairs, order_list, rank_map, exp_map = self._adapter._ranked_cross_section(trading_date)
+        if rank_universe is not None:
+            filtered = tuple(item for item in ranked_pairs if item[0] in rank_universe)
+            order_list = tuple(code for code, _ in filtered)
+            rank_map = {code: pos + 1 for pos, code in enumerate(order_list)}
+            exp_map = dict(filtered)
         buy_band = order_list[:self._target_size]
         sells = self._sell_orders(account, rank_map, exp_map)
         buys, skipped_strong_buy, skipped_min_edge, skipped_universe = self._buy_orders(

@@ -30,16 +30,18 @@ unknown 会逐键原样传到 core；它同样不构成正式验收（大量缺�
 
 from __future__ import annotations
 
+import math
 import sqlite3
 from collections import OrderedDict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 
 from backtest.cnn_adapter.market import (
@@ -56,6 +58,8 @@ __all__ = ["RawExecutionStateLookup", "StRoster", "load_st_roster"]
 
 _ROSTER_HISTORY_DAYS = 400
 _HISTORY_CACHE_CODES = 512
+_RAW_BYTES_CACHE_MAX = 64
+_SQLITE_IN_CHUNK = 30_000 if sqlite3.sqlite_version_info >= (3, 32, 0) else 900
 
 # 状态门禁口径（写入 backtest.json 的 execution.states_gate，供评审消费）。
 # roster 是闭世界假设：只能出「假设性机制回测」，不得据此宣布正式执行验收通过。
@@ -84,6 +88,23 @@ _STATE_GATE_BY_POLICY: dict[str, dict[str, str]] = {
 
 def _to_day(value: int) -> date:
     return date(value // 10000, value // 100 % 100, value % 100)
+
+
+def _day_from_value(value: Any) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if type(value) is date:
+        return value
+    return pd.Timestamp(value).date()
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, float):
+        return None if math.isnan(value) else value
+    number = float(value)
+    return None if math.isnan(number) else number
 
 
 @dataclass(frozen=True)
@@ -165,8 +186,8 @@ def load_st_roster(
         has_record_type = "记录类型" in columns
         record_expr = "记录类型" if has_record_type else "NULL"
         wanted = sorted(codes)
-        for offset in range(0, len(wanted), 400):
-            part = wanted[offset:offset + 400]
+        for offset in range(0, len(wanted), _SQLITE_IN_CHUNK):
+            part = wanted[offset:offset + _SQLITE_IN_CHUNK]
             marks = ",".join("?" * len(part))
             cursor = connection.execute(
                 "select 证券代码, 交易日期, 是否ST, 是否停牌, "
@@ -231,6 +252,7 @@ class RawExecutionStateLookup(Mapping):
         roster: StRoster | None = None,
         st_policy: str = "roster",
         ex_references: Mapping[tuple[str, date], float] | None = None,
+        raw_bytes_cache: OrderedDict[Path, bytes] | None = None,
     ) -> None:
         """``ex_references[(code, ex_date)] = multiplier``（原始前收 ÷ 该值 = 除权参考价）。"""
         if st_policy not in ("roster", "strict"):
@@ -238,10 +260,12 @@ class RawExecutionStateLookup(Mapping):
         if not calendar:
             raise ValueError("calendar must not be empty")
         self.path = Path(raw_market_path)
+        self._path_is_dir = self.path.is_dir()
         self.calendar = tuple(calendar)
         self.roster = roster
         self.st_policy = st_policy
         self.ex_references = dict(ex_references or {})
+        self._raw_bytes_cache = raw_bytes_cache
         self._histories: OrderedDict[str, _RawCodeHistory] = OrderedDict()
         self._states: OrderedDict[str, dict[date, dict[str, Any]]] = OrderedDict()
         self.stats: dict[str, int] = {
@@ -293,20 +317,41 @@ class RawExecutionStateLookup(Mapping):
         return states
 
     def _read_raw(self, code: str) -> _RawCodeHistory:
-        source = self.path / f"{code}.parquet" if self.path.is_dir() else self.path
+        source = self.path / f"{code}.parquet" if self._path_is_dir else self.path
         result = _RawCodeHistory()
-        if not source.is_file():
+        try:
+            if self._path_is_dir:
+                data = self._raw_bytes_cache.get(source) if self._raw_bytes_cache is not None else None
+                if data is not None:
+                    self._raw_bytes_cache.move_to_end(source)
+                else:
+                    data = source.read_bytes()
+                    if self._raw_bytes_cache is not None:
+                        self._raw_bytes_cache[source] = data
+                        self._raw_bytes_cache.move_to_end(source)
+                        while len(self._raw_bytes_cache) > _RAW_BYTES_CACHE_MAX:
+                            self._raw_bytes_cache.popitem(last=False)
+                table = pq.read_table(pa.BufferReader(data), columns=["kline_time", "open", "close"])
+            else:
+                table = pq.read_table(source, columns=["kline_time", "open", "close"])
+        except FileNotFoundError:
             self.stats["raw_file_missing"] += 1
             return result
-        frame = pq.read_table(source, columns=["kline_time", "open", "close"]).to_pandas()
-        if frame.empty:
+        if table.num_rows == 0:
             return result
-        frame["day"] = pd.to_datetime(frame["kline_time"]).dt.date
-        frame = frame.sort_values("day")
+        raw_times = table.column("kline_time").to_pylist()
+        raw_opens = table.column("open").to_pylist()
+        raw_closes = table.column("close").to_pylist()
+        days = [_day_from_value(value) for value in raw_times]
+        if any(days[i] < days[i - 1] for i in range(1, len(days))):
+            ordered = sorted(zip(days, raw_opens, raw_closes), key=lambda item: item[0])
+            row_iter = ordered
+        else:
+            row_iter = zip(days, raw_opens, raw_closes)
         last_close: float | None = None
-        for day, open_value, close_value in zip(frame["day"], frame["open"], frame["close"]):
-            open_price = float(open_value) if pd.notna(open_value) else None
-            close_price = float(close_value) if pd.notna(close_value) else None
+        for day, open_value, close_value in row_iter:
+            open_price = _optional_float(open_value)
+            close_price = _optional_float(close_value)
             if (open_price is not None and open_price > 0
                     and close_price is not None and close_price > 0):
                 result.has_bar.add(day)

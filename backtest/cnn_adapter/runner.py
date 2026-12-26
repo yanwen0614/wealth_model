@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import backtest_core
+import numpy as np
 from backtest_core.contracts.account import AccountSnapshot
 from backtest_core.contracts.config import CostConfig, ExecutionConfig, PortfolioConfig
 from backtest_core.contracts.enums import EventStatus
@@ -176,18 +178,26 @@ def _label_quality_metadata(pred_cache: Mapping) -> dict[str, str]:
     true_values = pred_cache.get("true_ret")
     labeled_rows = 0
     if true_values is not None:
-        for raw_value in true_values:
-            try:
-                labeled_rows += int(isfinite(float(raw_value)))
-            except (TypeError, ValueError, OverflowError):
-                continue
+        try:
+            true_arr = np.asarray(true_values, dtype=np.float64)
+            labeled_rows = int(np.isfinite(true_arr).sum())
+        except (TypeError, ValueError, OverflowError):
+            labeled_rows = 0
+            for raw_value in true_values:
+                try:
+                    labeled_rows += int(isfinite(float(raw_value)))
+                except (TypeError, ValueError, OverflowError):
+                    continue
     availability = pred_cache.get("label_availability")
     if availability is None:
         label_state = "not_loaded" if true_values is None else ("loaded" if labeled_rows else "unknown")
     else:
         if len(availability) != len(pred_cache["exp_ret"]):
             raise ValueError("label_availability length must match exp_ret")
-        states = {str(value.decode() if isinstance(value, bytes) else value) for value in availability}
+        raw_unique = (np.unique(availability).tolist()
+                      if isinstance(availability, np.ndarray) and availability.dtype.kind in ("U", "S")
+                      else availability)
+        states = {str(value.decode() if isinstance(value, bytes) else value) for value in raw_unique}
         label_state = next(iter(states)) if len(states) == 1 else "mixed"
     quality_status = "available" if labeled_rows else "not_available"
     rank_ic_status = "not_computed" if labeled_rows else "not_available"
@@ -345,6 +355,10 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                         extra_observers: Sequence[object] | None = None,
                         ledger_path: str | Path | None = None,
                         raw_trades_path: str | Path | None = None,
+                        prediction_adapter: CnnPredictionAdapter | None = None,
+                        raw_records_cache: dict | None = None,
+                        raw_bytes_cache: OrderedDict[Path, bytes] | None = None,
+                        data_fingerprint: str | None = None,
                         ) -> CnnBacktestOutcome:
     """cnn 订单路径端到端：组装 adapter/策略 → core 引擎 → 整段核验 → 打包结果.
 
@@ -389,9 +403,12 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     """
     if not isinstance(initial_capital, (int, float)) or not initial_capital > 0.0:
         raise ValueError(f"initial_capital must be positive, got {initial_capital!r}")
-    adapter = CnnPredictionAdapter(pred_cache, model_name=model_name, checkpoint=checkpoint,
-                                   bins_version=bins_version, eval_script_version=eval_script_version,
-                                   epoch=epoch)
+    if prediction_adapter is not None:
+        adapter = prediction_adapter
+    else:
+        adapter = CnnPredictionAdapter(pred_cache, model_name=model_name, checkpoint=checkpoint,
+                                       bins_version=bins_version, eval_script_version=eval_script_version,
+                                       epoch=epoch)
     available = set(adapter.available_dates)
     signal_days = tuple(adapter.available_dates) if dates is None else tuple(dates)
     if not signal_days:
@@ -456,6 +473,8 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
             raw_market_path, signal_start=signal_days[0], signal_end=terminal_plan.evaluation_date,
             execution_end=terminal_plan.settlement_end, corporate_action_dates=corporate_dates,
             verified_states=verified_execution_states,
+            records_cache=raw_records_cache,
+            raw_bytes_cache=raw_bytes_cache,
         )
     else:
         if evaluation_end is not None or raw_market_path is not None or corporate_action_provider is not None:
@@ -647,7 +666,8 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     end_state = None
     if full_snapshots:
         end_state = _snapshot_state(main_snapshots[-1])
-    data_fingerprint = npz_fingerprint(dict(pred_cache))
+    if data_fingerprint is None:
+        data_fingerprint = npz_fingerprint(dict(pred_cache))
     cost_payload: dict = {"commission_rate_buy": commission_rate_buy,
                           "commission_rate_sell": commission_rate_sell,
                           "min_commission": min_commission,
