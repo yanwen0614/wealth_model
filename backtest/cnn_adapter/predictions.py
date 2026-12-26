@@ -102,9 +102,14 @@ class CnnPredictionAdapter:
         self._run_id = checkpoint if epoch is None else f"{checkpoint}#epoch={epoch}"
         self._exp = np.asarray(cache["exp_ret"], dtype=np.float64)
         self._true = None if true_arr is None else np.asarray(true_arr, dtype=np.float64)
-        self._dates = tuple(pd.Timestamp(day).date() for day in np.asarray(cache["dates"]).tolist())
+        raw_dates = np.asarray(cache["dates"])
+        unique_raw, inverse = np.unique(raw_dates, return_inverse=True)
+        unique_dates = [pd.Timestamp(day).date() for day in unique_raw.tolist()]
+        self._dates = tuple(unique_dates[idx] for idx in inverse.tolist())
         self._codes = tuple(self._checked_code(code) for code in np.asarray(cache["codes"]).tolist())
         self._index = self._build_index(self._dates, self._codes)
+        self._available_dates = tuple(sorted(self._index))
+        self._predictions_cache: dict[date, tuple[tuple, int, int]] = {}
         self._predicted_count = 0
         self._dropped_nan_count = 0
         self._dropped_inf_count = 0
@@ -153,7 +158,7 @@ class CnnPredictionAdapter:
     @property
     def available_dates(self) -> tuple:
         """缓存覆盖的信号归属日（升序）。"""
-        return tuple(sorted(self._index))
+        return self._available_dates
 
     def warnings_summary(self) -> dict[str, str]:
         """字符串化计数摘要（值一律 str，便于 manifest 落盘）。"""
@@ -171,6 +176,13 @@ class CnnPredictionAdapter:
         本方法绝不读取 true_ret（成交路径隔离由单测锁定）。
         """
         ensure_calendar_date(trading_date, "trading_date")
+        cached = self._predictions_cache.get(trading_date)
+        if cached is not None:
+            predictions, n_nan, n_inf = cached
+            self._predicted_count += len(predictions)
+            self._dropped_nan_count += n_nan
+            self._dropped_inf_count += n_inf
+            return predictions
         rows = self._index.get(trading_date)
         if not rows:
             self._empty_cross_section_count += 1
@@ -178,18 +190,29 @@ class CnnPredictionAdapter:
                             f"空截面：缓存无该归属日样本，返回空序列（{trading_date.isoformat()}）")
             return ()
         signal_time = signal_time_for(trading_date)
+        prev_nan = self._dropped_nan_count
+        prev_inf = self._dropped_inf_count
         predictions = []
-        for code, pos in sorted((self._codes[pos], pos) for pos in rows):
+        codes = self._codes
+        model_name = self._model_name
+        run_id = self._run_id
+        for code, pos in sorted((codes[pos], pos) for pos in rows):
             value = self._finite_exp(pos, code)
             if value is None:
                 continue
             predictions.append(Prediction(instrument_id=code, signal_time=signal_time, value=value,
                                           prediction_type=PredictionType.PREDICTED_RETURN,
                                           ranking_direction=RankingDirection.DESCENDING,
-                                          model_id=self._model_name, run_id=self._run_id,
+                                          model_id=model_name, run_id=run_id,
                                           predicted_horizon=PREDICTED_HORIZON))
-        self._predicted_count += len(predictions)
-        return tuple(predictions)
+        result = tuple(predictions)
+        self._predictions_cache[trading_date] = (
+            result,
+            self._dropped_nan_count - prev_nan,
+            self._dropped_inf_count - prev_inf,
+        )
+        self._predicted_count += len(result)
+        return result
 
     def actuals_for_cross_section(self, trading_date: date) -> dict:
         """指定归属日的实际收益映射（仅供截面评估消费 actuals）。
@@ -220,19 +243,23 @@ class CnnPredictionAdapter:
 
     def _finite_exp(self, pos: int, code: str) -> float | None:
         """单样本 exp_ret 校验：NaN/inf 按原因计数后返回 None（调用方剔除）。"""
-        try:
-            value = float(self._exp[pos])
-        except (TypeError, ValueError, OverflowError):
-            value = math.nan
+        raw = self._exp[pos]
+        if isinstance(raw, (float, np.floating)):
+            value = float(raw)
+        else:
+            try:
+                value = float(raw)
+            except (TypeError, ValueError, OverflowError):
+                value = math.nan
+        if math.isfinite(value):
+            return value
         if math.isnan(value):
             self._dropped_nan_count += 1
             self._warn_once(f"dropped_nan:{code}", f"exp_ret 为 NaN，已剔除并计入 dropped_nan_count: {code!r}")
             return None
-        if math.isinf(value):
-            self._dropped_inf_count += 1
-            self._warn_once(f"dropped_inf:{code}", f"exp_ret 为 inf，已剔除并计入 dropped_inf_count: {code!r}")
-            return None
-        return value
+        self._dropped_inf_count += 1
+        self._warn_once(f"dropped_inf:{code}", f"exp_ret 为 inf，已剔除并计入 dropped_inf_count: {code!r}")
+        return None
 
     def _warn_once(self, key: str, message: str) -> None:
         """同类事件只告警一次（后续仅计数，避免长区间刷屏）。"""

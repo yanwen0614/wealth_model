@@ -73,7 +73,7 @@ import json
 import sys
 import warnings
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -84,7 +84,7 @@ from backtest_core.contracts.config import ExecutionConfig
 
 import scripts.eval_bins_mapping as eval_mod
 from backtest.cnn_adapter.ca.raw_execution_states import RawExecutionStateLookup
-from backtest.cnn_adapter.predictions import PREDICTED_HORIZON
+from backtest.cnn_adapter.predictions import PREDICTED_HORIZON, CnnPredictionAdapter
 from backtest.cnn_adapter.runner import run_cnn_backtest
 from backtest.cnn_adapter.st_filter import (
     StFilterConfig,
@@ -453,6 +453,8 @@ class FoldExecutionContext:
     period_id: str
     diagnostics: Mapping[str, Any]
     dividend_tax_policy: str = DEFAULT_DIVIDEND_TAX_POLICY
+    _raw_records_cache: dict = field(default_factory=dict, repr=False, compare=False)
+    _adapter_cache: dict = field(default_factory=dict, repr=False, compare=False)
 
 
 def build_fold_execution_context(
@@ -717,6 +719,18 @@ def _run_fold_backtest(cache: Mapping[str, Any], *, parquet: str, mode: str,
             initial_capital=INITIAL_CAPITAL, **fee_kwargs(fee_mode), **params,
             ledger_path=ledger_path, raw_trades_path=raw_trades_path,
         )
+    adapter_entry = context._adapter_cache.get(id(cache))
+    if adapter_entry is not None and adapter_entry[0] is cache:
+        adapter = adapter_entry[1]
+    else:
+        adapter = CnnPredictionAdapter(
+            cache, model_name="cnn_transformer", checkpoint="unknown",
+            bins_version="unknown", eval_script_version="unknown",
+        )
+        context._adapter_cache[id(cache)] = (cache, adapter)
+    avail = adapter.available_dates
+    raw_cache_key = (str(raw_market_dir), avail[0] if avail else None, avail[-1] if avail else None)
+    raw_records_cache = context._raw_records_cache.setdefault(raw_cache_key, {})
     return run_cnn_backtest(
         pred_cache=cache, parquet_path=parquet, mode=mode,
         initial_capital=INITIAL_CAPITAL, **fee_kwargs(fee_mode), **params,
@@ -729,6 +743,8 @@ def _run_fold_backtest(cache: Mapping[str, Any], *, parquet: str, mode: str,
         execution_config=context.execution_config,
         period_id=context.period_id,
         ledger_path=ledger_path, raw_trades_path=raw_trades_path,
+        prediction_adapter=adapter,
+        raw_records_cache=raw_records_cache,
     )
 
 

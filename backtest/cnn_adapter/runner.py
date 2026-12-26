@@ -345,6 +345,8 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                         extra_observers: Sequence[object] | None = None,
                         ledger_path: str | Path | None = None,
                         raw_trades_path: str | Path | None = None,
+                        prediction_adapter: CnnPredictionAdapter | None = None,
+                        raw_records_cache: dict | None = None,
                         ) -> CnnBacktestOutcome:
     """cnn 订单路径端到端：组装 adapter/策略 → core 引擎 → 整段核验 → 打包结果.
 
@@ -389,9 +391,12 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     """
     if not isinstance(initial_capital, (int, float)) or not initial_capital > 0.0:
         raise ValueError(f"initial_capital must be positive, got {initial_capital!r}")
-    adapter = CnnPredictionAdapter(pred_cache, model_name=model_name, checkpoint=checkpoint,
-                                   bins_version=bins_version, eval_script_version=eval_script_version,
-                                   epoch=epoch)
+    if prediction_adapter is not None:
+        adapter = prediction_adapter
+    else:
+        adapter = CnnPredictionAdapter(pred_cache, model_name=model_name, checkpoint=checkpoint,
+                                       bins_version=bins_version, eval_script_version=eval_script_version,
+                                       epoch=epoch)
     available = set(adapter.available_dates)
     signal_days = tuple(adapter.available_dates) if dates is None else tuple(dates)
     if not signal_days:
@@ -456,6 +461,7 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
             raw_market_path, signal_start=signal_days[0], signal_end=terminal_plan.evaluation_date,
             execution_end=terminal_plan.settlement_end, corporate_action_dates=corporate_dates,
             verified_states=verified_execution_states,
+            records_cache=raw_records_cache,
         )
     else:
         if evaluation_end is not None or raw_market_path is not None or corporate_action_provider is not None:

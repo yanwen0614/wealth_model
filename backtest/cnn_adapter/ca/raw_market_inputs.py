@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from math import isfinite
+from math import isfinite, isnan
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -13,7 +14,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-import pyarrow.dataset as ds
+import pyarrow.parquet as pq
 
 MarketState = Literal["trading", "suspended", "unknown"]
 KnowledgeState = Literal["verified", "unknown"]
@@ -62,11 +63,18 @@ class RawMarketWindow:
 
 
 def _optional_number(value, field: str, *, positive: bool = False) -> float | None:
-    if value is None or pd.isna(value):
+    if value is None:
         return None
     if isinstance(value, bool):
         raise ValueError(f"{field} must be numeric, got {value!r}")  # noqa: TRY004
-    number = float(value)
+    if isinstance(value, float):
+        if isnan(value):
+            return None
+        number = value
+    else:
+        if pd.isna(value):
+            return None
+        number = float(value)
     if not isfinite(number) or (positive and number <= 0) or (not positive and number < 0):
         raise ValueError(f"{field} is outside its valid range: {value!r}")
     return number
@@ -91,6 +99,10 @@ def _raw_volume(value, code: str, day: date) -> int | None:
 
 
 def _to_date(value: str | date | datetime | np.datetime64) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if type(value) is date:
+        return value
     try:
         timestamp = pd.Timestamp(value)
     except (TypeError, ValueError) as exc:
@@ -201,29 +213,33 @@ def read_raw_market_inputs(path: str | Path, *, instrument_id: str, signal_start
     if isinstance(history_bars, bool) or not isinstance(history_bars, int) or history_bars < 1:
         raise ValueError(f"history_bars must be a positive integer, got {history_bars!r}")
     parquet_path = Path(path)
-    dataset = ds.dataset(parquet_path, format="parquet")
-    schema_columns = set(dataset.schema.names)
+    pf = pq.ParquetFile(parquet_path)
+    schema = pf.schema_arrow
+    schema_columns = set(schema.names)
     missing = sorted(set(_REQUIRED_COLUMNS) - schema_columns)
     if missing:
         raise ValueError(f"raw parquet missing required columns: {missing}")
     columns: list[str] = list(_REQUIRED_COLUMNS)
     if "is_trading" in schema_columns:
         columns.append("is_trading")
-    time_type = dataset.schema.field("kline_time").type
+    time_type = schema.field("kline_time").type
     if not pa.types.is_timestamp(time_type):
         raise ValueError(f"raw parquet kline_time must be a timestamp, got {time_type}")
     cutoff = datetime.combine(execution_end + timedelta(days=1), time.min)
     if time_type.tz:
         cutoff = cutoff.replace(tzinfo=ZoneInfo(time_type.tz))
-    expression = (ds.field("code") == instrument_id) & (ds.field("kline_time") < cutoff)
-    scanner = dataset.scanner(columns=columns, filter=expression, batch_size=4096)
+    table = pq.read_table(
+        parquet_path,
+        columns=columns,
+        filters=[("code", "=", instrument_id), ("kline_time", "<", cutoff)],
+    )
     if read_statistics is not None:
         read_statistics.update(scanned_rows=0, batches=0)
     previous_day: date | None = None
-    history: list[RawMarketRecord] = []
+    history: deque[RawMarketRecord] = deque(maxlen=history_bars)
     signal: list[RawMarketRecord] = []
     execution_buffer: list[RawMarketRecord] = []
-    for batch in scanner.to_batches():
+    for batch in table.to_batches(max_chunksize=4096):
         if read_statistics is not None:
             read_statistics["scanned_rows"] += batch.num_rows
             read_statistics["batches"] += 1
@@ -237,8 +253,6 @@ def read_raw_market_inputs(path: str | Path, *, instrument_id: str, signal_start
             record = _raw_record(row, instrument_id, day)
             if day < signal_start and _has_valid_raw_bar(record):
                 history.append(record)
-                history.sort(key=lambda item: item.trading_date)
-                del history[:-history_bars]
             elif signal_start <= day <= signal_end:
                 signal.append(record)
             elif signal_end < day <= execution_end:

@@ -39,6 +39,7 @@ class CnnRawMarketDataProvider:
         verified_states: Mapping[tuple[str, date], Mapping[str, object]] | None = None,
         history_bars: int = 20,
         allow_empty_window: frozenset[str] = frozenset(),
+        records_cache: dict[str, dict[date, RawMarketRecord]] | None = None,
     ) -> None:
         if signal_end < signal_start or execution_end < signal_end:
             raise ValueError("date window must satisfy signal_start <= signal_end <= execution_end")
@@ -52,7 +53,7 @@ class CnnRawMarketDataProvider:
         self.allow_empty_window = allow_empty_window
         self.corporate_action_dates = corporate_action_dates
         self.verified_states = verified_states if verified_states is not None else {}
-        self._records: dict[str, dict[date, RawMarketRecord]] = {}
+        self._records: dict[str, dict[date, RawMarketRecord]] = {} if records_cache is None else records_cache
         self._bars: dict[tuple[str, date], MarketBar] = {}
 
     def _load(self, instrument_id: str) -> None:
