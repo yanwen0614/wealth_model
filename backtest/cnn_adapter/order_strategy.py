@@ -328,7 +328,10 @@ class CnnOrderStrategy:
         ensure_tz_aware(signal_time, "signal_time")
         if signal_time.date() != trading_date:
             raise ValueError(f"signal_time {signal_time!r} 与 trading_date {trading_date!r} 不一致")
-        if trading_date not in set(self._adapter.available_dates):
+        available_set = getattr(self._adapter, "_available_dates_set", None)
+        if available_set is None:
+            available_set = set(self._adapter.available_dates)
+        if trading_date not in available_set:
             raise ValueError(f"trading_date {trading_date!r} 不在预测缓存覆盖内，拒绝误传日期（fail-fast）")
         # IC 门：信号弱时跳过当天
         if self._ic_gate is not None and not self._ic_gate.should_trade(trading_date):
@@ -344,9 +347,8 @@ class CnnOrderStrategy:
 
     def _rank_targets(self, trading_date: date) -> tuple[str, ...]:
         """按 exp_ret 降序取前 top_n；分数并列按代码升序（stable 确定）."""
-        ranked = sorted(self._adapter.predictions_for_date(trading_date),
-                        key=lambda pred: (-pred.value, pred.instrument_id))
-        return tuple(pred.instrument_id for pred in ranked[:self._top_n])
+        _, ranked_codes, _, _ = self._adapter._ranked_cross_section(trading_date)
+        return ranked_codes[:self._top_n]
 
     def _sell_orders(self, account: AccountView, target_set: set[str]) -> list[OrderIntent]:
         """非目标持仓 shares 全量卖单（锁仓部分留给 core 裁决 locked 事件）."""
