@@ -31,14 +31,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 from collections.abc import Collection, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 
 from backtest.cnn_adapter.ca.corporate_actions import CorporateActionEvent, CorporateActionProvider
@@ -68,9 +71,30 @@ _QUANTIZATION_NOTE = (
 )
 
 
+_SQLITE_IN_CHUNK = 30_000 if sqlite3.sqlite_version_info >= (3, 32, 0) else 900
+_RAW_PREFETCH_WORKERS = 8
+
+
 def _to_day(value: Any) -> date:
     number = int(value)
     return date(number // 10000, number // 100 % 100, number % 100)
+
+
+def _day_from_value(value: Any) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if type(value) is date:
+        return value
+    return pd.Timestamp(value).date()
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, float):
+        return None if math.isnan(value) else value
+    number = float(value)
+    return None if math.isnan(number) else number
 
 
 def _optional_day(value: Any) -> date | None:
@@ -112,8 +136,8 @@ def _factor_events(
     hi = int(end.strftime("%Y%m%d"))
     wanted = sorted(codes)
     by_code: dict[str, list[tuple[date, float]]] = {}
-    for offset in range(0, len(wanted), 400):
-        part = wanted[offset:offset + 400]
+    for offset in range(0, len(wanted), _SQLITE_IN_CHUNK):
+        part = wanted[offset:offset + _SQLITE_IN_CHUNK]
         marks = ",".join("?" * len(part))
         cursor = connection.execute(
             "select 证券代码, 交易日期, cum_factor from forward_factor "
@@ -135,27 +159,47 @@ def _factor_events(
     return multipliers
 
 
-def _raw_window(raw_dir: Path, code: str, day: date) -> tuple[float | None, bool]:
-    """``(前一有效收盘, 当日是否有合法 bar)``；不读未来行。"""
+def _read_raw_series(raw_dir: Path, code: str) -> list[tuple[date, float | None, float | None]] | None:
+    """单次读取原始日线为按日期升序的 ``(day, open, close)`` 列表；缺失返回 ``None``。"""
     path = raw_dir / f"{code}.parquet"
-    if not path.is_file():
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    table = pq.read_table(pa.BufferReader(data), columns=["kline_time", "open", "close"])
+    if table.num_rows == 0:
+        return []
+    days = [_day_from_value(value) for value in table.column("kline_time").to_pylist()]
+    opens = [_optional_float(value) for value in table.column("open").to_pylist()]
+    closes = [_optional_float(value) for value in table.column("close").to_pylist()]
+    series = list(zip(days, opens, closes))
+    if any(days[i] < days[i - 1] for i in range(1, len(days))):
+        series.sort(key=lambda item: item[0])
+    return series
+
+
+def _raw_window_from_series(
+    series: list[tuple[date, float | None, float | None]] | None,
+    day: date,
+) -> tuple[float | None, bool]:
+    if not series:
         return None, False
-    frame = pq.read_table(path, columns=["kline_time", "open", "close"]).to_pandas()
-    if frame.empty:
-        return None, False
-    frame["day"] = pd.to_datetime(frame["kline_time"]).dt.date
-    frame = frame.sort_values("day")
     prev_close: float | None = None
     has_bar = False
-    for row_day, open_value, close_value in zip(frame["day"], frame["open"], frame["close"]):
+    for row_day, open_value, close_value in series:
         if row_day >= day:
             if row_day == day:
-                has_bar = bool(pd.notna(open_value) and float(open_value) > 0
-                               and pd.notna(close_value) and float(close_value) > 0)
+                has_bar = bool(open_value is not None and open_value > 0
+                               and close_value is not None and close_value > 0)
             break
-        if pd.notna(close_value) and float(close_value) > 0:
-            prev_close = float(close_value)
+        if close_value is not None and close_value > 0:
+            prev_close = close_value
     return prev_close, has_bar
+
+
+def _raw_window(raw_dir: Path, code: str, day: date) -> tuple[float | None, bool]:
+    """``(前一有效收盘, 当日是否有合法 bar)``；不读未来行。"""
+    return _raw_window_from_series(_read_raw_series(raw_dir, code), day)
 
 
 def _quantize_ratio(value: float) -> float | None:
@@ -244,20 +288,52 @@ def load_action_bundle(
     try:
         multipliers = _factor_events(connection, codes, start, end)
         wanted = sorted(codes)
+        code_chunk_index = {code: idx // 400 for idx, code in enumerate(wanted)}
         rows: list[pd.Series] = []
-        for offset in range(0, len(wanted), 400):
-            part = wanted[offset:offset + 400]
-            marks = ",".join("?" * len(part))
-            frame = pd.read_sql_query(
+        if wanted:
+            cursor = connection.execute(
                 "select * from dividend where 除权除息日 between ? and ? "
-                f"and 证券代码 in ({marks}) and 方案进度 = '3' order by 除权除息日, id",
-                connection,
-                params=[int(start.strftime("%Y%m%d")), int(end.strftime("%Y%m%d")), *part],
+                "and 方案进度 = '3' order by 除权除息日, id",
+                [int(start.strftime("%Y%m%d")), int(end.strftime("%Y%m%d"))],
             )
-            if not frame.empty:
+            col_names = [desc[0] for desc in cursor.description]
+            code_col = col_names.index("证券代码")
+            by_chunk: dict[int, list[tuple[Any, ...]]] = {}
+            for raw_row in cursor:
+                chunk_idx = code_chunk_index.get(str(raw_row[code_col]))
+                if chunk_idx is not None:
+                    by_chunk.setdefault(chunk_idx, []).append(raw_row)
+            # 按原 400 代码分片各自建 DataFrame，保持 pandas 列类型推断及 source_snapshot_hash 逐位不变。
+            for chunk_idx in sorted(by_chunk):
+                frame = pd.DataFrame.from_records(by_chunk[chunk_idx], columns=col_names)
                 rows.extend(row for _, row in frame.iterrows())
     finally:
         connection.close()
+
+    # 预取所有需要核验除权参考价的唯一证券原价日线，避免串行 SMB 往返。
+    raw_series_cache: dict[str, list[tuple[date, float | None, float | None]] | None] = {}
+    if include_corporate_actions and rows:
+        needed_codes: set[str] = set()
+        for row in rows:
+            record = _optional_day(row["股权登记日"])
+            ex = _to_day(row["除权除息日"])
+            if record is None or record < start or record > ex:
+                continue
+            cash = float(row["每股派息税前"] or 0.0)
+            table_total = float(row["每股送转"] or 0.0)
+            if (not cash and not table_total) or (cash and _optional_day(row["派息日"]) is None):
+                continue
+            code = str(row["证券代码"])
+            if (code, ex) in multipliers:
+                needed_codes.add(code)
+        sorted_needed = sorted(needed_codes)
+        if len(sorted_needed) > 1:
+            with ThreadPoolExecutor(max_workers=min(_RAW_PREFETCH_WORKERS, len(sorted_needed))) as pool:
+                loaded = list(pool.map(lambda c: _read_raw_series(raw, c), sorted_needed))
+            raw_series_cache = dict(zip(sorted_needed, loaded))
+        elif sorted_needed:
+            code = sorted_needed[0]
+            raw_series_cache[code] = _read_raw_series(raw, code)
 
     admitted: list[CorporateActionEvent] = []
     rejected: list[dict[str, Any]] = []
@@ -320,7 +396,10 @@ def load_action_bundle(
         if observed is None:
             reject(row, "factor_jump_unavailable")
             continue
-        prev_close, has_bar = _raw_window(raw, code, ex)
+        if code in raw_series_cache:
+            prev_close, has_bar = _raw_window_from_series(raw_series_cache[code], ex)
+        else:
+            prev_close, has_bar = _raw_window(raw, code, ex)
         if not has_bar:
             reject(row, "ex_date_not_trading")
             continue
