@@ -106,10 +106,21 @@ class CnnPredictionAdapter:
         unique_raw, inverse = np.unique(raw_dates, return_inverse=True)
         unique_dates = [pd.Timestamp(day).date() for day in unique_raw.tolist()]
         self._dates = tuple(unique_dates[idx] for idx in inverse.tolist())
-        self._codes = tuple(self._checked_code(code) for code in np.asarray(cache["codes"]).tolist())
+        validated_codes: set[str] = set()
+        checked_codes: list[str] = []
+        for raw_code in np.asarray(cache["codes"]).tolist():
+            if type(raw_code) is str and raw_code in validated_codes:
+                checked_codes.append(raw_code)
+            else:
+                checked = self._checked_code(raw_code)
+                validated_codes.add(checked)
+                checked_codes.append(checked)
+        self._codes = tuple(checked_codes)
         self._index = self._build_index(self._dates, self._codes)
         self._available_dates = tuple(sorted(self._index))
+        self._available_dates_set = frozenset(self._available_dates)
         self._predictions_cache: dict[date, tuple[tuple, int, int]] = {}
+        self._ranked_cache: dict[date, tuple[tuple[tuple[str, float], ...], tuple[str, ...], dict[str, int], dict[str, float], int, int]] = {}
         self._predicted_count = 0
         self._dropped_nan_count = 0
         self._dropped_inf_count = 0
@@ -129,12 +140,17 @@ class CnnPredictionAdapter:
     def _build_index(dates: tuple, codes: tuple) -> dict:
         """逐样本下标 → 按日分组；同日同码重复显式失败（避免静默取舍）。"""
         index: dict[date, list[int]] = {}
-        seen: set[tuple[date, str]] = set()
+        seen_by_day: dict[date, set[str]] = {}
         for pos, (day, code) in enumerate(zip(dates, codes)):
-            if (day, code) in seen:
-                raise ValueError(f"预测缓存同日同码重复: {(day, code)!r}")
-            seen.add((day, code))
-            index.setdefault(day, []).append(pos)
+            day_seen = seen_by_day.get(day)
+            if day_seen is None:
+                seen_by_day[day] = {code}
+                index[day] = [pos]
+            else:
+                if code in day_seen:
+                    raise ValueError(f"预测缓存同日同码重复: {(day, code)!r}")
+                day_seen.add(code)
+                index[day].append(pos)
         return index
 
     @property
@@ -213,6 +229,65 @@ class CnnPredictionAdapter:
         )
         self._predicted_count += len(result)
         return result
+
+    def _ranked_cross_section(
+        self, trading_date: date,
+    ) -> tuple[tuple[tuple[str, float], ...], tuple[str, ...], dict[str, int], dict[str, float]]:
+        """指定归属日的已排序截面（降序 value、升序 code）及预建索引映射，仅供内部策略复用。
+
+        跳过 Prediction 实例化以消除冷启动校验开销，同时保持计数与告警语义一致；绝不读取 true_ret。
+        """
+        ensure_calendar_date(trading_date, "trading_date")
+        cached = self._ranked_cache.get(trading_date)
+        if cached is not None:
+            ranked_pairs, ranked_codes, rank_map, exp_map, n_nan, n_inf = cached
+            self._predicted_count += len(ranked_pairs)
+            self._dropped_nan_count += n_nan
+            self._dropped_inf_count += n_inf
+            return ranked_pairs, ranked_codes, rank_map, exp_map
+        rows = self._index.get(trading_date)
+        if not rows:
+            self._empty_cross_section_count += 1
+            self._warn_once("empty_cross_section",
+                            f"空截面：缓存无该归属日样本，返回空序列（{trading_date.isoformat()}）")
+            return (), (), {}, {}
+        prev_nan = self._dropped_nan_count
+        prev_inf = self._dropped_inf_count
+        codes = self._codes
+        exp_values = self._exp[rows].tolist()
+        valid_pairs: list[tuple[str, float]] = []
+        # 先按代码升序遍历再校验，保持 NaN/inf 首次告警顺序与 predictions_for_date 一致。
+        for code, value in sorted((codes[pos], raw) for pos, raw in zip(rows, exp_values)):
+            if isinstance(value, float):
+                checked = value
+            else:
+                try:
+                    checked = float(value)
+                except (TypeError, ValueError, OverflowError):
+                    checked = math.nan
+            if math.isfinite(checked):
+                valid_pairs.append((code, checked))
+            elif math.isnan(checked):
+                self._dropped_nan_count += 1
+                self._warn_once(f"dropped_nan:{code}", f"exp_ret 为 NaN，已剔除并计入 dropped_nan_count: {code!r}")
+            else:
+                self._dropped_inf_count += 1
+                self._warn_once(f"dropped_inf:{code}", f"exp_ret 为 inf，已剔除并计入 dropped_inf_count: {code!r}")
+        valid_pairs.sort(key=lambda item: (-item[1], item[0]))
+        ranked_pairs = tuple(valid_pairs)
+        ranked_codes = tuple(code for code, _ in ranked_pairs)
+        rank_map = {code: pos + 1 for pos, code in enumerate(ranked_codes)}
+        exp_map = dict(ranked_pairs)
+        self._ranked_cache[trading_date] = (
+            ranked_pairs,
+            ranked_codes,
+            rank_map,
+            exp_map,
+            self._dropped_nan_count - prev_nan,
+            self._dropped_inf_count - prev_inf,
+        )
+        self._predicted_count += len(ranked_pairs)
+        return ranked_pairs, ranked_codes, rank_map, exp_map
 
     def actuals_for_cross_section(self, trading_date: date) -> dict:
         """指定归属日的实际收益映射（仅供截面评估消费 actuals）。

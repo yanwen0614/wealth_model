@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import backtest_core
+import numpy as np
 from backtest_core.contracts.account import AccountSnapshot
 from backtest_core.contracts.config import CostConfig, ExecutionConfig, PortfolioConfig
 from backtest_core.contracts.enums import EventStatus
@@ -176,18 +177,26 @@ def _label_quality_metadata(pred_cache: Mapping) -> dict[str, str]:
     true_values = pred_cache.get("true_ret")
     labeled_rows = 0
     if true_values is not None:
-        for raw_value in true_values:
-            try:
-                labeled_rows += int(isfinite(float(raw_value)))
-            except (TypeError, ValueError, OverflowError):
-                continue
+        try:
+            true_arr = np.asarray(true_values, dtype=np.float64)
+            labeled_rows = int(np.isfinite(true_arr).sum())
+        except (TypeError, ValueError, OverflowError):
+            labeled_rows = 0
+            for raw_value in true_values:
+                try:
+                    labeled_rows += int(isfinite(float(raw_value)))
+                except (TypeError, ValueError, OverflowError):
+                    continue
     availability = pred_cache.get("label_availability")
     if availability is None:
         label_state = "not_loaded" if true_values is None else ("loaded" if labeled_rows else "unknown")
     else:
         if len(availability) != len(pred_cache["exp_ret"]):
             raise ValueError("label_availability length must match exp_ret")
-        states = {str(value.decode() if isinstance(value, bytes) else value) for value in availability}
+        raw_unique = (np.unique(availability).tolist()
+                      if isinstance(availability, np.ndarray) and availability.dtype.kind in ("U", "S")
+                      else availability)
+        states = {str(value.decode() if isinstance(value, bytes) else value) for value in raw_unique}
         label_state = next(iter(states)) if len(states) == 1 else "mixed"
     quality_status = "available" if labeled_rows else "not_available"
     rank_ic_status = "not_computed" if labeled_rows else "not_available"
