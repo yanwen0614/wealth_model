@@ -51,6 +51,7 @@ half_year 多 seed 准备协议见 [Agent Note](agent/note/proposed/process/2026
 |---|---|
 | [当前策略研究计划](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划) | 学习型仓位动作与正式验收前置条件。原 D0 设计折叠保存在文件末尾。 |
 | [半年滚动结果](research/walkforward_v2_halfyear_results_20261112.md) | 历史基线证据，含十折账面结果和正式验收限制。 |
+| [5,215 股 `B4060_p10` PIT 滚动与 OOD 报告](research/walkforward_b4060_pit_5215_20261226.md) | 2026-12-26 新数据修复、`B4060_p10` 336 次压力回测结果（`8/10`–`9/10`、`OOD_1M +9.14%`）与 `60c7b7b` 回测提速。 |
 
 ### 历史结果与专题诊断
 
