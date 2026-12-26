@@ -10,6 +10,7 @@
 | 检查分批退化 | 用[半年单折退化门](#half_year-单折退化门默认f1)的默认 dry-run 核对输入身份，需要预测和市场文件。 |
 | 查学习型仓位验证 | [v2 F3 流程](../../docs/research/NEXT_EXPERIMENT_PLAN.md#v2-f3-已完成到哪里)记录三臂及未完成项。[税后入口](portfolio_f3_validation.py)尚未运行正式账户。 |
 | 复现 `B4060_p10` PIT | `.\.venv\Scripts\python.exe -m scripts.research.walkforward_b4060_pit --stage backtest --folds OOD_1M --preds-dir logs/exp_blend_20261226/preds --out-root logs/b4060_p10_smoke --workers 1`。覆盖 `pit` / `train` / `backtest` / `all`；报告见[5,215 股报告](../../docs/research/walkforward_b4060_pit_5215_20261226.md)。 |
+| 校验 `B4060` 超参/空仓 | 超参/排序校验见 `hparam_validate_b4060.py`（[报告](../../docs/research/hparam_validation_b4060_20261226.md)）；空仓与 `Tier 2E` 外生择时评估见 `eval_cash_policy_b4060.py` / `eval_cash_policy_tier2e.py`（[报告](../../docs/research/cash_policy_evaluation_b4060_20261226.md)）。 |
 
 ### 半年固定主档回放
 
