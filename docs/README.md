@@ -30,7 +30,7 @@
 
 ## `docs/research/` — 研究结论
 
-2026-11-24 多 worktree 探索研究的交付导航与采集时 SHA-256 清单见[研究索引](research/20261124_worktree_research.md)和[逐文件清单](research/20261124_worktree_research_manifest.csv)；研究产物保留在各原 worktree 的 ignored `tmp` 目录。
+2026-11-24 多 worktree 探索研究的交付导航、结论摘要与采集时 SHA-256 清单见[研究索引](research/20261124_worktree_research.md)、[结论摘要](research/20261124_worktree_research_digest.md)和[逐文件清单](research/20261124_worktree_research_manifest.csv)；研究产物保留在各原 worktree 的 ignored `tmp` 目录。全部 `docs/research/` 报告分层总目录见 [research/README.md](research/README.md)。
 
 v2 F1 固定样本选行通过限定核查，测试窗为 2020-10 至 2021-03。[证据与范围](agent/note/implemented/testing/2026-11-15-real-selection-audit.md)
 

@@ -356,3 +356,11 @@ W1 和 2025 的 18 个源码及测试文件见 `8cd25a9`。W1 专用接口缺少
 - 输入准备入口：`python -m backtest.cnn_adapter.staged_production_inputs --prepare-only ...`；需完整的显式输入配置，并写入新的输出目录。
 - 单窗运行入口：`python -m backtest.cnn_adapter.staged_candidate_runner ...`；属候选 API/CLI，门禁显式标注为未闭合，不能当作默认策略结论。
 - 来源与正式策略验收范围见 [整合索引](../../docs/research/worktree_consolidation_20261030/README.md)。
+
+## 归档与专题子目录
+
+| 子目录 | 文件数 | 说明 |
+|---|---:|---|
+| [`archive_202611_xgb_blend/`](archive_202611_xgb_blend/README.md) | 18 | 2026-11 `exp/xgb-cnn-blend` 与 F71 `past_only_v1` 独立探索脚本归档（无生产/测试引用；历史 `990e3d03e1f9` 含财务前视） |
+| `causal_probe/` | 18 | 合成因果边界探针工具包 |
+| `commoninit_capacity_profile/` | 19 | 共同初始化容量与性能剖析工具包 |
