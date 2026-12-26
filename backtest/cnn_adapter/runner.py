@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time
@@ -356,6 +357,8 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
                         raw_trades_path: str | Path | None = None,
                         prediction_adapter: CnnPredictionAdapter | None = None,
                         raw_records_cache: dict | None = None,
+                        raw_bytes_cache: OrderedDict[Path, bytes] | None = None,
+                        data_fingerprint: str | None = None,
                         ) -> CnnBacktestOutcome:
     """cnn 订单路径端到端：组装 adapter/策略 → core 引擎 → 整段核验 → 打包结果.
 
@@ -471,6 +474,7 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
             execution_end=terminal_plan.settlement_end, corporate_action_dates=corporate_dates,
             verified_states=verified_execution_states,
             records_cache=raw_records_cache,
+            raw_bytes_cache=raw_bytes_cache,
         )
     else:
         if evaluation_end is not None or raw_market_path is not None or corporate_action_provider is not None:
@@ -662,7 +666,8 @@ def run_cnn_backtest(*, pred_cache: Mapping, parquet_path: str,
     end_state = None
     if full_snapshots:
         end_state = _snapshot_state(main_snapshots[-1])
-    data_fingerprint = npz_fingerprint(dict(pred_cache))
+    if data_fingerprint is None:
+        data_fingerprint = npz_fingerprint(dict(pred_cache))
     cost_payload: dict = {"commission_rate_buy": commission_rate_buy,
                           "commission_rate_sell": commission_rate_sell,
                           "min_commission": min_commission,

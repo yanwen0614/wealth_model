@@ -72,6 +72,7 @@ import argparse
 import json
 import sys
 import warnings
+from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -84,6 +85,7 @@ from backtest_core.contracts.config import ExecutionConfig
 
 import scripts.eval_bins_mapping as eval_mod
 from backtest.cnn_adapter.ca.raw_execution_states import RawExecutionStateLookup
+from backtest.cnn_adapter.common import npz_fingerprint
 from backtest.cnn_adapter.predictions import PREDICTED_HORIZON, CnnPredictionAdapter
 from backtest.cnn_adapter.runner import run_cnn_backtest
 from backtest.cnn_adapter.st_filter import (
@@ -454,7 +456,9 @@ class FoldExecutionContext:
     diagnostics: Mapping[str, Any]
     dividend_tax_policy: str = DEFAULT_DIVIDEND_TAX_POLICY
     _raw_records_cache: dict = field(default_factory=dict, repr=False, compare=False)
+    _raw_bytes_cache: OrderedDict[Path, bytes] = field(default_factory=OrderedDict, repr=False, compare=False)
     _adapter_cache: dict = field(default_factory=dict, repr=False, compare=False)
+    _adapter_by_fingerprint: dict = field(default_factory=dict, repr=False, compare=False)
 
 
 def build_fold_execution_context(
@@ -495,7 +499,7 @@ def build_fold_execution_context(
         raise ValueError(f"{fold_name}: 预测缓存无日期")
     signal_start = pd.Timestamp(days[0]).date()
     signal_end = pd.Timestamp(days[-1]).date()
-    codes = sorted({str(code) for code in np.asarray(cache["codes"])})
+    codes = sorted({str(code) for code in np.unique(np.asarray(cache["codes"])).tolist()})
     calendar = build_execution_calendar(
         index_dates, signal_start=signal_start, signal_end=signal_end,
         buffer_days=TERMINAL_BUFFER_DAYS,
@@ -505,9 +509,10 @@ def build_fold_execution_context(
         start=calendar[0], end=calendar[-1],
         include_corporate_actions=corporate_actions,
     )
+    raw_bytes_cache: OrderedDict[Path, bytes] = OrderedDict()
     states = RawExecutionStateLookup(
         raw_market_dir, calendar=calendar, roster=bundle.roster, st_policy=st_policy,
-        ex_references=bundle.ex_references,
+        ex_references=bundle.ex_references, raw_bytes_cache=raw_bytes_cache,
     )
     # 状态门禁口径显式落盘：roster 是闭世界假设，不能解除正式执行门禁。
     states_gate = states.diagnose(calendar=calendar)["states_gate"]
@@ -560,6 +565,7 @@ def build_fold_execution_context(
         execution_config=ExecutionConfig(final_liquidation="mark"), states=states,
         actions=bundle.provider, period_id=f"walkforward-{fold_name}",
         diagnostics=diagnostics, dividend_tax_policy=dividend_tax_policy,
+        _raw_bytes_cache=raw_bytes_cache,
     )
 
 
@@ -721,13 +727,21 @@ def _run_fold_backtest(cache: Mapping[str, Any], *, parquet: str, mode: str,
         )
     adapter_entry = context._adapter_cache.get(id(cache))
     if adapter_entry is not None and adapter_entry[0] is cache:
-        adapter = adapter_entry[1]
+        _, adapter, fp = adapter_entry
     else:
-        adapter = CnnPredictionAdapter(
-            cache, model_name="cnn_transformer", checkpoint="unknown",
-            bins_version="unknown", eval_script_version="unknown",
-        )
-        context._adapter_cache[id(cache)] = (cache, adapter)
+        fp = npz_fingerprint(cache)
+        adapter = context._adapter_by_fingerprint.get(fp)
+        if adapter is None:
+            adapter = CnnPredictionAdapter(
+                cache, model_name="cnn_transformer", checkpoint="unknown",
+                bins_version="unknown", eval_script_version="unknown",
+            )
+            if len(context._adapter_by_fingerprint) >= 4:
+                context._adapter_by_fingerprint.clear()
+            context._adapter_by_fingerprint[fp] = adapter
+        if len(context._adapter_cache) >= 4:
+            context._adapter_cache.clear()
+        context._adapter_cache[id(cache)] = (cache, adapter, fp)
     avail = adapter.available_dates
     raw_cache_key = (str(raw_market_dir), avail[0] if avail else None, avail[-1] if avail else None)
     raw_records_cache = context._raw_records_cache.setdefault(raw_cache_key, {})
@@ -745,6 +759,8 @@ def _run_fold_backtest(cache: Mapping[str, Any], *, parquet: str, mode: str,
         ledger_path=ledger_path, raw_trades_path=raw_trades_path,
         prediction_adapter=adapter,
         raw_records_cache=raw_records_cache,
+        raw_bytes_cache=context._raw_bytes_cache,
+        data_fingerprint=fp,
     )
 
 

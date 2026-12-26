@@ -58,6 +58,7 @@ __all__ = ["RawExecutionStateLookup", "StRoster", "load_st_roster"]
 
 _ROSTER_HISTORY_DAYS = 400
 _HISTORY_CACHE_CODES = 512
+_RAW_BYTES_CACHE_MAX = 64
 _SQLITE_IN_CHUNK = 30_000 if sqlite3.sqlite_version_info >= (3, 32, 0) else 900
 
 # 状态门禁口径（写入 backtest.json 的 execution.states_gate，供评审消费）。
@@ -251,6 +252,7 @@ class RawExecutionStateLookup(Mapping):
         roster: StRoster | None = None,
         st_policy: str = "roster",
         ex_references: Mapping[tuple[str, date], float] | None = None,
+        raw_bytes_cache: OrderedDict[Path, bytes] | None = None,
     ) -> None:
         """``ex_references[(code, ex_date)] = multiplier``（原始前收 ÷ 该值 = 除权参考价）。"""
         if st_policy not in ("roster", "strict"):
@@ -263,6 +265,7 @@ class RawExecutionStateLookup(Mapping):
         self.roster = roster
         self.st_policy = st_policy
         self.ex_references = dict(ex_references or {})
+        self._raw_bytes_cache = raw_bytes_cache
         self._histories: OrderedDict[str, _RawCodeHistory] = OrderedDict()
         self._states: OrderedDict[str, dict[date, dict[str, Any]]] = OrderedDict()
         self.stats: dict[str, int] = {
@@ -318,7 +321,16 @@ class RawExecutionStateLookup(Mapping):
         result = _RawCodeHistory()
         try:
             if self._path_is_dir:
-                data = source.read_bytes()
+                data = self._raw_bytes_cache.get(source) if self._raw_bytes_cache is not None else None
+                if data is not None:
+                    self._raw_bytes_cache.move_to_end(source)
+                else:
+                    data = source.read_bytes()
+                    if self._raw_bytes_cache is not None:
+                        self._raw_bytes_cache[source] = data
+                        self._raw_bytes_cache.move_to_end(source)
+                        while len(self._raw_bytes_cache) > _RAW_BYTES_CACHE_MAX:
+                            self._raw_bytes_cache.popitem(last=False)
                 table = pq.read_table(pa.BufferReader(data), columns=["kline_time", "open", "close"])
             else:
                 table = pq.read_table(source, columns=["kline_time", "open", "close"])

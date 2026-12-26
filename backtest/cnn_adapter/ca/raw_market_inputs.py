@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -25,6 +25,7 @@ _REQUIRED_COLUMNS = ("code", "kline_time", "open", "high", "low", "close", "volu
 _VOLUME_DIVISOR = 100
 _AMOUNT_DIVISOR = 100_000
 _IN_MEMORY_PARQUET_LIMIT = 8 * 1024 * 1024
+_RAW_BYTES_CACHE_MAX = 64
 
 
 @dataclass(frozen=True)
@@ -235,7 +236,8 @@ def read_raw_market_inputs(path: str | Path, *, instrument_id: str, signal_start
                            signal_end: date, execution_end: date,
                             history_bars: int = 20,
                             allow_empty_window: bool = False,
-                            read_statistics: dict[str, int] | None = None) -> RawMarketWindow:
+                            read_statistics: dict[str, int] | None = None,
+                            raw_bytes_cache: OrderedDict[Path, bytes] | None = None) -> RawMarketWindow:
     """按代码和截止日分批扫描parquet，只在内存保留所需窗口行。"""
     if not instrument_id or any(type(day) is not date
                                 for day in (signal_start, signal_end, execution_end)):
@@ -246,8 +248,17 @@ def read_raw_market_inputs(path: str | Path, *, instrument_id: str, signal_start
         raise ValueError(f"history_bars must be a positive integer, got {history_bars!r}")
     parquet_path = Path(path)
     # 小型单股文件单次 open+read 入 BufferReader，避免 SMB 上重复 stat/open/footer 读取；大文件保持过滤直读。
-    with parquet_path.open("rb") as fh:
-        raw_bytes = fh.read() if os.fstat(fh.fileno()).st_size <= _IN_MEMORY_PARQUET_LIMIT else None
+    raw_bytes = raw_bytes_cache.get(parquet_path) if raw_bytes_cache is not None else None
+    if raw_bytes is not None:
+        raw_bytes_cache.move_to_end(parquet_path)
+    else:
+        with parquet_path.open("rb") as fh:
+            raw_bytes = fh.read() if os.fstat(fh.fileno()).st_size <= _IN_MEMORY_PARQUET_LIMIT else None
+        if raw_bytes is not None and raw_bytes_cache is not None:
+            raw_bytes_cache[parquet_path] = raw_bytes
+            raw_bytes_cache.move_to_end(parquet_path)
+            while len(raw_bytes_cache) > _RAW_BYTES_CACHE_MAX:
+                raw_bytes_cache.popitem(last=False)
     if raw_bytes is not None:
         pf = pq.ParquetFile(pa.BufferReader(raw_bytes))
     else:
