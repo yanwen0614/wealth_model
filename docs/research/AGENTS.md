@@ -9,6 +9,7 @@
 | 报告 | 核心内容 |
 |---|---|
 | [walkforward_b4060_pit_5215_20261226.md](walkforward_b4060_pit_5215_20261226.md) | `Z:/prd/` 新数据财报空值修复与 T+1 PIT 重建（5,215 股 170 维）；`B4060_p10` 336 次 20% 股息税压力回测（`8/10`–`9/10`、`F13_POST +1.75%`、`OOD_1M +9.14%`）及 `60c7b7b` ~60× 回测提速。正式门禁仍未解除。 |
+| [b4060_robust_upgrade_20261226.md](b4060_robust_upgrade_20261226.md) | `B4060_robust` 去运气稳健升级（10 种子 `depth=5/6 mcw=150 reg_lambda=30` + 固定树数 `exp_fix100+hy_fix60` + `Tier 2E` 平滑软控仓）：3 种子年化极差 `24.3pp → 9.2pp`（-62%），5 种子对半双 `8/10`，`F12 +6.6%`/`OOD +13.0–13.7%`；揭露稳健期望下 `F13_POST` 仍为负，`soft_style_ramp_q20_q90_f50` 将 `MDD` 降至 `8.7%`、`F13` 亏损减半。 |
 | [hparam_validation_b4060_20261226.md](hparam_validation_b4060_20261226.md) | `B4060_p10` 超参数与排序/执行两阶段校验：超额 alpha 为宽高原（`OOD_1M` 20/20 正、`F11` 20/20 正），但 3 种子 `8/10`/`+35.9%`/`F13 +1.75%` 偏上四分位（独立种子组 `−24.3pp`、`E6_pit_hy` 早停中位仅 10 棵树；`mcw=150` 最均衡；排序标签不可替换）。 |
 | [cash_policy_evaluation_b4060_20261226.md](cash_policy_evaluation_b4060_20261226.md) | `B4060_p10` 空仓/仓位控制 Tier 0–2E（累计 3,290 次真实回测）：纯规则/个股头/硬开关均不替换默认满仓；`Tier 2E` 发现 `style_idx × 波动/回撤`（`XGB5` 预测逆回购 `cash_rank_t`）13/13 折正 IC、五分位单调（`+5.08% → −0.77%`），温和 `q80_pause` 提升年化至 `+37.3%`、MDD 降至 `9.8%`。 |
 | [NEXT_EXPERIMENT_PLAN.md](NEXT_EXPERIMENT_PLAN.md) | 学习型仓位动作研究优先级与正式验收前置条件；末尾折叠原 D0 冻结设计。 |
