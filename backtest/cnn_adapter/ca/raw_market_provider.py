@@ -44,6 +44,7 @@ class CnnRawMarketDataProvider:
         if signal_end < signal_start or execution_end < signal_end:
             raise ValueError("date window must satisfy signal_start <= signal_end <= execution_end")
         self.path = Path(path)
+        self._path_is_dir = self.path.is_dir()
         self.signal_start = signal_start
         self.signal_end = signal_end
         self.execution_end = execution_end
@@ -59,17 +60,18 @@ class CnnRawMarketDataProvider:
     def _load(self, instrument_id: str) -> None:
         if instrument_id in self._records:
             return
-        source = self.path
-        if self.path.is_dir():
-            source = self.path / f"{instrument_id}.parquet"
-            if not source.is_file():
-                raise FileNotFoundError(f"raw parquet for {instrument_id!r} not found: {source}")
-        window = read_raw_market_inputs(
-            source, instrument_id=instrument_id, signal_start=self.signal_start,
-            signal_end=self.signal_end, execution_end=self.execution_end,
-            history_bars=self.history_bars,
-            allow_empty_window=instrument_id in self.allow_empty_window,
-        )
+        source = self.path / f"{instrument_id}.parquet" if self._path_is_dir else self.path
+        try:
+            window = read_raw_market_inputs(
+                source, instrument_id=instrument_id, signal_start=self.signal_start,
+                signal_end=self.signal_end, execution_end=self.execution_end,
+                history_bars=self.history_bars,
+                allow_empty_window=instrument_id in self.allow_empty_window,
+            )
+        except FileNotFoundError as exc:
+            if self._path_is_dir:
+                raise FileNotFoundError(f"raw parquet for {instrument_id!r} not found: {source}") from exc
+            raise
         self._records[instrument_id] = {row.trading_date: row for row in window.records}
 
     def get_bar(self, instrument_id: str, trading_date: date) -> MarketBar | None:
