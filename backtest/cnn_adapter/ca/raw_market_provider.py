@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
@@ -39,10 +40,13 @@ class CnnRawMarketDataProvider:
         verified_states: Mapping[tuple[str, date], Mapping[str, object]] | None = None,
         history_bars: int = 20,
         allow_empty_window: frozenset[str] = frozenset(),
+        records_cache: dict[str, dict[date, RawMarketRecord]] | None = None,
+        raw_bytes_cache: OrderedDict[Path, bytes] | None = None,
     ) -> None:
         if signal_end < signal_start or execution_end < signal_end:
             raise ValueError("date window must satisfy signal_start <= signal_end <= execution_end")
         self.path = Path(path)
+        self._path_is_dir = self.path.is_dir()
         self.signal_start = signal_start
         self.signal_end = signal_end
         self.execution_end = execution_end
@@ -52,23 +56,27 @@ class CnnRawMarketDataProvider:
         self.allow_empty_window = allow_empty_window
         self.corporate_action_dates = corporate_action_dates
         self.verified_states = verified_states if verified_states is not None else {}
-        self._records: dict[str, dict[date, RawMarketRecord]] = {}
+        self._records: dict[str, dict[date, RawMarketRecord]] = {} if records_cache is None else records_cache
+        self._raw_bytes_cache = raw_bytes_cache
         self._bars: dict[tuple[str, date], MarketBar] = {}
 
     def _load(self, instrument_id: str) -> None:
         if instrument_id in self._records:
             return
-        source = self.path
-        if self.path.is_dir():
-            source = self.path / f"{instrument_id}.parquet"
-            if not source.is_file():
-                raise FileNotFoundError(f"raw parquet for {instrument_id!r} not found: {source}")
-        window = read_raw_market_inputs(
-            source, instrument_id=instrument_id, signal_start=self.signal_start,
-            signal_end=self.signal_end, execution_end=self.execution_end,
-            history_bars=self.history_bars,
-            allow_empty_window=instrument_id in self.allow_empty_window,
-        )
+        source = self.path / f"{instrument_id}.parquet" if self._path_is_dir else self.path
+        try:
+            kwargs = {"raw_bytes_cache": self._raw_bytes_cache} if self._raw_bytes_cache is not None else {}
+            window = read_raw_market_inputs(
+                source, instrument_id=instrument_id, signal_start=self.signal_start,
+                signal_end=self.signal_end, execution_end=self.execution_end,
+                history_bars=self.history_bars,
+                allow_empty_window=instrument_id in self.allow_empty_window,
+                **kwargs,
+            )
+        except FileNotFoundError as exc:
+            if self._path_is_dir:
+                raise FileNotFoundError(f"raw parquet for {instrument_id!r} not found: {source}") from exc
+            raise
         self._records[instrument_id] = {row.trading_date: row for row in window.records}
 
     def get_bar(self, instrument_id: str, trading_date: date) -> MarketBar | None:

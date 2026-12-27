@@ -61,6 +61,12 @@
 | `26c3db036a26` | 旧 8 月导出，数据至 2026-08-31，H10 标签至 08-14。[数据边界报告 §1–3](research/data_boundary_20261101.md) |
 | `e4b4814f0786` | 旧交接中的逐版本财务处理重导版，数据至 2026-09-30。交接 §3.2 记载 13 列非空率 85–99%。它所引的数据边界报告 §4 记录的是重导前缺列，无法据此独立核对该比例。[旧交接](agent/handoff-cnn-experiment-20261031.md) |
 | `990e3d03e1f9` | 当前默认文件，数据至 2026-09-30。该代仍有已确认的公告日前视，待正式重建。[运行契约](../AGENTS.md#data-contract) |
+| `ef9c359ab1d2`（`v14_panel_latest`，2026-12） | `Z:/prd/train_data/v14_panel_latest/` 覆盖 `2024-01-02..2026-12-18`（5,214 股，`2026-10-01` 后 `open<=0` 为 0）；财报列在 `2024-01..2026-09` 约 `95.7%` 为空、`2026-11` 为 `95.3%`。[`B4060_robust_v2`](research/b4060_robust_v2_baseline_20261227.md) 不使用其财报列，直接从 `quant_data_prd.db` 提取严格 T+1 合并累计 YTD 财务特征。[数据重建说明](research/walkforward_b4060_pit_5215_20261226.md) |
+
+**`Z:/prd/` 外生择时数据盘点（2026-12-26 只读核查）**：
+- **可用**：`margin_summary`（沪深两融，2013–2026-12-24；2026-08~10 及 12-15/16/18 缺 30–31 日，`margin_detail` 在 `07-30`/`09-17` 有 2 个残缺日需剔除后再补洞）、`treasury_yield`（9 期限，单位百分数 `%`；2026-07-20 后缺 20 日需显式 ffill）、`Z:/prd/kline_index/day/`（833 个宽基/风格/红利指数至 2026-12-25；`399303/399006/399373/399372` 在 `2026-08-07` 有 `close=0.00` 坏点且 `amount` 有 `1e5×` 缩放）、`industry_daily`（156 个 `801xxx.SI` 至 2026-12-18，静态分类口径）、`block_trading`（去 `touch` 后 15.8 万行至 2026-12-14）。
+- **残缺/空表（无数据）**：`fund_share`（仅深交所 ETF 且停更于 2026-05-08）；`option_*` 4 表、`etf_data`/`etf_pcf`/`fund_iopv` 全为 0 行；无股指期货（`IF/IC/IM/IH`）、无 Shibor/DR007/LPR/M1/M2/社融/CPI/PMI/汇率/全市场北向每日资金流/分钟线。[数据明细](research/cash_policy_evaluation_b4060_20261226.md)
+- **当前状态库（`Z:\prd\quant_data_prd.db`）**：`delete` 日志模式，`history_status` `715,130` 行（覆盖至 `2026-12-25`），`dividend` `121,677` 行（覆盖至 `2026-12-28`）。
 
 旧 T+1 回放另记录文件尾 `a47e233c2120`，其中 D0 F10 实际止于 2026-09-14。该次标签覆盖应随其输入身份引用。历史快照中的「财务 PIT 已修复」指当时的逐版本处理修订，当前默认文件的状态见下文。[T+1 回放](research/walkforward_t1_20261104.md)
 
@@ -68,7 +74,7 @@
 
 **代码已修，数据待重建。** Quant `1969625` 修正公告日处理。正式重建需同一封存快照的利润表 `income`、资产负债表 `balance_sheet`、现金流量表 `cash_flow`、股本结构 `equity_structure`、交易日历 `trade_calendar`，以及同批 5,215 码的未复权日线日期与收盘价。两码六行联测已通过，生产批次仍待交付。新 Parquet 发布后重算截面特征和训练窗口。本机交付说明位于 `tmp/consolidated_20261122/features/delivery/F60_FIVE_TABLE_MAINTAINER_BRIEF.md`，该目录随本地材料保存。[运行依赖](research/NEXT_EXPERIMENT_PLAN.md#运行依赖与并行工作)
 
-**正式前瞻样本。** 2026 年 1–9 月均已在探索期查看。正式前瞻验证需 2026-09-30 后未参与选参的新数据，目前暂无。v2 两套结果的主比较期均止于 2025-09-30。[样本覆盖核查](agent/handoff-cnn-engineering-consolidation-20261030.md) · [连续账户 §2.2](research/walkforward_v2_results_20261110.md)
+**正式前瞻样本。** 历史 CNN 基线（v2）主比较期止于 `2025-09-30`，`2026` 年 `1–9` 月已用于探索；`B4060_robust_v2` 覆盖至 `2026-12-18`（含留出窗 `2026-11-19..12-18`）。正式前瞻验证须使用 `2026-12-18` 之后未参与选参的新数据，目前暂无。[样本覆盖核查](agent/handoff-cnn-engineering-consolidation-20261030.md) · [连续账户 §2.2](research/walkforward_v2_results_20261110.md) · [主基线总表](research/b4060_robust_v2_baseline_20261227.md)
 
 | 费用口径 | 佣金 | 卖出印花税 | 双边过户费 |
 |---|---|---|---|

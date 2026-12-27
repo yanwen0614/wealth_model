@@ -9,6 +9,10 @@
 | 回放半年固定主档 | 用[完整日历预测](#半年固定主档回放)跑 `walkforward_eval --backtest --target-only`。完整历史网格和预注册判据另见[半年报告](../../docs/research/walkforward_v2_halfyear_results_20261112.md)。 |
 | 检查分批退化 | 用[半年单折退化门](#half_year-单折退化门默认f1)的默认 dry-run 核对输入身份，需要预测和市场文件。 |
 | 查学习型仓位验证 | [v2 F3 流程](../../docs/research/NEXT_EXPERIMENT_PLAN.md#v2-f3-已完成到哪里)记录三臂及未完成项。[税后入口](portfolio_f3_validation.py)尚未运行正式账户。 |
+| 复现 PIT 面板与回测 | `.\.venv\Scripts\python.exe -m scripts.research.walkforward_b4060_pit --stage backtest --folds OOD_1M --preds-dir logs/exp_blend_20261226/preds --out-root logs/b4060_p10_smoke --workers 1`。覆盖 `pit` / `train` / `backtest` / `all`；说明见[5,215 股报告](../../docs/research/walkforward_b4060_pit_5215_20261226.md)。 |
+| 超参校验与外生源择时 | 超参/排序校验见 `hparam_validate_b4060.py`（[报告](../../docs/research/hparam_validation_b4060_20261226.md)）；仓位控制与外生风格/两融/国债/行业/大宗评估见 `eval_cash_policy_b4060.py` / `eval_cash_policy_tier2e.py`（[报告](../../docs/research/cash_policy_evaluation_b4060_20261226.md)）。 |
+| **`B4060_robust_v2` 主基线封包** | `train_final_b4060_robust_v2.py`（28 模型 `6.86 MB`：20 选股树 + 5 `xgb_d2_def_es` + 3 `C_attn_lam050` + SHA-256 校验与 `2026-12-18` 自检）；总表见 [主基线与权重总表](../../docs/research/b4060_robust_v2_baseline_20261227.md)。 |
+| 控仓深模型 / 联合排序 / 双雷达融合 | GPU 深树与时序网络见 `eval_cash_deep_gpu.py`（[报告](../../docs/research/cash_deep_gpu_20261227.md)）；现金 `[CASH]` 联合排序见 `eval_cash_joint_rank.py`（[报告](../../docs/research/cash_joint_rank_20261227.md)）；无前视双雷达谨慎法融合见 `eval_dual_radar_fusion.py`（[报告](../../docs/research/dual_radar_fusion_20261227.md)）。 |
 
 ### 半年固定主档回放
 
@@ -339,7 +343,7 @@ rule 调整 lr，与既有结果不可比。
 
 ## W1 与 2025 历史研究资产
 
-W1 和 2025 的 18 个源码及测试文件见 `8cd25a9`。W1 专用接口缺少八个历史版本依赖，前缀测试仍有已知身份校验错误。2025 受限回放缺全年 A/B 净值。归档报告记录冻结证据和复现限制。[源码清单与核查](../../docs/research/review_20261030/30-清理与退役/recovered_w1_20261030/REPORT.md) · [整合索引](../../docs/research/worktree_consolidation_20261030/README.md)
+W1 和 2025 的 18 个源码及测试文件见 `8cd25a9`。W1 专用接口缺少八个历史版本依赖，前缀测试仍有已知身份校验错误；2025 受限回放缺全年 A/B 净值。
 
 ## 主区已提交模块（可复用）
 
@@ -354,4 +358,11 @@ W1 和 2025 的 18 个源码及测试文件见 `8cd25a9`。W1 专用接口缺少
 
 - 输入准备入口：`python -m backtest.cnn_adapter.staged_production_inputs --prepare-only ...`；需完整的显式输入配置，并写入新的输出目录。
 - 单窗运行入口：`python -m backtest.cnn_adapter.staged_candidate_runner ...`；属候选 API/CLI，门禁显式标注为未闭合，不能当作默认策略结论。
-- 来源与正式策略验收范围见 [整合索引](../../docs/research/worktree_consolidation_20261030/README.md)。
+
+## 归档与专题子目录
+
+| 子目录 | 文件数 | 说明 |
+|---|---:|---|
+| [`archive_202611_xgb_blend/`](archive_202611_xgb_blend/AGENTS.md) | 18 | 2026-11 `exp/xgb-cnn-blend` 与 F71 `past_only_v1` 独立探索脚本归档（无生产/测试引用；历史 `990e3d03e1f9` 含财务前视） |
+| `causal_probe/` | 18 | 合成因果边界探针工具包 |
+| `commoninit_capacity_profile/` | 19 | 共同初始化容量与性能剖析工具包 |

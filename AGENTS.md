@@ -147,7 +147,7 @@ uv run --project . python -m scripts.research.walkforward_train --fold F3 --fold
 - `data/dataset.py` `ParquetDataConfig.bins` 用 `field(default_factory=...)` — 直接写 `list` 会在 3.12 报 mutable default。
 - `logs/`、`*.parquet`、`*.pth` 不入库，`history` 在 `.opencode/memory/`（`.gitignore` 内 `.opencode/*` + `!.opencode/memory/`）。
 - 全量单测真基线 **1356 项**（F=Failure，E=Error，S=Skipped）**0F/10E/40S**（2026-11-08 实测），**需 Temp 下 4 个证据目录就位**（缺则退化 1F/30E/40S，非引擎缺陷），见 `docs/agent/handoff-cnn-experiment-20261031.md` §5.1。10E 中 2 个为 `test_prefix_attestor`/`test_prefix_ledger_verifier` 的 pin 不符（**故意保留，禁止修绿**），其余归因 plotly 缺失 / Windows 文件锁 / `train.py` KeyError 'CNNTransformerConfig' / `RelativeScaler.identity_hash` / trainer / retail-config 滞后。legacy 守卫（`backtest.legacy.guard_legacy_disabled`）由 `test_engine_legacy_guard.py` 独立断言，跑全量即覆盖。
-- `tests/unit/backtest/test_engine.py` 仍在仓库，只含模块文档字符串，列出旧用例的迁移去向及删减理由。测试发现时从该文件收集 0 个用例。实际覆盖在 `test_metrics_and_benchmark.py`、`test_cnn_adapter_rolling_semantics.py`、`test_cnn_adapter_target_semantics.py` 和 `test_cnn_adapter_regression.py`。
+- `tests/unit/backtest/test_engine.py` 仅含模块文档字符串，发现 0 个用例；实际覆盖位于 `test_metrics_and_benchmark.py`、`test_cnn_adapter_rolling_semantics.py`、`test_cnn_adapter_target_semantics.py` 和 `test_cnn_adapter_regression.py`。
 - 详规见 `docs/per_code_normalization_spec.md`（P/R/N/G 分组与 `ColumnRule` 决策表，正文含历史 G1~G9 说明）与项目记忆 `.opencode/memory/MEMORY.md`。
 - 2026-10 的预测目标与树模型对照覆盖截面排序、RankIC 早停及历史策略收益，当前 F80 仍待同口径复测。[历史结论](docs/prediction_target_and_tree_2026.md)
 
@@ -157,4 +157,4 @@ uv run --project . python -m scripts.research.walkforward_train --fold F3 --fold
 - 回测入口在 `backtest/cnn_adapter/`。CNN 从 `wheels/` 安装锁定的 `backtest-core`，相邻 `../backtest-core` 用于开发和构建。[版本对应与升级步骤](docs/ENGINE_MAP_2026.md#backtest-core-wheel)
 - `scripts/frozen/*` 为冻结归档（自 `scripts/h10_rolling/*` + `scripts/wf_xgb_cs.py` 经 `git mv` 迁入，READ ONLY）：生产代码禁 import，复现命令见 `scripts/frozen/README.md`。
 - `paper_jkx/` 2026-09-28 起源码入库（`logs/` 产物仍忽略），结论见 `docs/archive/paper_jkx_2024-2026_seven_routes.md`；主链路冻结A见 `docs/archive/main_2015-2026_prereg_A.md`。
-- 2026 年 1–9 月均已在探索期查看。正式前瞻验证需要 2026-09-30 之后未参与选参的数据，目前暂无合格的新数据。[策略现状](README.md#策略现状)
+- 2026 年 1–9 月（及 `B4060` 支线截至 `2026-12-18`）均已在探索期查看。正式前瞻验证需要 `2026-12-18` 之后未参与选参的新数据，目前暂无合格新数据。最新主基线及权重总表见 [b4060_robust_v2_baseline_20261227.md](docs/research/b4060_robust_v2_baseline_20261227.md)。[策略现状](README.md#策略现状)
