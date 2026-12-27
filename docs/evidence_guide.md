@@ -60,7 +60,8 @@
 |---|---|
 | `26c3db036a26` | 旧 8 月导出，数据至 2026-08-31，H10 标签至 08-14。[数据边界报告 §1–3](research/data_boundary_20261101.md) |
 | `e4b4814f0786` | 旧交接中的逐版本财务处理重导版，数据至 2026-09-30。交接 §3.2 记载 13 列非空率 85–99%。它所引的数据边界报告 §4 记录的是重导前缺列，无法据此独立核对该比例。[旧交接](agent/handoff-cnn-experiment-20261031.md) |
-| `990e3d03e1f9` | 当前默认文件，数据至 2026-09-30。该代仍有已确认的公告日前视，待正式重建。[运行契约](../AGENTS.md#data-contract) |
+| `990e3d03e1f9` | 回退默认文件（`config/paths.py` 在 `v14_panel/...2fb22cbff370.parquet` 不存在时使用），数据至 2026-09-30；存在已确认的公告日前视，待正式重建。[运行契约](../AGENTS.md#data-contract) |
+| `2fb22cbff370`（`v14_panel`，F60 + 28 面板列） | `config/paths.py` 优先选择的默认训练文件（`dev/train_data_t1_v2/v14_panel/`），覆盖 `2013-01-01..2026-08-31`；存在整组 `cs_*`/`mkt_*`/`g9_observed_mask` 时由 `data/reader.py` 直接旁路消费。[纯 F71 复现](agent/f71-repro-v14-panel-20261215.md) |
 | `ef9c359ab1d2`（`v14_panel_latest`，2026-12） | `Z:/prd/train_data/v14_panel_latest/` 覆盖 `2024-01-02..2026-12-18`（5,214 股，`2026-10-01` 后 `open<=0` 为 0）；财报列在 `2024-01..2026-09` 约 `95.7%` 为空、`2026-11` 为 `95.3%`。[`B4060_robust_v2`](research/b4060_robust_v2_baseline_20261227.md) 不使用其财报列，直接从 `quant_data_prd.db` 提取严格 T+1 合并累计 YTD 财务特征。[数据重建说明](research/walkforward_b4060_pit_5215_20261226.md) |
 
 **`Z:/prd/` 外生择时数据盘点（2026-12-26 只读核查）**：

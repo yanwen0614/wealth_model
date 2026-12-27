@@ -96,7 +96,7 @@ uv run ruff check .   # 零告警；规则见 pyproject.toml [tool.ruff.lint] se
 
 ## Data Contract
 
-- 生产默认单 parquet 为 `train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet`，截至 2026-09-30，12,404,539 行 × 70 列。`DEFAULT_PARQUET` 在 Windows 路径根为 `Z:/dev/train_data_t1_v2/`，其他平台为 `data/test/train_data/`。当前默认文件有已确认的财务公告日前视，重建产物尚未交付。8 月历史文件另列为 `LEGACY_PARQUET_WITH_LOOKAHEAD`。`data/reader.py` 的 `filter_is_trading` 过滤 `is_trading=False` 的行。[数据记录](docs/research/d0_gate_table_20261106.md) · [重建状态](docs/evidence_guide.md#数据交易费用与收益边界)
+- 默认数据路径由 `config/paths.py` 统一解析（Windows 默认根 `Z:`，Linux 默认 `~/code/quant-data`，支持 `QUANT_Z_ROOT`/`QUANT_DATA_ROOT`/`QUANT_TRAIN_PARQUET` 等环境变量覆盖）。`DEFAULT_PARQUET` 优先指向 `dev/train_data_t1_v2/v14_panel/train_data_v1_F60-883a62c3_20130101-20260831_2fb22cbff370.parquet`（存在时），否则回退至 `train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet`（截至 2026-09-30，12,404,539 行 × 70 列，有已确认财务公告日前视）。8 月历史文件另列为 `LEGACY_PARQUET_WITH_LOOKAHEAD`。`data/reader.py` 的 `filter_is_trading` 过滤 `is_trading=False` 的行；parquet 含整组 `cs_*`/`mkt_*`/`g9_observed_mask` 时按列名直接旁路消费预计算面板列（缺列整组回退重算）。[数据记录](docs/research/d0_gate_table_20261106.md) · [重建状态](docs/evidence_guide.md#数据交易费用与收益边界)
 - 文件名中的 F60 是导出因子集合的命名。`train.py` 的 `F=80` 是组装后的模型输入列数，含原始特征、共享标记、截面排名和市场因子。[输入维度](docs/per_code_normalization_spec.md#输入维度)
 - 标签 `data/labels.py` `_future_ret_open_open` 实现 `future_ret[t]=open[t+1+horizon]/open[t+1]-1`（horizon=10），`np.digitize(BINS)` 52类，`BINS=linspace(-0.38,0.38,51)`（`config/defaults.py` `DEFAULT_BINS`）。窗口 `[s,s+60)` 取末日 `y`。
 - **窗口历史补齐（context）**用 `start_date` 前的历史行构造首批输入窗口，禁止 context 行成为标签日。**滚动统计量预热**决定 rolling 如何变换数值，有效观测不足 120 个时用本折训练期冻结的回退统计量。[上限与实现](docs/per_code_normalization_spec.md#5-实现映射)

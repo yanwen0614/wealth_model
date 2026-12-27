@@ -116,7 +116,7 @@ flowchart TD
 
 详细命令、归一化分组与测试基线以 [AGENTS.md](AGENTS.md) 和 [per_code_normalization_spec.md](docs/per_code_normalization_spec.md) 为准（不在此重复展开）：
 
-- **默认数据**：`train_data_v1_F60-0f3a9834_20130101-20260930_990e3d03e1f9.parquet`（Windows 根 `Z:/dev/train_data_t1_v2/`，过滤 `is_trading=False`，旧财务列待正式重建）；`26c3db036a26` 为历史复现文件。
+- **默认数据**：由 `config/paths.py` 跨平台解析（Windows 根 `Z:`，Linux 根 `~/code/quant-data`），优先 `v14_panel/...2fb22cbff370.parquet`（存在时），否则回退 `990e3d03e1f9.parquet`（过滤 `is_trading=False`，旧财务列有公告日前视）；`26c3db036a26` 为历史复现文件。
 - **默认特征与标签**：`relative` 归一化，`F=80`（52 原始 + 1 共享掩码 + 16 截面排名 + 11 市场因子），`T=60`，`H10`，52 类（51 边界 `linspace(-0.38,0.38,51)`）；默认切分 `2013-01-01~2025-06-30` / `2025-07-01~2025-12-31` / `2026-01-01~`。
 - **历史成员与回测**：按折训练可选 `--context-membership past_only_v1`（见 [AGENTS.md](AGENTS.md#历史成员选择)）；回测统一走 `backtest/cnn_adapter/`（基准 `000300.SH`，费用口径见 [evidence_guide.md](docs/evidence_guide.md#数据交易费用与收益边界)）。
 - **冻结快照**：`scripts/frozen/*` 只读归档（禁生产 import）；[README_TRAINING_CHAIN.md](README_TRAINING_CHAIN.md) 仅为 2026-09-01 历史交付快照。

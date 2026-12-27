@@ -9,10 +9,10 @@
 | 层 | 文件 | 职责 |
 |---|---|---|
 | 入口 | `train.py` | 主链路从 CLI 到配置、数据、模型及 Trainer，`featurenum` 由数据派生。`train_retail.py` 为独立零售实验入口。 |
-| 配置 | `config/defaults.py` | `NORMALIZE=relative`、`BINS=linspace(-0.38,0.38,51)`、`AdamW 3e-4`、`SEQ60/H10` |
-| 数据 | `data/dataset.py`、`reader.py`、`cs_mkt.py`、`schema.py`、`scaler.py`、`rolling_scaler.py`、`feature_cache.py` | 流式读 Parquet，过滤非交易行，计算特征并构造窗口。窗口历史补齐行不作标签日。归一化特征使用 `v3_relative_groups` 缓存格式。[列序与变换](per_code_normalization_spec.md) |
+| 配置 | `config/defaults.py`、`config/paths.py` | `NORMALIZE=relative`、`BINS=linspace(-0.38,0.38,51)`、`AdamW 3e-4`、`SEQ60/H10`；跨平台路径与 `QUANT_*` 环境变量集中于 `paths.py` |
+| 数据 | `data/dataset.py`、`reader.py`、`cs_mkt.py`、`schema.py`、`scaler.py`、`rolling_scaler.py`、`feature_cache.py` | 流式读 Parquet，过滤非交易行，计算特征并构造窗口（若上游已含整组预计算面板列则旁路消费）。窗口历史补齐行不作标签日。归一化特征使用 `v3_relative_groups` 缓存格式。[列序与变换](per_code_normalization_spec.md) |
 | 模型 | `models/cnn_transformer/model.py`、`retail_friendly/` | CNN[k1,3,5,7,10]+Transformer(d256/n8/L4)；零售BCE pos_weight=2 |
-| 损失 | `criterion/emd_loss.py`、`dual_loss.py` | 默认EMD(p2+smooth0.1)，双头λ0.2 |
+| 损失 | `criterion/emd_loss.py`、`dual_loss.py`、`gate_loss.py` | 默认EMD(p2+smooth0.1)，双头λ0.2；可选 `GateLoss`（交易门头加权 BCE） |
 | 训练 | `training/trainer.py`、`factory.py` | 从配置读取并确保 `run_log_dir` 存在，使用早停与 `CosineWarmup` 调度器。可显式选择 `--scheduler ReduceLROnPlateau`。 |
 | 回测 | `backtest/cnn_adapter/` | `rolling` 按每日 Top-N 调整，`target` 按买入带和退出规则调整，信号后按可执行开盘撮合。H10 是预测标签期限。 |
 

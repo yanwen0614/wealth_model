@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -70,7 +70,7 @@ def join_z(z_root: str, *parts: str, is_windows: bool | None = None) -> str:
     if win:
         base = z_root.rstrip("/\\")
         return f"{base}/" + "/".join(cleaned) if cleaned else base
-    return str(Path(z_root).joinpath(*cleaned))
+    return str(PurePosixPath(z_root).joinpath(*cleaned))
 
 
 Z_ROOT = resolve_z_root()
