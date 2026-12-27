@@ -71,6 +71,15 @@ def _all_arm_keys() -> list[str]:
     return keys
 
 
+def _plan_a_arm_keys(signal: str = "exp_min") -> list[str]:
+    """4 base grids + one signal across all 3 ramps x 4 grids = 16 arms."""
+    keys = [f"base__{gtag}" for gtag, _, _ in ALL_GRIDS]
+    for gtag, _, _ in ALL_GRIDS:
+        for rname, _, _, _ in RAMPS:
+            keys.append(f"{signal}__{rname}__{gtag}")
+    return keys
+
+
 def _build_setup(args: argparse.Namespace, fn: str) -> dict[str, Any]:
     out_dir = Path(args.dual_out_dir)
     robust_root = Path(args.robust_root)
@@ -193,6 +202,9 @@ def main() -> int:
     p.add_argument("--arm", action="append", default=None,
                    help="arm key (repeatable); ignored when --all-arms is set")
     p.add_argument("--all-arms", action="store_true")
+    p.add_argument("--plan-a", action="store_true",
+                   help="4 base grids + exp_min 3 ramps x 4 grids (16 arms)")
+    p.add_argument("--plan-a-signal", default="exp_min")
     p.add_argument("--repeats", type=int, default=1,
                    help="number of warm repeats after the cold run per arm")
     p.add_argument("--profile", action="store_true")
@@ -219,8 +231,8 @@ def main() -> int:
     results: dict[str, dict[str, Any]] = {}
     timings: dict[str, list[float]] = {}
 
-    if args.all_arms:
-        keys = _all_arm_keys()
+    if args.all_arms or args.plan_a:
+        keys = _plan_a_arm_keys(args.plan_a_signal) if args.plan_a else _all_arm_keys()
         for i, key in enumerate(keys):
             out, elapsed = _run_one(key, setup, args)
             results[key] = out
@@ -251,10 +263,19 @@ def main() -> int:
                     print(f"[bench] profile saved to {prof_out}", flush=True)
 
     diffs: dict[str, float] = {}
+    field_diffs: dict[str, float] = {}
     for key, out in results.items():
-        if key in baseline:
-            diffs[key] = abs(float(out["total_return"]) - float(baseline[key]["total_return"]))
+        if key not in baseline:
+            continue
+        diffs[key] = abs(float(out["total_return"]) - float(baseline[key]["total_return"]))
+        for field, value in out.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                base_value = baseline[key].get(field)
+                if isinstance(base_value, (int, float)) and not isinstance(base_value, bool):
+                    delta = abs(float(value) - float(base_value))
+                    field_diffs[field] = max(field_diffs.get(field, 0.0), delta)
     max_diff = max(diffs.values()) if diffs else None
+    field_max_diff = max(field_diffs.values()) if field_diffs else None
     elapsed_all = time.perf_counter() - t_all
     summary = {
         "fold": fn,
@@ -263,12 +284,16 @@ def main() -> int:
         "n_arms": len(results),
         "timings_sec": {k: [round(x, 3) for x in v] for k, v in timings.items()},
         "max_diff_vs_fold_json": max_diff,
+        "field_max_diffs": field_diffs,
+        "field_max_diff_all": field_max_diff,
+        "stale_sum": int(sum(int(v["stale"]) for v in results.values())),
         "n_compared": len(diffs),
         "results": results,
     }
     print(f"[bench] DONE arms={len(results)} arms_sec={elapsed_all:.2f}s "
-          f"context_sec={setup['context_sec']:.2f}s max_diff={max_diff} compared={len(diffs)}",
-          flush=True)
+          f"context_sec={setup['context_sec']:.2f}s max_diff={max_diff} "
+          f"field_max_diff={field_max_diff} stale_sum={summary['stale_sum']} "
+          f"compared={len(diffs)}", flush=True)
     if args.out:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
