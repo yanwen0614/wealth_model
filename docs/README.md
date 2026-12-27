@@ -27,6 +27,7 @@
 | [prediction_target_and_tree_2026.md](prediction_target_and_tree_2026.md) | 预测目标与树模型收口结论（2026-10） | 稳定结论 |
 | [research/AGENTS.md](research/AGENTS.md) | 全部 `docs/research/` 报告分层总目录（AI agent / 详表索引） | 当前 |
 | [scripts/research/AGENTS.md](../scripts/research/AGENTS.md) | 研究脚本契约（人类速查见同级 [README.md](../scripts/research/README.md)） | 当前 |
+| [artifacts/AGENTS.md](../artifacts/AGENTS.md) | 独立受控主基线权重目录（`artifacts/baseline/b4060_robust_v2/`） | 当前 |
 
 ## 其余分区
 

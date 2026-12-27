@@ -92,7 +92,7 @@ uv run ruff check .   # 零告警；规则见 pyproject.toml [tool.ruff.lint] se
 - cs_rank / mkt 截面计算已拆到 `data/cs_mkt.py`（`compute_cross_sectional_rank` / `compute_market_factors`），`ParquetDataset` 上的同名静态方法仅为薄包装。
 - 最小门覆盖 `test_ci_gate`、identity、kernel、preprocessing 和 dataset-cache 五个模块，使用 mock 或小型 Parquet；worker 数由相关用例设置。CI 定义了 Ruff、pytest 和三模块 50% 覆盖率检查，目前安装步骤缺少测试依赖。本地完整训练链路可用 `train.py --smoke` 检查，需要本地 Parquet。[CI 缺口](docs/implementation_issues.md#ci-最小门缺少运行依赖)
 - `pyproject.toml` 定义 `torch` 按平台切 `cu130(win)/cu126(linux)`，`amazingdata`/`tgw`/`backtest-core` 均指向 `wheels/*.whl` — 删除或改路径会使 `uv sync` 失败。
-- `data/test/train_data/*.parquet` 与 `logs/` 被 `.gitignore` 忽略（大文件不入库）。
+- `data/test/train_data/*.parquet` 与 `logs/` 被 `.gitignore` 忽略（大文件不入库）；当前主基线封包权重单独存放并入库于 `artifacts/baseline/b4060_robust_v2/`（[说明](artifacts/AGENTS.md)）。
 
 ## Data Contract
 

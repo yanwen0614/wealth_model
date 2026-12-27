@@ -8,7 +8,7 @@
 
 | 报告 | 核心内容 |
 |---|---|
-| [b4060_robust_v2_baseline_20261227.md](b4060_robust_v2_baseline_20261227.md) | **`B4060_robust_v2` 主基线总表（28 模型 `6.86 MB`）**：20 选股树（`exp_fix100+hy_fix60`）+ 5 雷达 1 控仓树（`xgb_d2_def_es`）+ 3 雷达 2 现金雷达（`C_attn_lam050`），默认 `cautious_min @ q20→q90→0%`；含本地 `logs/` 权重目录与未解除门禁。 |
+| [b4060_robust_v2_baseline_20261227.md](b4060_robust_v2_baseline_20261227.md) | **`B4060_robust_v2` 主基线总表（28 模型 `6.86 MB`，`artifacts/baseline/b4060_robust_v2/`）**：20 选股树（`exp_fix100+hy_fix60`）+ 5 雷达 1 控仓树（`xgb_d2_def_es`）+ 3 雷达 2 现金雷达（`C_attn_lam050`），默认 `cautious_min @ q20→q90→0%`；含权重目录与未解除门禁。 |
 | [dual_radar_fusion_20261227.md](dual_radar_fusion_20261227.md) | 无前视双雷达控仓融合（`xgb_d2_def_es × C_attn_lam050 ± gru_l60_2l_h64`，4 格 × 3 档 × 14 折）：`cautious_min` 12 格均 `7.58/10`、`F2..F10` `7.17/9`、`MDD 6.9%`（`q20→0%` `3.7%`）、`F7 +10.4%`、`F13_POST +3.3%`；`r2_c_attn @ q60→0%` 达 4 格均 `8.25/10`。 |
 | [cash_deep_gpu_20261227.md](cash_deep_gpu_20261227.md) | 控仓组 GPU 深树（`d2..d8` + `lossguide`）与深度时序网络（`ResMLP/GRU/TCN/Transformer/MultiTask`）全 14 折评估：`xgb_d2_def_es`（早停 + 净化 5 折 OOF 分位）12 格均值 `F13_POST −1.4%`、`F7 +9.1%`、年化 `+29.7%`；`gru_l60_2l_h64` `F11 +15.8%`。 |
 | [cash_joint_rank_20261227.md](cash_joint_rank_20261227.md) | 现金（`[CASH]`，1.1% 逆回购）联合排序（Pointwise / Pairwise LTR / 截面自注意力 token）：单模型未胜解耦控仓；`C_attn_lam050` 在 1,505 日上呈三档单调风险信号（`−0.058% / +0.653% / +2.428%`）。 |
