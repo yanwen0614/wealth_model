@@ -17,6 +17,7 @@
 | [hparam_validation_b4060_20261226.md](hparam_validation_b4060_20261226.md) | 选股树超参数与排序标签稳健性校验（超额为宽高原，3 种子方差大，`mcw=150` 均衡）。 |
 | [cash_policy_evaluation_b4060_20261226.md](cash_policy_evaluation_b4060_20261226.md) | 仓位控制规则与 `Z:/prd/` 外生源择时评估（`style_idx × 波动/回撤` 浅层树 13/13 折正 IC）。 |
 | [NEXT_EXPERIMENT_PLAN.md](NEXT_EXPERIMENT_PLAN.md) | 学习型仓位动作研究优先级与正式验收前置条件；末尾折叠原 D0 冻结设计。 |
+| [p4_gates_boundary_20261227.md](p4_gates_boundary_20261227.md) | P4 门禁闭合与边界核验：持股期差别化股息税数据缺口、F12 `open=0.0` 单行停牌异常、`#8` 阈值稳定性诊断、快照限价 400 股抽样与 18 条 touch 核验、外生源盘点；唯一判定 `数据或环境阻塞`。 |
 
 ## 2. v2 十折与半年滚动基线（2026-11-09 ~ 11-15）
 
