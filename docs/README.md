@@ -54,7 +54,7 @@
 - **交接文档（内容不等价，引用须指名）**：
   - [2026-10-31 实验交接](agent/handoff-cnn-experiment-20261031.md) · [2026-11-08 D0 策略交接](agent/handoff-cnn-d0-strategy-20261108.md) · [工程整理交接](agent/handoff-cnn-engineering-consolidation-20261030.md) · [3070 训练交接](agent/handoff-3070-training.md)
   - [2026-11-11 v2 F10 退化门](agent/gate1-f10-pending-start-20261111.md) · [D0 汇总覆盖事故](agent/incident-d0-summary-overwrite-20261109.md)
-  - [2026-11-27 纯 F71 交接](agent/handoff-exp-xgb-cnn-blend-20261127.md) · [2026-11-28 纯 F71 对账报告](agent/f71-pastonly-verification-report-20261128.md) · [2026-12-01 纯 F71 独立复现](agent/f71-repro-official-window-20261201.md) · [2026-12-15 v1.4 产物复现 7/10](agent/f71-repro-v14-panel-20261215.md)
+  - [2026-11-27 纯 F71 交接](agent/handoff-exp-xgb-cnn-blend-20261127.md) · [2026-11-28 纯 F71 对账报告](agent/f71-pastonly-verification-report-20261128.md) · [2026-12-01 纯 F71 独立复现](agent/f71-repro-official-window-20261201.md) · [2026-12-15 v1.4 产物复现 7/10](agent/f71-repro-v14-panel-20261215.md) · [**2026-12-27 `B4060_robust_v2` 后续交接**](agent/handoff-b4060-robust-v2-next-20261227.md) · [**并行探索验收标准**](agent/acceptance-b4060-robust-v2-parallel-20261227.md)
 - **问题跟踪**：`agent/issue/20260908_rolling-normalization-export/issue.md`（rolling 导出 P1）。
 - **历史任务（只读 `_archive` 后缀，其余已精简入 `task/agent_task_conclusions.md`）**：`task/20261027_staged-order-strategy_archive/`、`task/20261030_2200_workspace-consolidation_archive/`、`task/20261031_1700_test-baseline-drift_archive/`。
 
