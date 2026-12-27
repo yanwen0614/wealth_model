@@ -7,7 +7,7 @@
   - `eval_robust_soft_floor.py` / `train_final_b4060_robust.py`：`f100_f60` 控仓底线阶梯（`50% → 0% 空仓`）与全量 25 模型打包脚本（含 `manifest.json` SHA-256 与重载自检）。
   - `hparam_validate_b4060.py`：`B4060_p10` 超参数与排序/执行两阶段稳健性校验脚本（[报告](../../docs/research/hparam_validation_b4060_20261226.md)）。
   - `eval_cash_policy_b4060.py` / `eval_cash_policy_tier2e.py`：空仓/仓位控制 Tier 0–2D 与 Tier 2E 外生风格/两融/国债/行业/大宗择时评估脚本（[报告](../../docs/research/cash_policy_evaluation_b4060_20261226.md)）。
-  - `eval_cash_deep_gpu.py` / `eval_cash_joint_rank.py` / `eval_dual_radar_fusion.py`：控仓 GPU 深树与时序网络（[报告](../../docs/research/cash_deep_gpu_20261227.md)）、现金 `[CASH]` 联合排序（[报告](../../docs/research/cash_joint_rank_20261227.md)）及严格无前视双雷达融合评估（[报告](../../docs/research/dual_radar_fusion_20261227.md)）。
+  - `eval_cash_deep_gpu.py` / `eval_cash_joint_rank.py` / `eval_dual_radar_fusion.py` / `train_final_b4060_robust_v2.py`：控仓 GPU 深树与时序网络（[报告](../../docs/research/cash_deep_gpu_20261227.md)）、现金 `[CASH]` 联合排序（[报告](../../docs/research/cash_joint_rank_20261227.md)）、双雷达无前视融合（[报告](../../docs/research/dual_radar_fusion_20261227.md)）及 **`B4060_robust_v2` 28 模型最新基线打包脚本**（[总表](../../docs/research/b4060_robust_v2_baseline_20261227.md)）。
   - `v2_pipeline.py` / `walkforward_train.py` / `walkforward_eval.py` / `walkforward_actions.py` / `walkforward_folds_v2.py`：v2 十折 CNN 滚动协议工具链（`--fold-set {d0,v2}`，默认 `d0`）。
   - `run_fingerprint.py`：`SOURCE_FILES` 绑定的 9 个研究脚本移动/改名时必须同步核对指纹清单。
 - **子目录**：
