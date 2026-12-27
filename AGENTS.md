@@ -157,4 +157,4 @@ uv run --project . python -m scripts.research.walkforward_train --fold F3 --fold
 - 回测入口在 `backtest/cnn_adapter/`。CNN 从 `wheels/` 安装锁定的 `backtest-core`，相邻 `../backtest-core` 用于开发和构建。[版本对应与升级步骤](docs/ENGINE_MAP_2026.md#backtest-core-wheel)
 - `scripts/frozen/*` 为冻结归档（自 `scripts/h10_rolling/*` + `scripts/wf_xgb_cs.py` 经 `git mv` 迁入，READ ONLY）：生产代码禁 import，复现命令见 `scripts/frozen/README.md`。
 - `paper_jkx/` 2026-09-28 起源码入库（`logs/` 产物仍忽略），结论见 `docs/archive/paper_jkx_2024-2026_seven_routes.md`；主链路冻结A见 `docs/archive/main_2015-2026_prereg_A.md`。
-- 2026 年 1–9 月均已在探索期查看。正式前瞻验证需要 2026-09-30 之后未参与选参的数据，目前暂无合格的新数据。[策略现状](README.md#策略现状)
+- 2026 年 1–9 月（及 `B4060` 支线截至 `2026-12-18`）均已在探索期查看。正式前瞻验证需要 `2026-12-18` 之后未参与选参的新数据，目前暂无合格新数据。最新主基线及权重总表见 [b4060_robust_v2_baseline_20261227.md](docs/research/b4060_robust_v2_baseline_20261227.md)。[策略现状](README.md#策略现状)
