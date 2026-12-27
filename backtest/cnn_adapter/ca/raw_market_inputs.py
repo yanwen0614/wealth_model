@@ -25,7 +25,7 @@ _REQUIRED_COLUMNS = ("code", "kline_time", "open", "high", "low", "close", "volu
 _VOLUME_DIVISOR = 100
 _AMOUNT_DIVISOR = 100_000
 _IN_MEMORY_PARQUET_LIMIT = 8 * 1024 * 1024
-_RAW_BYTES_CACHE_MAX = 64
+_RAW_BYTES_CACHE_MAX = 1024
 
 
 @dataclass(frozen=True)

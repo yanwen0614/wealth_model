@@ -57,8 +57,11 @@ from backtest.cnn_adapter.market import (
 __all__ = ["RawExecutionStateLookup", "StRoster", "load_st_roster"]
 
 _ROSTER_HISTORY_DAYS = 400
-_HISTORY_CACHE_CODES = 512
-_RAW_BYTES_CACHE_MAX = 64
+# 按代码缓存派生状态与原始日线。分红除权季单折触达代码数可超过 512（F6 实测 563），
+# 旧上限会让 LRU 在跨臂循环扫描时全程抖动、每臂重复读 561 个原始 parquet 并重算状态；
+# 历史只保留日历日（见 _read_raw），单代码占用显著缩小，上限提高到 4096 仍保持内存可控。
+_HISTORY_CACHE_CODES = 4096
+_RAW_BYTES_CACHE_MAX = 1024
 _SQLITE_IN_CHUNK = 30_000 if sqlite3.sqlite_version_info >= (3, 32, 0) else 900
 
 # 状态门禁口径（写入 backtest.json 的 execution.states_gate，供评审消费）。
@@ -262,6 +265,7 @@ class RawExecutionStateLookup(Mapping):
         self.path = Path(raw_market_path)
         self._path_is_dir = self.path.is_dir()
         self.calendar = tuple(calendar)
+        self._calendar_set = frozenset(self.calendar)
         self.roster = roster
         self.st_policy = st_policy
         self.ex_references = dict(ex_references or {})
@@ -296,6 +300,8 @@ class RawExecutionStateLookup(Mapping):
             self._states[code] = states
             if len(self._states) > _HISTORY_CACHE_CODES:
                 self._states.popitem(last=False)
+        else:
+            self._states.move_to_end(code)
         return states.get(day, default)
 
     def _history_for(self, code: str) -> _RawCodeHistory:
@@ -348,16 +354,18 @@ class RawExecutionStateLookup(Mapping):
             row_iter = ordered
         else:
             row_iter = zip(days, raw_opens, raw_closes)
+        calendar_set = self._calendar_set
         last_close: float | None = None
         for day, open_value, close_value in row_iter:
             open_price = _optional_float(open_value)
             close_price = _optional_float(close_value)
-            if (open_price is not None and open_price > 0
-                    and close_price is not None and close_price > 0):
-                result.has_bar.add(day)
-                result.opens[day] = open_price
-                if last_close is not None:
-                    result.prev_close[day] = last_close
+            if day in calendar_set:
+                if (open_price is not None and open_price > 0
+                        and close_price is not None and close_price > 0):
+                    result.has_bar.add(day)
+                    result.opens[day] = open_price
+                    if last_close is not None:
+                        result.prev_close[day] = last_close
             if close_price is not None and close_price > 0:
                 last_close = close_price
         return result

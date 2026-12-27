@@ -126,6 +126,22 @@ class CorporateActionProvider:
         canonical = json.dumps([asdict(event) for event in self._events], sort_keys=True,
                                separators=(",", ":"), default=str)
         self._fingerprint = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        # 按日期预索引：account_operations_for_day 每天被 core 调用一次，逐日全量
+        # 扫描事件在分红季（数千事件 × 百余交易日 × 每臂）会重复付出无谓开销。
+        # 每个日期只保留在该日有阶段字段的事件，并保持 self._events 的原顺序，
+        # 从而操作序列与逐日全量扫描逐位一致。
+        by_day: dict[date, list[CorporateActionEvent]] = {}
+        for event in self._events:
+            seen_dates: set[date] = set()
+            for candidate in (event.record_date, event.ex_date, event.pay_date, event.listing_date):
+                if candidate is None or candidate in seen_dates:
+                    continue
+                seen_dates.add(candidate)
+                by_day.setdefault(candidate, []).append(event)
+        self._by_day: dict[date, tuple[CorporateActionEvent, ...]] = {
+            day: tuple(events_for_day) for day, events_for_day in by_day.items()
+        }
+        self._tax_metadata_cache: dict[str, dict[str, str]] = {}
 
     @property
     def events(self) -> tuple[CorporateActionEvent, ...]:
@@ -160,13 +176,16 @@ class CorporateActionProvider:
     def tax_metadata(self, tax_policy: TaxPolicy) -> dict[str, str]:
         if tax_policy not in ("pretax", "cash_dividend_20pct_stress"):
             raise ValueError(f"unsupported corporate action tax policy: {tax_policy!r}")
+        cached = self._tax_metadata_cache.get(tax_policy)
+        if cached is not None:
+            return dict(cached)
         unknown_shares = tuple(sorted(
             event.event_id for event in self._events
             if event.kind in ("bonus", "capitalization") and not (
                 event.kind == "capitalization" and event.bonus_tax_rule == "exempt_capitalization"
             )
         ))
-        return {
+        metadata = {
             "corporate_action_tax_policy": tax_policy,
             "corporate_action_tax_scope": "cash_dividend_only",
             "corporate_action_cash_tax_is_actual": "false",
@@ -179,6 +198,8 @@ class CorporateActionProvider:
                 "unavailable_unknown_share_tax" if unknown_shares else "not_actual_tax_policy"
             ),
         }
+        self._tax_metadata_cache[tax_policy] = metadata
+        return dict(metadata)
 
     def account_operations_for_day(self, day: date, *, period_id: str, tax_policy: TaxPolicy = "pretax"):
         """转换可严格表达的事件阶段；未知送转结算规则显式 fail closed。"""
@@ -186,7 +207,7 @@ class CorporateActionProvider:
             raise ValueError("day must be a pure date and period_id must be non-empty")
         self.tax_metadata(tax_policy)
         operations = []
-        for event in self._events:
+        for event in self._by_day.get(day, ()):
             prefix = f"{period_id}:{event.event_id}"
             actionable = event.kind != "rights_issue" and bool(event.gross_cash_per_share or event.share_ratio)
             if event.record_date == day and actionable:
