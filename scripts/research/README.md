@@ -343,7 +343,7 @@ rule 调整 lr，与既有结果不可比。
 
 ## W1 与 2025 历史研究资产
 
-W1 和 2025 的 18 个源码及测试文件见 `8cd25a9`。W1 专用接口缺少八个历史版本依赖，前缀测试仍有已知身份校验错误。2025 受限回放缺全年 A/B 净值。归档报告记录冻结证据和复现限制。[源码清单与核查](../../docs/research/review_20261030/30-清理与退役/recovered_w1_20261030/REPORT.md) · [整合索引](../../docs/research/worktree_consolidation_20261030/README.md)
+W1 和 2025 的 18 个源码及测试文件见 `8cd25a9`。W1 专用接口缺少八个历史版本依赖，前缀测试仍有已知身份校验错误；2025 受限回放缺全年 A/B 净值。
 
 ## 主区已提交模块（可复用）
 
@@ -358,7 +358,6 @@ W1 和 2025 的 18 个源码及测试文件见 `8cd25a9`。W1 专用接口缺少
 
 - 输入准备入口：`python -m backtest.cnn_adapter.staged_production_inputs --prepare-only ...`；需完整的显式输入配置，并写入新的输出目录。
 - 单窗运行入口：`python -m backtest.cnn_adapter.staged_candidate_runner ...`；属候选 API/CLI，门禁显式标注为未闭合，不能当作默认策略结论。
-- 来源与正式策略验收范围见 [整合索引](../../docs/research/worktree_consolidation_20261030/README.md)。
 
 ## 归档与专题子目录
 

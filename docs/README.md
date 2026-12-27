@@ -8,7 +8,7 @@
 |---|---|
 | 看当前基线、权重与历史对照 | [策略现状与流程图](../README.md#策略现状) → [**`B4060_robust_v2` 主基线与权重总表**](research/b4060_robust_v2_baseline_20261227.md) · [双雷达融合](research/dual_radar_fusion_20261227.md) · [控仓 GPU 深模型](research/cash_deep_gpu_20261227.md) · [现金联合排序](research/cash_joint_rank_20261227.md) · [v2 半年 CNN](research/walkforward_v2_halfyear_results_20261112.md) |
 | 判断口径、对比数字与门禁 | [研究口径与验收导航](evidence_guide.md) |
-| 查全部研究报告（77 份 + 3 子目录） | [研究报告总目录](research/AGENTS.md) |
+| 查全部研究报告（50 份） | [研究报告总目录](research/AGENTS.md) |
 | 查仓位学习结论 | [0017 全候选回放](archive/f3_0017_full_candidate.md) · [七股价量实验](archive/f3_seven_stock_learned_actions.md) · [当前计划](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划) |
 | 开发、归一化或查工程结构 | [AGENTS.md](../AGENTS.md) → [归一化规范](per_code_normalization_spec.md) · [工程总图](ENGINE_MAP_2026.md) · [实现问题](implementation_issues.md) |
 | 跑实验或复现历史结果 | [研究脚本索引](../scripts/research/README.md#按任务选择入口) · [v2 协议工具链](../scripts/research/v2_pipeline.py) |
@@ -42,7 +42,7 @@
 
 ### `docs/archive/` — 冻结归档（只读）
 
-入口：[000_INDEX.md](archive/000_INDEX.md)（双轨地图与 `F53/H10` 口径）。含 `paper_jkx_2024-2026_seven_routes.md`、`main_2015-2026_prereg_A.md`、`logs_manifest.csv`、`data_contract_F53_H10_adapter.md`、`temp_reports_20261031/`，以及 [0017 全候选回放](archive/f3_0017_full_candidate.md)、[七股价量实验](archive/f3_seven_stock_learned_actions.md)、[双弱退出消融](archive/double_weak_exit_prefix.md)。
+入口：[000_INDEX.md](archive/000_INDEX.md)（双轨地图与 `F53/H10` 口径）。含 `paper_jkx_2024-2026_seven_routes.md`、`main_2015-2026_prereg_A.md`、`logs_manifest.csv`、`data_contract_F53_H10_adapter.md`，以及 [0017 全候选回放](archive/f3_0017_full_candidate.md)、[七股价量实验](archive/f3_seven_stock_learned_actions.md)、[双弱退出消融](archive/double_weak_exit_prefix.md)。
 
 ### `docs/agent/` — 决策理由、交接与历史任务
 
@@ -61,6 +61,4 @@
 
 ## 已知文档债务
 
-1. `research/review_20261030/` 与 `research/20261026/source_drafts/` 内部分绝对路径仍指搬迁前 Temp 位置，保留原始记录不改写。
-2. `research/worktree_consolidation_20261030/README.md` 的「已永久丢失」写于 18 文件恢复之前，需与 `review_20261030/` 交叉阅读。
-3. 顶部三份已证伪研究（`lambda_ablation`、`loss_ablation`、`retail_winrate_research_summary`）仅作结论留档，不据此重启实验。
+1. 顶部三份已证伪研究（`lambda_ablation`、`loss_ablation`、`retail_winrate_research_summary`）仅作结论留档，不据此重启实验。
