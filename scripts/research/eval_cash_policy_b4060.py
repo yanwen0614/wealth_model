@@ -146,25 +146,122 @@ class CashPolicyTargetStrategy(CnnTargetOrderStrategy):
         dd_threshold: float | None = None,
         dd_cooldown: int = 10,
         dd_action: str = "half",
+        dd_recovery: str = "reset",
+        dd_rebound_frac: float = 0.5,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
-        if action_mode not in ("baseline", "pause_buy", "max_exposure", "nav_drawdown"):
+        if action_mode not in (
+            "baseline",
+            "pause_buy",
+            "max_exposure",
+            "nav_drawdown",
+            "dd_stack",
+        ):
             raise ValueError(f"Unsupported action_mode: {action_mode!r}")
         if dd_action not in ("pause", "half", "flat"):
             raise ValueError(f"Unsupported dd_action: {dd_action!r}")
+        if dd_recovery not in ("reset", "rebound"):
+            raise ValueError(f"Unsupported dd_recovery: {dd_recovery!r}")
+        if not (0.0 <= float(dd_rebound_frac) <= 1.0):
+            raise ValueError(f"dd_rebound_frac must be in [0, 1], got {dd_rebound_frac!r}")
         self._action_mode = action_mode
         self._exposure_lookup = exposure_lookup
         self._trim_deadband = float(trim_deadband)
         self._dd_threshold = dd_threshold
         self._dd_cooldown = int(dd_cooldown)
         self._dd_action = dd_action
+        self._dd_recovery = dd_recovery
+        self._dd_rebound_frac = float(dd_rebound_frac)
         self._peak_nav = 0.0
         self._cooldown_left = 0
+        self._dd_defending = False
+        self._dd_trough_nav = 0.0
+        self._dd_defense_peak = 0.0
+
+    def _lookup_exposure(self, trading_date: _date) -> float:
+        if self._exposure_lookup is None:
+            return 1.0
+        if isinstance(self._exposure_lookup, Mapping):
+            raw = self._exposure_lookup.get(trading_date, 1.0)
+        else:
+            raw = self._exposure_lookup(trading_date)
+        exp = float(raw)
+        if not math.isfinite(exp):
+            exp = 1.0
+        return min(1.0, max(0.0, exp))
+
+    def _rebound_satisfied(self, nav: float) -> bool:
+        target = self._dd_trough_nav + self._dd_rebound_frac * (
+            self._dd_defense_peak - self._dd_trough_nav
+        )
+        return nav >= target - 1e-12
+
+    def _update_dd_stack(self, nav: float) -> bool:
+        """Causal drawdown state machine for ``dd_stack`` (reads ``nav`` only).
+
+        Returns True when the defensive action applies on this signal date.
+        State starts fresh per fold (first observed NAV becomes the peak).
+        ``reset`` reproduces the legacy ``nav_drawdown`` timing exactly;
+        ``rebound`` requires NAV to recover ``dd_rebound_frac`` of the
+        trigger-peak-to-trough drawdown after cooldown expiry.
+        """
+        if not self._dd_defending:
+            if nav > self._peak_nav:
+                self._peak_nav = nav
+            dd = (1.0 - nav / self._peak_nav) if self._peak_nav > 0.0 else 0.0
+            if self._dd_threshold is not None and dd > self._dd_threshold:
+                self._dd_defending = True
+                self._dd_trough_nav = nav
+                self._dd_defense_peak = self._peak_nav
+                self._cooldown_left = max(self._dd_cooldown - 1, 0)
+                if self._dd_recovery == "reset" and self._cooldown_left == 0:
+                    self._peak_nav = nav
+                    self._dd_defending = False
+                return True
+            return False
+        if nav < self._dd_trough_nav:
+            self._dd_trough_nav = nav
+        if self._cooldown_left > 0:
+            self._cooldown_left -= 1
+            if self._cooldown_left == 0 and self._dd_recovery == "reset":
+                self._peak_nav = nav
+                self._dd_defending = False
+            elif (
+                self._cooldown_left == 0
+                and self._dd_recovery == "rebound"
+                and self._rebound_satisfied(nav)
+            ):
+                self._peak_nav = nav
+                self._dd_defending = False
+            return True
+        # Cooldown finished; only reachable for rebound recovery wait.
+        if self._dd_recovery == "rebound" and self._rebound_satisfied(nav):
+            self._peak_nav = nav
+            self._dd_defending = False
+            return False
+        return True
 
     def _target_exposure(self, trading_date: _date, account: AccountView) -> tuple[str, float]:
         if self._action_mode == "baseline":
             return "baseline", 1.0
+        if self._action_mode == "dd_stack":
+            nav = float(account.nav)
+            defending = self._update_dd_stack(nav)
+            ramp = self._lookup_exposure(trading_date)
+            if defending:
+                if self._dd_action == "pause":
+                    if ramp <= 0.0:
+                        return "max_exposure", 0.0
+                    if ramp < 1.0:
+                        return "pause_trim", ramp
+                    return "pause_buy", 0.0
+                if self._dd_action == "flat":
+                    return "max_exposure", 0.0
+                return "max_exposure", min(0.5, ramp)
+            if ramp >= 1.0:
+                return "baseline", 1.0
+            return "max_exposure", ramp
         if self._action_mode == "nav_drawdown":
             nav = float(account.nav)
             if nav > self._peak_nav:
@@ -278,7 +375,7 @@ class CashPolicyTargetStrategy(CnnTargetOrderStrategy):
             exp_map = dict(filtered)
         buy_band = order_list[: self._target_size]
 
-        if mode == "max_exposure" and target_exp <= 0.0:
+        if mode in ("max_exposure", "pause_trim") and target_exp <= 0.0:
             sells = [
                 OrderIntent(instrument_id=code, side=Side.SELL, shares=int(account.positions[code].shares))
                 for code in sorted(account.positions)
@@ -293,7 +390,7 @@ class CashPolicyTargetStrategy(CnnTargetOrderStrategy):
             self._sell_order_count += len(sells)
             return tuple(sells)
 
-        if mode == "max_exposure" and target_exp < 1.0:
+        if mode in ("max_exposure", "pause_trim") and target_exp < 1.0:
             sell_map = {o.instrument_id: int(o.shares) for o in sells}
             locked = account.locked if isinstance(account.locked, dict) else {}
             pos_px: dict[str, float] = {}
@@ -334,6 +431,9 @@ class CashPolicyTargetStrategy(CnnTargetOrderStrategy):
                 ]
                 self._sell_order_count += len(merged_sells)
                 return tuple(merged_sells)
+            if mode == "pause_trim":
+                self._sell_order_count += len(sells)
+                return tuple(sells)
             buys, skip_sb, skip_me, skip_u = self._buy_orders_capped(
                 account,
                 buy_band,
@@ -458,6 +558,8 @@ def _run_arm_on_fold(
     dd_threshold = arm_spec.get("dd_threshold")
     dd_cooldown = int(arm_spec.get("dd_cooldown", 10))
     dd_action = str(arm_spec.get("dd_action", "half"))
+    dd_recovery = str(arm_spec.get("dd_recovery", "reset"))
+    dd_rebound_frac = float(arm_spec.get("dd_rebound_frac", 0.5))
     arm_name = str(arm_spec["name"])
 
     def _make_strategy(req: StrategyBuildRequest) -> StrategyBuildResult:
@@ -481,6 +583,8 @@ def _run_arm_on_fold(
             dd_threshold=dd_threshold,
             dd_cooldown=dd_cooldown,
             dd_action=dd_action,
+            dd_recovery=dd_recovery,
+            dd_rebound_frac=dd_rebound_frac,
         )
         return StrategyBuildResult(
             strategy=strat,
