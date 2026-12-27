@@ -25,7 +25,10 @@
   - **超参校验**（[报告](docs/research/hparam_validation_b4060_20261226.md)）：20 个扰动臂在 `F11`、`OOD_1M` 上 **20/20 全正**（超额宽高原），但 3 种子偏右上尾（独立种子组 `−24.3pp`、`E6` 早停中位 10 棵树、`mcw=150` 最均衡、排序标签不可替换）。
   - **空仓与择时**（[报告](docs/research/cash_policy_evaluation_b4060_20261226.md)，累计 3,290 次回测）：纯规则/个股头/硬开关不替换默认满仓；`Tier 2E` 发现「风格剪刀差 × 波动/回撤」`XGB5`（预测逆回购 `cash_rank_t`）**13/13 折正 IC**、五分位单调（`+5.08% → −0.77%`）。
   - **稳健升级与打包**（[报告](docs/research/b4060_robust_upgrade_20261226.md) · [训练](scripts/research/train_final_b4060_robust.py)）：改为 10 种子固定轮数 `100 + 60`（交替 `depth=5/6`、`mcw=150`、`reg_lambda=30`）后，3 种子年化极差由 `24.3pp` 降至 `9.2pp`（`−62%`），5 种子对半双 `8/10`；叠加 `q60→q90→0%` 平滑软控仓（允许全空仓，均仓 68%），`w40_t1000/t1200` 双 `8/10`（`+42.3%/+33.1%`、`F13 −15.5%`、`OOD_1M +13.7%`）。最终 25 模型打包（`logs/final_model_b4060_robust_20261226/`，`6.18 MB`，`guard=11`）已通过 `2026-12-18` 重载自检。
-  - **后续探索（隔离分支进行中）**：`exp/cash-deep-gpu`（控仓组 GPU 深度树与时序网络）、`exp/cash-joint-rank`（现金作为独立标的参与联合排序）。
+  - **控仓升级与现金联合实验（2026-12-27，已合入 `main`）**：
+    - [控仓 GPU 深模型](docs/research/cash_deep_gpu_20261227.md)：加深树/深度网络未胜 `d=2` 离线预测力，但 **`xgb_d2_def_es`（早停 `~28` 树 + 净化 5 折 OOF 分位）** 消除样本内分位虚高盲点，12 格均值 `F13_POST` **`−10.5% → −1.4%`**（`q60→0%` 转正 `+0.9%`）、`F7 +1.3% → +9.1%`、年化 `+25.7% → +29.7%`。
+    - [现金联合排序](docs/research/cash_joint_rank_20261227.md)：单模型未打赢解耦控仓，但 **`C_attn_lam050`** 截面自注意力 `[CASH]` 节点在 1,505 日上呈完美三档单调区分（`−0.058% / +0.653% / +2.428%`）。
+    - [双雷达融合](docs/research/dual_radar_fusion_20261227.md)（`112/112` 对齐 `max_diff=0.0`）：简单 50/50 平均不如单用 `r1_def_es`；**`exp_min = min(exp_r1, exp_r2)`** 拿下全场最低 `MDD 6.9%`（`q20→0%` **`3.7%`**）、最高 `F7 +10.4%` 与唯一正 `F13_POST +3.3%`（`q60→0%` 四格全正）；单独平滑化 `r2_c_attn @ q60→0%` 达 4 格均 **`8.25/10`**、`+30.3%`。
 - **历史 CNN 变体对照**：固定分批「买三卖一 / 买一卖二 / 买三卖二」账面分别 `6/10、5/10、5/10`；滚动 Top10 为 `2/10`；早期树模型对照见 [prediction_target_and_tree_2026.md](docs/prediction_target_and_tree_2026.md)。[固定分批](docs/research/halfyear_four_arm_band10_results_20261114.md) · [滚动 Top10](docs/research/walkforward_v2_halfyear_results_20261112.md#42-rollingtop_n-变体)
 - **未解除门禁（诚实披露）**：`st_verification="unverifiable"`（`history_status` 稀疏异常事件表）、申万 2021 行业回填、默认旧 Parquet `990e3d03e1f9` 的 `000004.SZ` 财务公告日前视、完整持股期差别化股息税账本尚未跑全 10 折，以及 `#8` 稳定性未达 `0.50`、`F12` 走 `adjusted_fallback`。细节见 [证据与门禁总表](docs/evidence_guide.md#工程检查与正式验收)。
 
