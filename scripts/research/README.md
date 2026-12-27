@@ -9,9 +9,9 @@
 | 回放半年固定主档 | 用[完整日历预测](#半年固定主档回放)跑 `walkforward_eval --backtest --target-only`。完整历史网格和预注册判据另见[半年报告](../../docs/research/walkforward_v2_halfyear_results_20261112.md)。 |
 | 检查分批退化 | 用[半年单折退化门](#half_year-单折退化门默认f1)的默认 dry-run 核对输入身份，需要预测和市场文件。 |
 | 查学习型仓位验证 | [v2 F3 流程](../../docs/research/NEXT_EXPERIMENT_PLAN.md#v2-f3-已完成到哪里)记录三臂及未完成项。[税后入口](portfolio_f3_validation.py)尚未运行正式账户。 |
-| 复现 `B4060_p10` PIT | `.\.venv\Scripts\python.exe -m scripts.research.walkforward_b4060_pit --stage backtest --folds OOD_1M --preds-dir logs/exp_blend_20261226/preds --out-root logs/b4060_p10_smoke --workers 1`。覆盖 `pit` / `train` / `backtest` / `all`；报告见[5,215 股报告](../../docs/research/walkforward_b4060_pit_5215_20261226.md)。 |
-| 校验 `B4060` 超参/空仓 | 超参/排序校验见 `hparam_validate_b4060.py`（[报告](../../docs/research/hparam_validation_b4060_20261226.md)）；空仓与 `Tier 2E` 外生择时评估见 `eval_cash_policy_b4060.py` / `eval_cash_policy_tier2e.py`（[报告](../../docs/research/cash_policy_evaluation_b4060_20261226.md)）。 |
-| **`B4060_robust_v2` 最新基线封包** | `train_final_b4060_robust_v2.py`（28 模型 `6.86 MB`：复用 v1 20 选股树 + 5 `xgb_d2_def_es` + 3 `C_attn_lam050` + SHA-256 校验与 `2026-12-18` 自检）；总表见 [v2 基线与权重总表](../../docs/research/b4060_robust_v2_baseline_20261227.md)。v1 见 `walkforward_b4060_robust.py` / `train_final_b4060_robust.py`（[报告](../../docs/research/b4060_robust_upgrade_20261226.md)）。 |
+| 复现 PIT 面板与回测 | `.\.venv\Scripts\python.exe -m scripts.research.walkforward_b4060_pit --stage backtest --folds OOD_1M --preds-dir logs/exp_blend_20261226/preds --out-root logs/b4060_p10_smoke --workers 1`。覆盖 `pit` / `train` / `backtest` / `all`；说明见[5,215 股报告](../../docs/research/walkforward_b4060_pit_5215_20261226.md)。 |
+| 超参校验与外生源择时 | 超参/排序校验见 `hparam_validate_b4060.py`（[报告](../../docs/research/hparam_validation_b4060_20261226.md)）；仓位控制与外生风格/两融/国债/行业/大宗评估见 `eval_cash_policy_b4060.py` / `eval_cash_policy_tier2e.py`（[报告](../../docs/research/cash_policy_evaluation_b4060_20261226.md)）。 |
+| **`B4060_robust_v2` 主基线封包** | `train_final_b4060_robust_v2.py`（28 模型 `6.86 MB`：20 选股树 + 5 `xgb_d2_def_es` + 3 `C_attn_lam050` + SHA-256 校验与 `2026-12-18` 自检）；总表见 [主基线与权重总表](../../docs/research/b4060_robust_v2_baseline_20261227.md)。 |
 | 控仓深模型 / 联合排序 / 双雷达融合 | GPU 深树与时序网络见 `eval_cash_deep_gpu.py`（[报告](../../docs/research/cash_deep_gpu_20261227.md)）；现金 `[CASH]` 联合排序见 `eval_cash_joint_rank.py`（[报告](../../docs/research/cash_joint_rank_20261227.md)）；无前视双雷达谨慎法融合见 `eval_dual_radar_fusion.py`（[报告](../../docs/research/dual_radar_fusion_20261227.md)）。 |
 
 ### 半年固定主档回放

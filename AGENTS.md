@@ -147,7 +147,7 @@ uv run --project . python -m scripts.research.walkforward_train --fold F3 --fold
 - `data/dataset.py` `ParquetDataConfig.bins` 用 `field(default_factory=...)` — 直接写 `list` 会在 3.12 报 mutable default。
 - `logs/`、`*.parquet`、`*.pth` 不入库，`history` 在 `.opencode/memory/`（`.gitignore` 内 `.opencode/*` + `!.opencode/memory/`）。
 - 全量单测真基线 **1356 项**（F=Failure，E=Error，S=Skipped）**0F/10E/40S**（2026-11-08 实测），**需 Temp 下 4 个证据目录就位**（缺则退化 1F/30E/40S，非引擎缺陷），见 `docs/agent/handoff-cnn-experiment-20261031.md` §5.1。10E 中 2 个为 `test_prefix_attestor`/`test_prefix_ledger_verifier` 的 pin 不符（**故意保留，禁止修绿**），其余归因 plotly 缺失 / Windows 文件锁 / `train.py` KeyError 'CNNTransformerConfig' / `RelativeScaler.identity_hash` / trainer / retail-config 滞后。legacy 守卫（`backtest.legacy.guard_legacy_disabled`）由 `test_engine_legacy_guard.py` 独立断言，跑全量即覆盖。
-- `tests/unit/backtest/test_engine.py` 仍在仓库，只含模块文档字符串，列出旧用例的迁移去向及删减理由。测试发现时从该文件收集 0 个用例。实际覆盖在 `test_metrics_and_benchmark.py`、`test_cnn_adapter_rolling_semantics.py`、`test_cnn_adapter_target_semantics.py` 和 `test_cnn_adapter_regression.py`。
+- `tests/unit/backtest/test_engine.py` 仅含模块文档字符串，发现 0 个用例；实际覆盖位于 `test_metrics_and_benchmark.py`、`test_cnn_adapter_rolling_semantics.py`、`test_cnn_adapter_target_semantics.py` 和 `test_cnn_adapter_regression.py`。
 - 详规见 `docs/per_code_normalization_spec.md`（P/R/N/G 分组与 `ColumnRule` 决策表，正文含历史 G1~G9 说明）与项目记忆 `.opencode/memory/MEMORY.md`。
 - 2026-10 的预测目标与树模型对照覆盖截面排序、RankIC 早停及历史策略收益，当前 F80 仍待同口径复测。[历史结论](docs/prediction_target_and_tree_2026.md)
 

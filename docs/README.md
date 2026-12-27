@@ -6,7 +6,7 @@
 
 | 要做什么 | 从哪里开始 |
 |---|---|
-| 看最新基线、权重与历史对照 | [策略现状与流程图](../README.md#策略现状) → [**`B4060_robust_v2` 基线与权重总表**](research/b4060_robust_v2_baseline_20261227.md) · [双雷达融合](research/dual_radar_fusion_20261227.md) · [控仓 GPU 深模型](research/cash_deep_gpu_20261227.md) · [现金联合排序](research/cash_joint_rank_20261227.md) · [v1 稳健升级](research/b4060_robust_upgrade_20261226.md) · [v2 半年 CNN](research/walkforward_v2_halfyear_results_20261112.md) |
+| 看当前基线、权重与历史对照 | [策略现状与流程图](../README.md#策略现状) → [**`B4060_robust_v2` 主基线与权重总表**](research/b4060_robust_v2_baseline_20261227.md) · [双雷达融合](research/dual_radar_fusion_20261227.md) · [控仓 GPU 深模型](research/cash_deep_gpu_20261227.md) · [现金联合排序](research/cash_joint_rank_20261227.md) · [v2 半年 CNN](research/walkforward_v2_halfyear_results_20261112.md) |
 | 判断口径、对比数字与门禁 | [研究口径与验收导航](evidence_guide.md) |
 | 查全部研究报告（77 份 + 3 子目录） | [研究报告总目录](research/AGENTS.md) |
 | 查仓位学习结论 | [0017 全候选回放](archive/f3_0017_full_candidate.md) · [七股价量实验](archive/f3_seven_stock_learned_actions.md) · [当前计划](research/NEXT_EXPERIMENT_PLAN.md#当前优先级学习型仓位动作规划) |
