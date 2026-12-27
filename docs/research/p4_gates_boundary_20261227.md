@@ -13,7 +13,7 @@
 | 1 持股期差别化股息税账本 | **阻塞**（正式法定路径未接入、输入缺失） | 14 折窗口实施分红 24,522 行/4,664 码；现有 F1..F10 近似复算 35 事件、20% 11,395.82 元 vs 近似 7,560.39 元 |
 | 2 `F12 open=0.0` | **范围闭环，fallback 保留** | 5,238 文件全扫，仅 `301117.SZ` `2026-08-24` 1 全零行；F12 `exp_min` 12 臂均 `adjusted_fallback` |
 | 3 `#8` 退出阈值稳定性 | **未通过（结构性）** | Stage1 窄 undefined(8 折均值 −0.2504)、中 +0.0008、宽 +0.3571；10 种子 `f100_f60` 三尺度 +0.3383/−0.2013/+0.2168 |
-| 4 涨跌停/ST 边界交叉核验 | **抽样闭环，全量待 `snapshot-probe` 同步** | 400 股抽样 275,748 有效股票日；显式限幅 111 码日匹配 100%、冲突 0；18 条可核验 touch 17 可验且 17/17 匹配、1 无快照行 |
+| 4 涨跌停/ST 边界交叉核验 | **全量闭环（见 [snapshot 报告](snapshot_probe_500_20261227.md)）** | 全市场 5,291 股 / 3,687,089 股票日（`2024-01-02..2026-12-16`，99.70% 有效限价行）：`hit_high 85,603`、`hit_low 39,767`，与 `history_status` 稀疏事件表交叉核验；18 条可核验 touch 中 17 有快照行、限价幅度 16/16 匹配、仅 1/16 确认触板；400 股抽样与全量结论一致 |
 | 5 外生源追踪 | **仍缺失/阻塞** | 期货/期权/IV-PCT/Shibor-DR007/北向/ETF IOPV 全空缺；可用两融、国债收益率、行业日线、大宗等 |
 
 ---
@@ -92,7 +92,7 @@
 
 ### 4.2 B1 抽样覆盖与 `history_status` 一致性
 
-**覆盖口径：抽样，不是全量。** 确定性哈希分层抽取 400 只股票（5,291 个快照目录的 **7.56%**），1,171 个年文件，2 个 worker，`workers=2` 耗时 **78.9s**，扫描 **1,175,770,746** 条快照行、**275,944** 个股票日（其中 275,748 有效定价日），内存占用 <1GB 量级。全部 5,291 个快照目录的全市场扫描由 `snapshot-probe` 工作树执行，待其最终产物同步后可在主区统一引用（当前产物目录：`D:/code/cnn_full_20260905/wt/snapshot-probe/logs/snapshot_probe_20261227/`）。
+**覆盖口径：本小节为 400 股抽样（非全量）；全市场 5,291 股列裁剪扫描与 `history_status` 交叉核验详见 [snapshot 探针报告 §5](snapshot_probe_500_20261227.md)。** 抽样为确定性哈希分层 400 只（5,291 个快照目录的 **7.56%**）、1,171 个年文件、2 个 worker 耗时 **78.9s**，扫描 **1,175,770,746** 条快照行、**275,944** 个股票日（其中 275,748 有效定价日），内存占用 <1GB 量级；全量扫描覆盖 `3,687,089` 个股票日、`716` 日、`missing_codes=[]`、错误 0（2 workers 2526.3s），全量确认 `history_status` 为稀疏异常事件表（`hit_high 85,603` 中仅 `1` 条 `touch`，`hit_low 39,767` 中 `0` 条 `touch`），且 18 条快照窗口内 touch 行中仅 `1/16` 有效限价行确认触板、幅度 `16/16` 匹配。
 
 | 指标 | 数值 |
 |---|---:|
@@ -170,7 +170,7 @@
 - 股息税：主基线仍使用静态 `cash_dividend_20pct_stress` 压力口径；完整持股期差别化股息税账本因冻结 CA 快照/来源事实/覆盖声明缺失而**阻塞未接入**，现有 `holding_period_tax.py` 仅为事后近似。
 - `F12 adjusted_fallback`：仅 1 行 `301117.SZ` `2026-08-24` 停牌全零占位；未做 raw 单折重跑对账前保留 fallback 披露。
 - `#8 < 0.50`：窄域正式 undefined，中/宽域 +0.0008/+0.3571；`f100_f60` 三尺度仍 <0.50。
-- 快照边界：本报告 §4 为 **400 股抽样**（7.56% 代码覆盖），非全市场；全市场核验由 `snapshot-probe` 工作树补充。
+- 快照边界：本报告 §4 的限价/ST 细表为 **400 股抽样**（7.56% 代码覆盖）；全市场 5,291 股列裁剪限价交叉核验结果见 [snapshot 探针报告 §5](snapshot_probe_500_20261227.md)（覆盖 `3,687,089` 股票日；两口径明确区分，不混用）。
 - 无 `2026-12-18` 之后未参与选参的真前瞻样本；`B4060_robust_v2` 雷达 2 `causal_c_z_top100_quantiles` 源自非重叠测试折的问题仍按主基线总表披露。
 - P4 未修改 `config/defaults.py`、`train.py`、`docs/archive/*`、`scripts/frozen/*`、`artifacts/baseline/b4060_robust_v2/` 或主基线权重。
 
@@ -252,4 +252,4 @@ $env:PYTHONPATH = 'D:\code\cnn_full_20260905\wt\p4-gates;D:\code\cnn_full_202609
 
 - 脚本：`scripts/research/p4_tax_gap_audit.py`、`p4_f12_open_audit.py`、`p4_c8_diag.py`、`p4_snapshot_limit_crosscheck.py`、`p4_touch_check.py`、`p4_exogenous_audit.py`
 - 原始结果（gitignored）：`logs/p4_gates_20261227/`（`tax_gap_audit.json`、`f12_open_audit.json`、`f12_open_anomalies.csv`、`c8_stability_diag.json`、`snapshot_limit_crosscheck_sample.json`、`touch_check_18.json`、`exogenous_audit.json`）
-- 全市场快照核验补充：`snapshot-probe` 工作树 `logs/snapshot_probe_20261227/`（待主区统一同步引用；与本报告 400 股抽样口径区分，不混用）。
+- 全市场快照核验：见 [snapshot_probe_500_20261227.md](snapshot_probe_500_20261227.md) 与 [紧凑结果](snapshot_probe_500_20261227_result.json)；与本报告 400 股抽样口径区分，不混用。

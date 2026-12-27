@@ -19,7 +19,14 @@
 | [hparam_validation_b4060_20261226.md](hparam_validation_b4060_20261226.md) | 选股树超参数与排序标签稳健性校验（超额为宽高原，3 种子方差大，`mcw=150` 均衡）。 |
 | [cash_policy_evaluation_b4060_20261226.md](cash_policy_evaluation_b4060_20261226.md) | 仓位控制规则与 `Z:/prd/` 外生源择时评估（`style_idx × 波动/回撤` 浅层树 13/13 折正 IC）。 |
 | [NEXT_EXPERIMENT_PLAN.md](NEXT_EXPERIMENT_PLAN.md) | 学习型仓位动作研究优先级与正式验收前置条件；末尾折叠原 D0 冻结设计。 |
-| [p4_gates_boundary_20261227.md](p4_gates_boundary_20261227.md) | P4 门禁闭合与边界核验：持股期差别化股息税数据缺口、F12 `open=0.0` 单行停牌异常、`#8` 阈值稳定性诊断、快照限价 400 股抽样与 18 条 touch 核验、外生源盘点；唯一判定 `数据或环境阻塞`。 |
+| [p4_gates_boundary_20261227.md](p4_gates_boundary_20261227.md) | P4 门禁闭合与边界核验：持股期差别化股息税数据缺口、F12 `open=0.0` 单行停牌异常、`#8` 阈值稳定性诊断、快照限价 400 股抽样/全市场交叉核验与 18 条 touch 核验、外生源盘点；唯一判定 `数据或环境阻塞`。 |
+| [p3_f6_backtest_speedup_20261227.md](p3_f6_backtest_speedup_20261227.md) | `4–9 月` 除权季回测提速（零语义缓存 raw execution states / 公司行动按日预索引）：F6 全 124 臂 17.77 分钟（约 4.0×），全 14 折方案 A 224 臂逐字段 `max_diff=0.0`、`stale=0`；判定 `晋级可合并`。 |
+| [p0_radar2_train_oof_20261227.md](p0_radar2_train_oof_20261227.md) | 雷达 2 `C_attn_lam050` 训练期扩窗 OOF 分位（10 块 2017–2026、2,235 天，候选 manifest `artifacts/candidates/b4060_robust_v2_oof/`）：消除测试折分布依赖，默认档 `q20→0%` 均仓 `23.5%`、MDD `2.7%`、`F13_POST +0.9%`，均衡档 `8.25/10`；判定 `保留作对照`（生产基线未改）。 |
+| [p1_shadow_inference_ledger_20261227.md](p1_shadow_inference_ledger_20261227.md) | `B4060_robust_v2` 日度前瞻影子推理与台账脚本：29 项 SHA-256 一键校验、`2026-12-18` 自检复现 `0.9684/1.0/0.9842`、前 10 候选/双雷达/影子 GRU 台账与幂等 fail-closed；判定 `晋级可合并`（无 2026-12-18 后真前瞻数据）。 |
+| [p2_hard_risk_closeout_20261227.md](p2_hard_risk_closeout_20261227.md) | 账户级最大回撤熔断对照（`dd08_cd20_half_reset` 全 14×4×3）：默认档 F7/F12 MDD 降 `6.3/8.7pp` 但 F8 反弹踏空 `18.5pp`、均衡档通过降 1 折且 F13_POST 转负；判定 `保留作对照` 未晋级。 |
+| [def_corr_cluster_20261227.md](def_corr_cluster_20261227.md) | 无前视过去 60/120 日收益相关性平均连接聚类同簇持仓上限（cap `2/3`，阈值 `0.45`）14 折快筛：F7 MDD 最多降 `4.9pp`、F8 反弹踏空 `20–26pp`、年化降 `5.6–9.8pp` 且 1 臂 `stale=1`；判定 `证伪放弃`。 |
+| [snapshot_probe_500_20261227.md](snapshot_probe_500_20261227.md) | `Z:\dev\snapshot` 400 股五档日频聚合探针（F8–OOD_1M）：close-to-close 过门特征在可执行 open-to-open 口径失效（`close_auction_obi H1_cc 0.02854` vs `H1_oo 0.00666`），不启动全市场 400GB；附全市场 5,291 股限价列与 `history_status` 交叉核验；判定 `证伪放弃`。 |
+| [selection_hetero_fusion_20261227.md](selection_hetero_fusion_20261227.md) | 干净 170 维 PIT 面板 PyTorch ResMLP 与 XGBoost 选股融合（相关度 `0.689`，全 14 折 RankIC `w20 0.13482` vs `0.13204`）：F12 MDD 降 `6.8pp`、OOD_1M `+17.1%`，但 C 晋级门 `0/4` 硬指标通过且 F7/F13 尾部恶化；判定 `保留作对照`。 |
 
 ## 2. v2 十折与半年滚动基线（2026-11-09 ~ 11-15）
 
