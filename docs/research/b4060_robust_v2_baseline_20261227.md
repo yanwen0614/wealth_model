@@ -1,6 +1,6 @@
 # `B4060_robust_v2` 主基线模型与本地权重索引
 
-> 本文只描述当前代码与封包模型的现状、对应研究报告及本地权重目录（`logs/`，不入库）。正式验收门禁见 §4。
+> 本文只描述当前代码与封包模型的现状、对应研究报告及本地权重目录（`logs/` 下仅主基线封包与 `KEEP/baseline/` 入库）。正式验收门禁见 §4。
 
 - **打包脚本**：[train_final_b4060_robust_v2.py](../../scripts/research/train_final_b4060_robust_v2.py)
 - **主基线产物**：`logs/final_model_b4060_robust_v2_20261227/`（`30` 文件、`6.86 MB`，`manifest.json` 含 `29` 个权重/统计文件 SHA-256 校验）
@@ -46,11 +46,11 @@
 
 ---
 
-## 3. 本地权重与紧凑产物清点（`.gitignore` 忽略，不入库）
+## 3. 本地权重与紧凑产物清点（除主基线封包与 `KEEP/baseline/` 外均在 `.gitignore` 下）
 
 | 路径 | 体积 / 权重数 | 状态 | 用途 |
 |---|---:|---|---|
-| `logs/final_model_b4060_robust_v2_20261227/` | `6.86 MB` / `28` 模型 | 当前主基线 | `B4060_robust_v2` 封包（20 选股树 + 5 雷达 1 树 + 3 雷达 2 `.pt` + `norm_stats.npz` + `manifest.json`） |
+| `logs/final_model_b4060_robust_v2_20261227/` | `6.86 MB` / `28` 模型 | 当前主基线（已入库） | `B4060_robust_v2` 封包（20 选股树 + 5 雷达 1 树 + 3 雷达 2 `.pt` + `norm_stats.npz` + `manifest.json`） |
 | `logs/final_model_b4060_robust_20261226/` | `6.18 MB` / `25` 模型 | 归档对照 | 单控仓树（`xgb5`）封包 |
 | `logs/research_cache_20261227/` | `64.56 MB` / `0` 权重 | 研究缓存 | GPU 控仓模型预测/统计、`C_attn_lam050` 与 `B4_custom_pw_cash_co` 14 折预测及汇总 JSON |
 | `logs/research_cache_20261226/` | `8.46 MB` / `0` 权重 | 研究缓存 | `tier2e_panel.parquet`、`tier2e_preds.json` 及超参/空仓汇总 |
