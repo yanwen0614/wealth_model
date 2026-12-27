@@ -17,7 +17,6 @@ import json
 import os
 import sqlite3
 import time
-import warnings
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -104,7 +103,7 @@ def _worker(args: tuple[int, list[str], str, str, bool]) -> dict:
                     if (j + 1) % 100 == 0:
                         print(f"[limits w{rank}] {j+1}/{len(codes)} written={n_written} skipped={n_skipped} empty={n_empty} errors={len(errors)} elapsed={time.perf_counter()-t0:.1f}s", flush=True)
                     continue
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110
                 pass
         try:
             d = scan_code_limits(code, snap_dir)
@@ -191,7 +190,6 @@ def crosscheck(snap_daily: pd.DataFrame, db_path: Path) -> dict:
                          "close_at_high", "close_at_low", "valid_limit", "pre_close_raw",
                          "high_limit_raw", "low_limit_raw", "high_raw", "low_raw", "close_raw"]]
     j = snap_keys.merge(hs, on=key, how="left", indicator=True)
-    has_row = j["_merge"] == "both"
     touch = j["rec_type"] == "touch"
     ev_up = (j["hit_high"] == 1) & j["valid_limit"]
     ev_dn = (j["hit_low"] == 1) & j["valid_limit"]

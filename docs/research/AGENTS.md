@@ -27,6 +27,8 @@
 | [def_corr_cluster_20261227.md](def_corr_cluster_20261227.md) | 无前视过去 60/120 日收益相关性平均连接聚类同簇持仓上限（cap `2/3`，阈值 `0.45`）14 折快筛：F7 MDD 最多降 `4.9pp`、F8 反弹踏空 `20–26pp`、年化降 `5.6–9.8pp` 且 1 臂 `stale=1`；判定 `证伪放弃`。 |
 | [snapshot_probe_500_20261227.md](snapshot_probe_500_20261227.md) | `Z:\dev\snapshot` 400 股五档日频聚合探针（F8–OOD_1M）：close-to-close 过门特征在可执行 open-to-open 口径失效（`close_auction_obi H1_cc 0.02854` vs `H1_oo 0.00666`），不启动全市场 400GB；附全市场 5,291 股限价列与 `history_status` 交叉核验；判定 `证伪放弃`。 |
 | [selection_hetero_fusion_20261227.md](selection_hetero_fusion_20261227.md) | 干净 170 维 PIT 面板 PyTorch ResMLP 与 XGBoost 选股融合（相关度 `0.689`，全 14 折 RankIC `w20 0.13482` vs `0.13204`）：F12 MDD 降 `6.8pp`、OOD_1M `+17.1%`，但 C 晋级门 `0/4` 硬指标通过且 F7/F13 尾部恶化；判定 `保留作对照`。 |
+| [b4060_parallel_closeout_20261227.md](b4060_parallel_closeout_20261227.md) | 并行支线收尾汇总：11 条支线唯一判定、关键数字、报告与集成 commit 总表，及统一未解除门禁/校验。 |
+| [capacity_execution_20261227.md](capacity_execution_20261227.md) | 容量/执行成本/空仓 1.1% 逆回购/温和波动率倒数加权（全 14 折×4 格；基线 224 臂 `max_diff=4.44e-16`）：低仓档计息 `+0.868pp` vs 均衡 `+0.579pp`；加权 `7.58→7.42` 证伪；5M 可接受、20M 原生开始失守、`p_cap≤2%`/T+2/往返滑点 0.5% 显著侵蚀、最坏组合基本失效；极端 `p_cap1%` 3 臂 `stale=1` 披露；整体 `保留作对照`。 |
 
 ## 2. v2 十折与半年滚动基线（2026-11-09 ~ 11-15）
 

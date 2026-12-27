@@ -125,8 +125,8 @@ def agg_year(path: Path) -> pd.DataFrame:
                 "high_limit": hlim_v / 1e6, "low_limit": llim_v / 1e6,
                 "amount_yuan": amt_f * 1e-5, "volume_shares": vol_f / 100.0, "num_trades": nt_f,
                 "ret_snap": close_f / pre_v - 1 if pre_v > 0 else np.nan,
-                "hit_high": float(high_f >= hlim_v) if (hlim_v > 0 and high_f == high_f) else np.nan,
-                "hit_low": float(low_f <= llim_v) if (llim_v > 0 and low_f == low_f) else np.nan,
+                "hit_high": float(high_f >= hlim_v) if (hlim_v > 0 and np.isfinite(high_f)) else np.nan,
+                "hit_low": float(low_f <= llim_v) if (llim_v > 0 and np.isfinite(low_f)) else np.nan,
                 "close_at_high": float(close_f >= hlim_v) if hlim_v > 0 else np.nan,
                 "close_at_low": float(close_f <= llim_v) if llim_v > 0 else np.nan,
                 "n_T0": len(T),
@@ -302,7 +302,7 @@ def _worker(args: tuple[int, list[str], str, str, bool]) -> dict:
                         if (j + 1) % 10 == 0:
                             print(f"[w{rank}] {j+1}/{len(codes)} written={n_written} skipped={n_skipped} elapsed={time.perf_counter()-t0:.1f}s", flush=True)
                         continue
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110
                 pass
         try:
             df = agg_code(code, snap_dir)

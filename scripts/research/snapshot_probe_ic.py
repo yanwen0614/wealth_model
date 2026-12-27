@@ -148,7 +148,6 @@ def load_labels_and_extra(panel_dir: Path, sample_codes: list[str]) -> pd.DataFr
         labels[f"H{h}_oc"] = arr
 
     # long label frame
-    long_parts = []
     date_flat = np.repeat(dates_u, nC)
     code_flat = np.tile(wide_ret.columns.to_numpy(), nD)
     base_cols = ["ret_1d", "gap_1d", "cs_log_amt_20d", "log_mktcap", "cs_log_mktcap",
@@ -176,7 +175,7 @@ def load_baseline_scores(preds_root: Path, sample_codes: list[str], folds: tuple
         d_sub = _date_int(d[mask])
         c_sub = c[mask]
 
-        def _ens(arm: str) -> np.ndarray:
+        def _ens(arm: str, fn: str = fn, mask: np.ndarray = mask) -> np.ndarray:
             acc = np.zeros(int(mask.sum()), dtype=np.float64)
             for s in SEEDS:
                 a = np.load(preds_root / "raw_preds" / arm / fn / f"s{s}.npy")
@@ -208,7 +207,6 @@ def _daily_ic_stats(panel: pd.DataFrame, feature_cols: list[str], horizons: list
         f_rank = g[feature_cols].rank(pct=True, method="average").to_numpy(dtype=np.float64)
         y_rank = g[horizons].rank(pct=True, method="average").to_numpy(dtype=np.float64)
         b_rank = g["base_score"].rank(pct=True, method="average").to_numpy(dtype=np.float64)
-        n = len(g)
         for k, h in enumerate(horizons):
             y = y_rank[:, k]
             vis_y = np.isfinite(y) & np.isfinite(b_rank)
