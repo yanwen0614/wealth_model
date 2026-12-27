@@ -1,0 +1,18 @@
+{
+  "verdict": "证伪放弃",
+  "reason": "early_stop_gate_failed",
+  "candidate": "fd_h10h20",
+  "candidate_formula": "0.5 * H10_rank + 0.5 * H20_rank",
+  "h10_seeds": 10,
+  "h20_seeds": [42, 123, 2024],
+  "h20_train_cap": {"max_stocks_per_day": 2000, "sample_seed": 20261228, "guard": 21},
+  "folds": {
+    "F1": {"base_ic_y10": 0.1399, "cand_ic_y10": 0.1393, "delta_ic": -0.0006, "base_turnover": 0.3776, "cand_turnover": 0.3080, "delta_turnover_pct": -18.42, "corr_base": 0.9563},
+    "F7": {"base_ic_y10": 0.0958, "cand_ic_y10": 0.1049, "delta_ic": 0.0091, "base_turnover": 0.3551, "cand_turnover": 0.3262, "delta_turnover_pct": -8.16, "corr_base": 0.9802},
+    "F10": {"base_ic_y10": 0.1243, "cand_ic_y10": 0.1219, "delta_ic": -0.00245, "base_turnover": 0.2150, "cand_turnover": 0.1868, "delta_turnover_pct": -13.13, "corr_base": 0.9852}
+  },
+  "mean": {"base_ic_y10": 0.1200, "cand_ic_y10": 0.1220, "base_turnover": 0.3159, "cand_turnover": 0.2737, "delta_turnover_pct": -13.24, "corr_base": 0.9739},
+  "gate": {"all_fold_ic_not_lower": false, "all_fold_turnover_lower": true, "backtest_run": false},
+  "runtime": {"train_wall_min": 5.8, "screen_sec": 12.5, "peak_rss_gb": 4.09},
+  "open_gates": ["criterion_8_below_0.50", "st_verification=unverifiable", "static_20pct_dividend_tax_stress", "F12_adjusted_fallback", "no_post_2026-12-18_forward_data", "c_attn_quantiles_from_oos_test_folds"]
+}
