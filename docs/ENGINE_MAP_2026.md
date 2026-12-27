@@ -2,7 +2,7 @@
 
 > `train.py` 默认使用 `relative` 归一化、80 列特征和 10 个交易日的收益标签（H10）。52 类训练损失为 EMD（Earth Mover's Distance）。
 > `scripts/run_backtest.py` 通过 `backtest/cnn_adapter/` 回测只做多的策略。`rolling` 每日按前 N 名调整，`target` 按买入带和退出阈值调整。预测标签的期限由 H10 表示。[固定与历史费率](evidence_guide.md#数据交易费用与收益边界)
-> 前瞻样本范围与当前验收状态见 [策略现状](../README.md#策略现状)。`logs/` 不入库（`KEEP/baseline/` 与 `final_model_b4060_robust_v2_20261227/` 除外）。
+> 前瞻样本范围与当前验收状态见 [策略现状](../README.md#策略现状)。主基线权重位于 `artifacts/baseline/b4060_robust_v2/`；`logs/` 不入库（`KEEP/baseline/` 除外）。
 
 ## 1. 工程链路
 

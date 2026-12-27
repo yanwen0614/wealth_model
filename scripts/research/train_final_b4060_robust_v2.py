@@ -62,7 +62,7 @@ from scripts.research.walkforward_b4060_robust import (
 
 DEFAULT_V1_BUNDLE = "logs/final_model_b4060_robust_20261226"
 DEFAULT_TIER2E_PANEL = "logs/research_cache_20261226/tier2e_panel.parquet"
-DEFAULT_OUT_DIR = "logs/final_model_b4060_robust_v2_20261227"
+DEFAULT_OUT_DIR = "artifacts/baseline/b4060_robust_v2"
 R1_SEEDS_5: tuple[int, ...] = (42, 123, 2024, 7, 99)
 R2_SEEDS_3: tuple[int, ...] = (42, 123, 2024)
 QUANTILES: tuple[int, ...] = (20, 40, 60, 80, 90)
