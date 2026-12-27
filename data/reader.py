@@ -40,7 +40,44 @@ from data.feature_cache import FeatureCache, resolve_cache_root
 from data.labels import _future_ret_open_open
 from data.rolling_scaler import RollingNormalizationConfig, RollingNormalizer
 from data.scaler import PerCodeGroupedScaler, RelativeScaler
-from data.schema import _default_feature_cols
+from data.schema import G9_OBSERVATION_SOURCE, _default_feature_cols
+
+_G9_OBSERVATION_SOURCE_SET = frozenset(G9_OBSERVATION_SOURCE)
+
+
+def has_g9_observation_source(feature_cols: list[str]) -> bool:
+    """feature 子集是否含任一两融源列（决定 scaler 是否追加 shared g9 mask）。"""
+    return any(column in _G9_OBSERVATION_SOURCE_SET for column in feature_cols)
+
+
+def resolve_precomputed_panel_columns(
+    cfg: Any, feature_cols: list[str], all_cols: list[str], *, allow_cs_mkt: bool = True,
+) -> tuple[list[str], list[str], bool]:
+    """解析可优先消费的上游预计算面板列 `(cs_cols, mkt_cols, use_g9_mask)`。
+
+    判定仅按列名存在性，不假设 parquet schema 版本；整组列必须全部存在才采用，
+    缺任一列即整组回退到本地重算，避免半组预计算/半组重算导致同批口径不一致。
+    `allow_cs_mkt=False` 时只保留与截面成员无关的 g9 mask。
+    """
+    cs_cols: list[str] = []
+    mkt_cols: list[str] = []
+    if allow_cs_mkt and cfg.cs_rank:
+        requested = [
+            f"cs_{column}"
+            for column in resolve_cs_rank_features(feature_cols, cfg.cs_rank_features)
+        ]
+        if requested and all(column in all_cols for column in requested):
+            cs_cols = requested
+    if allow_cs_mkt and cfg.mkt_factors:
+        requested = resolve_mkt_factor_list(cfg.mkt_factor_list)
+        if requested and all(column in all_cols for column in requested):
+            mkt_cols = requested
+    use_g9_mask = (
+        getattr(cfg, "per_code_add_mask", True)
+        and has_g9_observation_source(feature_cols)
+        and "g9_observed_mask" in all_cols
+    )
+    return cs_cols, mkt_cols, use_g9_mask
 
 
 def resolve_feature_cols(pf: pq.ParquetFile, cfg: Any) -> tuple[list[str], list[str]]:
@@ -66,13 +103,31 @@ def read_parquet_table(cfg: Any, feature_cols: list[str], all_cols: list[str]) -
     return df
 
 
+def allow_precomputed_cs_mkt(cfg: Any, membership: str) -> bool:
+    """是否允许消费上游预计算 cs/mkt；past_only_v1 可用开关显式退出。"""
+    if membership != PAST_ONLY_CONTEXT_MEMBERSHIP:
+        return True
+    return bool(getattr(cfg, "use_precomputed_panel", True))
+
+
 def build_read_cols(cfg: Any, feature_cols: list[str], all_cols: list[str]) -> list[str]:
-    """必需列清单（基础列 + 特征列 + mkt 额外列，保序去重）。"""
+    """必需列清单（基础列 + 特征列 + 预计算面板列 + 重算 mkt 的额外列，保序去重）。"""
+    membership = context_membership_for(cfg)
+    # 上游 precomputed 面板整组存在时直接读取；past_only_v1 默认消费，
+    # 仅在 use_precomputed_panel=False 时跳过读取、交由本地按本窗口成员重算。
+    cs_cols, mkt_cols, use_g9_mask = resolve_precomputed_panel_columns(
+        cfg, feature_cols, all_cols,
+        allow_cs_mkt=allow_precomputed_cs_mkt(cfg, membership),
+    )
     read_cols = ["code", "kline_time", "close", "open", "is_trading"] + feature_cols
-    if cfg.mkt_factors:
+    if cfg.mkt_factors and not mkt_cols:
         for extra in ("ma_20", "high", "low", "volume", "TOT_SHARE"):
             if extra in all_cols:
                 read_cols.append(extra)
+    read_cols.extend(cs_cols)
+    read_cols.extend(mkt_cols)
+    if use_g9_mask:
+        read_cols.append("g9_observed_mask")
     return list(dict.fromkeys(read_cols))
 
 
@@ -561,6 +616,14 @@ def load_and_prepare(dataset: Any, scaler_stats: dict | object | None) -> None:
         resolve_mkt_factor_list(cfg.mkt_factor_list) if cfg.mkt_factors else []
     )
     dataset.mkt_factor_cols = list(dataset.mkt_factor_features)
+    # 优先消费上游预计算面板列；整组列存在才采用，否则由下方 compute_* 本地重算。
+    precomputed_cs_cols, precomputed_mkt_cols, precomputed_g9_mask = resolve_precomputed_panel_columns(
+        cfg, feature_cols, _all_cols,
+        allow_cs_mkt=allow_precomputed_cs_mkt(cfg, membership),
+    )
+    dataset.precomputed_cs_cols = precomputed_cs_cols
+    dataset.precomputed_mkt_cols = precomputed_mkt_cols
+    dataset.precomputed_g9_mask = False  # scaler 装配后确认输出确实含 mask 再启用
     expected_identity = scaler_identity(cfg, pf, feature_cols)
     print(f"[ParquetDataset] 特征列数: {dataset.num_features}, 特征: {feature_cols[:8]}...")
 
@@ -582,11 +645,12 @@ def load_and_prepare(dataset: Any, scaler_stats: dict | object | None) -> None:
 
     # 截面 rank：必须在按 code 分组/排序与 max_codes 截断之前，在全体股票（含 context 行）
     # 的逐日截面上计算；否则 rank 只相对被保留的少数股票，语义错误。
-    if cfg.cs_rank:
+    # 上游已按全市场 legacy 成员预计算 cs_* 时直接复用，跳过重算。
+    if cfg.cs_rank and not precomputed_cs_cols:
         compute_cross_sectional_rank(df, dataset.cs_rank_features)
 
     # 市场因子：与 cs_rank 同处（时间过滤后、分组与 max_codes 截断前），全市场逐日计算后广播。
-    if cfg.mkt_factors:
+    if cfg.mkt_factors and not precomputed_mkt_cols:
         compute_market_factors(df, dataset.mkt_factor_features)
 
     # 按 code 分组排序
@@ -600,6 +664,11 @@ def load_and_prepare(dataset: Any, scaler_stats: dict | object | None) -> None:
         print(f"[ParquetDataset] 限制 max_codes={cfg.max_codes}, 保留 {len(keep_codes)} 只, 行数 {len(df):,}")
 
     ensure_scaler(dataset, df, cfg, expected_identity, feature_cols, scaler_stats)
+    # 预计算 g9 mask 只在 scaler 确实把 mask 追加到输出末尾时才有意义（normalize=none 或
+    # feature 子集不含两融源列时没有 mask 位置）。
+    dataset.precomputed_g9_mask = bool(
+        precomputed_g9_mask and "g9_observed_mask" in dataset.feature_cols_out
+    )
 
     # 截面 rank 列追加在归一化输出（含 mask）之后并旁路归一化：列名与主循环拼接顺序严格一致。
     if dataset.cs_rank_cols:
@@ -625,15 +694,20 @@ def load_and_prepare(dataset: Any, scaler_stats: dict | object | None) -> None:
 
 def transform_relative_group(code: str, group: pd.DataFrame, feature_cols: list[str],
                              scaler: RelativeScaler, cs_rank_cols: list[str],
-                             mkt_factor_cols: list[str]) -> np.ndarray:
+                             mkt_factor_cols: list[str],
+                             precomputed_g9_mask: bool = False) -> np.ndarray:
     """Transform one code in the supplied row order; caller supplies chronological rows.
 
     CS/MKT columns must already describe the full cross-section. This is the
     relative build_groups path without label/window eligibility or group removal.
+    When `precomputed_g9_mask` is set, the parquet column replaces the locally
+    derived shared mask (same position: last column of the scaler output).
     """
     feat = group[feature_cols].values.astype(np.float64)
     close = group["close"].values.astype(np.float64)
     feat = scaler.transform_code(code, feat, feature_cols, close)
+    if precomputed_g9_mask:
+        feat[:, -1] = group["g9_observed_mask"].to_numpy(dtype=np.float64)
     feat = append_cross_sectional_features(feat, group, cs_rank_cols, mkt_factor_cols)
     return feat.astype(np.float32)
 
@@ -679,8 +753,11 @@ def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[st
         elif cfg.normalize == "relative":
             if not isinstance(dataset.scaler_stats, RelativeScaler):
                 raise ValueError("relative 数据集缺少有效 preprocessing")
-            feat = transform_relative_group(code, group, feature_cols, dataset.scaler_stats,
-                                             dataset.cs_rank_cols, dataset.mkt_factor_cols)
+            feat = transform_relative_group(
+                code, group, feature_cols, dataset.scaler_stats,
+                dataset.cs_rank_cols, dataset.mkt_factor_cols,
+                precomputed_g9_mask=getattr(dataset, "precomputed_g9_mask", False),
+            )
         elif cfg.normalize == "rolling":
             if not isinstance(dataset.scaler_stats, _RollingDatasetState):
                 raise ValueError("rolling 数据集缺少有效 preprocessing identity")
@@ -697,6 +774,9 @@ def build_groups(dataset: Any, df: pd.DataFrame, cfg: Any, feature_cols: list[st
             feat = dataset._preprocess_features(feat, feature_cols)
 
         if cfg.normalize != "relative":
+            if getattr(dataset, "precomputed_g9_mask", False):
+                # scaler 把 shared mask 追加在输出末尾；用上游预计算列覆盖，避免重复计算。
+                feat[:, -1] = group["g9_observed_mask"].to_numpy(dtype=np.float64)
             feat = append_cross_sectional_features(
                 feat, group, dataset.cs_rank_cols, dataset.mkt_factor_cols,
             )

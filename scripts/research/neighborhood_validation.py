@@ -32,9 +32,11 @@ from backtest.cnn_adapter.historical_costs import build_cost_resolver
 from backtest.cnn_adapter.runner import run_cnn_backtest
 from backtest.engine import benchmark_index_nav, nav_metrics
 from config.defaults import DEFAULT_PARQUET
+from config.paths import INDEX_DIR
 
-DEFAULT_INDEX_DIR_WIN = "Z:/prd/kline_index/day"
-DEFAULT_INDEX_DIR_POSIX = "data/test/kline_index/day"
+# 两平台统一取 config.paths.INDEX_DIR；保留 _WIN/_POSIX 别名兼容既有调用点。
+DEFAULT_INDEX_DIR_WIN = INDEX_DIR
+DEFAULT_INDEX_DIR_POSIX = INDEX_DIR
 DEFAULT_BENCHMARK = "000300.SH"
 INITIAL_CAPITAL = 1_000_000.0
 
@@ -157,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--preds", required=True, help="preds npz（需含 exp_ret/true_ret/dates/codes）")
     parser.add_argument("--parquet", default=DEFAULT_PARQUET, help="train parquet（真实 OHLC）")
     parser.add_argument("--index_dir", default=None,
-                        help="指数日线目录；默认 win32 用 Z:/prd/kline_index/day")
+                        help="指数日线目录；默认由 config.paths.INDEX_DIR 解析（Windows Z:/prd/...，Linux quant-data/prd/...）")
     parser.add_argument("--out", default=None, help="结果 JSON 输出路径")
     parser.add_argument("--fee_mode", choices=FEE_MODES, default="historical",
                         help="historical=按执行日解析印花税/过户费（默认）；"

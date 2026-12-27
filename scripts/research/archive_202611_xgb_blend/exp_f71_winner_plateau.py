@@ -129,10 +129,13 @@ def _eval_fold(fold_name: str, winner: str) -> tuple[str, dict]:
         "date": xgb_d["dates"], "code": xgb_d["codes"].astype(str),
         "xgb": xgb_d["exp_ret"], "y": xgb_d["true_ret"]})
 
-    # CNN is only available for the v2 half_year folds (F1..F10)
-    has_cnn = fold_name in FOLD_NAMES_V2
+    # CNN is only available for the v2 half_year folds (F1..F10) *and* only when
+    # its predictions were produced. Pure-F71 threshold/target/stress configs do
+    # not need CNN; degrade to XGB-only instead of failing on a missing file.
+    cnn_preds = CNN_FC_ROOT / fold_name / "preds.npz"
+    has_cnn = fold_name in FOLD_NAMES_V2 and cnn_preds.exists()
     if has_cnn:
-        cnn_d = np.load(CNN_FC_ROOT / fold_name / "preds.npz", allow_pickle=True)
+        cnn_d = np.load(cnn_preds, allow_pickle=True)
         df_c = pd.DataFrame({
             "date": cnn_d["dates"], "code": cnn_d["codes"].astype(str), "cnn": cnn_d["exp_ret"]})
         m = df_x.merge(df_c, on=["date", "code"], how="inner")

@@ -20,7 +20,12 @@ def append_cross_sectional_features(
     cs_rank_cols: list[str],
     mkt_factor_cols: list[str],
 ) -> np.ndarray:
-    """Append neutral-filled CS ranks and market factors in output column order."""
+    """Append neutral-filled CS ranks and market factors in output column order.
+
+    `group` may already carry the upstream precomputed `cs_*`/`mkt_*` columns
+    (reader reuses them when present): the requested column names are identical,
+    so this only appends them once and never recomputes or renames.
+    """
     if cs_rank_cols:
         ranks = np.nan_to_num(
             group[cs_rank_cols].values.astype(np.float64),
