@@ -1,7 +1,7 @@
-"""上游预计算面板列（cs_* / mkt_* / g9 mask）消费与回退契约。
+"""上游预计算面板列（cs_* / mkt_* / g9 mask / cs mask）消费与回退契约。
 
 覆盖：
-1. schema 白名单识别 28 个面板列，不再告警为未知列，且不改变 52 列 raw 特征。
+1. schema 白名单识别 29 个面板列（含 cs_observed_mask），不再告警为未知列，且不改变 52 列 raw 特征；cs_observed_mask 不进入模型输入。
 2. parquet 已含整组面板列时直接复用，跳过本地 cs/mkt 重算与 g9 mask 重算。
 3. parquet 缺面板列时回退到原重算路径。
 4. past_only_v1 默认也消费预计算 cs/mkt（use_precomputed_panel=True）；
@@ -23,6 +23,11 @@ from data.cs_mkt import compute_cross_sectional_rank, compute_market_factors
 from data.dataset import ParquetDataConfig, ParquetDataset
 from data.schema import (
     APPROVED_RAW_FEATURES,
+    CS_OBSERVED_MASK_COLUMNS,
+    DEFAULT_CS_RANK_FEATURES,
+    DEFAULT_MKT_FACTOR_FEATURES,
+    FEATURE_GROUPS,
+    G9_MASK_COLUMNS,
     PANEL_FEATURE_COLUMNS,
     _default_feature_cols,
 )
@@ -30,7 +35,7 @@ from data.schema import (
 BINS = (np.linspace(-25, 25, 51) / 100).tolist()
 CODES = {"A": 1.0, "B": 2.0, "C": 3.0}
 
-# 上游 manifest v1.4 的 61 raw = 52 批准特征 + 这些显式排除列；vwap 是最新新增列。
+# 上游 manifest v1.5 的 61 raw = 52 批准特征 + 这些显式排除列；vwap 是最新新增列。
 EXTRA_RAW_61 = [
     "return_1d", "return_5d", "return_10d", "return_20d",
     "pe", "pb", "pcf", "ps", "vwap",
@@ -56,6 +61,8 @@ def _frame(n_days: int = 4, *, panel: bool = False, mask_by_code: dict | None = 
                 row["cs_dmi"] = 0.111
                 row["mkt_breadth_up"] = 0.777
                 row["g9_observed_mask"] = float(mask_by_code.get(code, 0.0))
+                # v1.5 第 29 列：仅质量/掩码诊断，不应进入模型输入。
+                row["cs_observed_mask"] = 0.875
             rows.append(row)
     return pd.DataFrame(rows)
 
@@ -94,8 +101,15 @@ class _parquet:
 
 class TestPanelSchemaWhitelist(unittest.TestCase):
     def test_panel_columns_are_known_and_raw_set_unchanged(self):
-        self.assertEqual(len(PANEL_FEATURE_COLUMNS), 28)
+        self.assertEqual(len(PANEL_FEATURE_COLUMNS), 29)
+        self.assertEqual(
+            PANEL_FEATURE_COLUMNS[:16],
+            tuple(f"cs_{column}" for column in DEFAULT_CS_RANK_FEATURES),
+        )
+        self.assertEqual(PANEL_FEATURE_COLUMNS[16:27], DEFAULT_MKT_FACTOR_FEATURES)
+        self.assertEqual(PANEL_FEATURE_COLUMNS[27:], ("g9_observed_mask", "cs_observed_mask"))
         self.assertIn("g9_observed_mask", PANEL_FEATURE_COLUMNS)
+        self.assertIn("cs_observed_mask", PANEL_FEATURE_COLUMNS)
         raw_61 = [*APPROVED_RAW_FEATURES, *EXTRA_RAW_61]
         self.assertEqual(len(raw_61), 61)
         all_columns = [*raw_61, *PANEL_FEATURE_COLUMNS]
@@ -107,6 +121,14 @@ class TestPanelSchemaWhitelist(unittest.TestCase):
             [w for w in caught if "未知 parquet 列" in str(w.message)],
             msg=f"面板列/61 raw 不应触发未知列告警: {[str(w.message) for w in caught]}",
         )
+
+    def test_mask_columns_stay_out_of_model_features(self):
+        grouped = {column for columns in FEATURE_GROUPS.values() for column in columns}
+        for mask_column in ("g9_observed_mask", "cs_observed_mask"):
+            self.assertNotIn(mask_column, APPROVED_RAW_FEATURES)
+            self.assertNotIn(mask_column, grouped)
+        self.assertEqual(CS_OBSERVED_MASK_COLUMNS, ("cs_observed_mask",))
+        self.assertEqual(G9_MASK_COLUMNS, ("g9_observed_mask",))
 
 
 class TestPrecomputedPanelConsumption(unittest.TestCase):
@@ -128,6 +150,7 @@ class TestPrecomputedPanelConsumption(unittest.TestCase):
         self.assertEqual(ds.precomputed_cs_cols, ["cs_dmi"])
         self.assertEqual(ds.precomputed_mkt_cols, ["mkt_breadth_up"])
         self.assertTrue(ds.precomputed_g9_mask)
+        self.assertNotIn("cs_observed_mask", ds.feature_cols_out)
         for code in ("A", "B", "C"):
             feat = ds.groups[code]["features"]
             cs_col = ds.feature_cols_out.index("cs_dmi")
