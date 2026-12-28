@@ -23,3 +23,4 @@
 - **基线完整性**：`artifacts/baseline/b4060_robust_v2/` 29 项文件 SHA-256 校验全部通过且未改动；`#8 < 0.50`、`st_verification="unverifiable"`（`history_status` 为稀疏异常事件表、闭世界名册假设）、静态 `20%` 现金股息税压力口径（差别化税账本仍阻塞）、`F12 adjusted_fallback`（唯一异常 `301117.SZ 2026-08-24` 停牌占位行）、`C_attn_lam050` 生产 manifest 分位仍来自非重叠测试折（候选 OOF `artifacts/candidates/b4060_robust_v2_oof/` 仅作对照）、无 `2026-12-18` 后真前瞻样本。
 - **工程校验**：主分支已合并各支线；`compileall`、`ruff check`、相对链接检查、P1 `10` 项与 P3 CA/raw `47` 项单测通过；P3 对账 348 臂（F6 124 + 14 折方案 A 224）全字段 `max_diff=0.0`；容量边界与计息结论仅作对照，不改变基线默认。
 - **使用边界**：产线默认仍使用 `artifacts/baseline/b4060_robust_v2/` 原权重与原分位；候选 OOF manifest 与任何对照均需另行确认后才可替换；所有数字均受上列未解除门禁约束，不构成正式验收通过。
+- **存档与日志**：非晋级/证伪/阻塞支线的关键结论与中间过程见 [b4060_failed_tracks_archive_20261227.md](b4060_failed_tracks_archive_20261227.md)；本轮实验 `logs/*_20261227/` 原始日志不保留，按各报告复现命令可再生成。
