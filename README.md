@@ -105,6 +105,13 @@ flowchart TD
 
 `2026-12-18` 自检示例（`28` 模型 SHA-256 全验）：`5,177` 只在交易股 → 过滤底 `10%` 成交额与 `< 2.0 元` 后剩 `4,557` 只；雷达 1 风险分 `0.4865`（`q20=0.4839` → `96.8%`）、雷达 2 分差 `-4.313`（`<< q20=-3.510` → `100%`）→ 谨慎法推荐 **`96.8%`**（切 `q60→0%` 均衡档为 `100%`）。代码实现：[train_final_b4060_robust_v2.py](scripts/research/train_final_b4060_robust_v2.py) · [eval_dual_radar_fusion.py](scripts/research/eval_dual_radar_fusion.py) · [target_strategy.py](backtest/cnn_adapter/target_strategy.py)。
 
+**每日策略产出入口**（CNN 侧仅做推理）：`scripts/b4060_daily_strategy.py` 读取 quant-dev `scripts/export_b4060_panel.py` 导出的 `train_data_b4060/`（优先 `daily/<YYYY-MM-DD>/` 快照，缺则回退 `panel/` + `p_style_idx.parquet`），完成 29 文件 SHA-256 校验与 28 模型推理，写入按日幂等的 `logs/b4060_daily_strategy/ledger.json`（含 `candidates_top10` / `radar` / `target_exposure`）。
+
+```bash
+# 默认导出根 = <QUANT_DATA_ROOT or ~/code/quant-data>/<env>/train_data_b4060
+.venv/bin/python scripts/b4060_daily_strategy.py --env prd --date 2026-12-31
+```
+
 ### 术语说明
 
 - **折（F1–F10）**：互不重叠的半年测试窗（F1 `2020-10..2021-03`，F10 `2025-04..2025-09`）；`B4060` 另扩展至 `F11`（`25Q4–26Q1`）、`F12`（`26Q2–26Q3`）、`F13_POST`（`26.10–12`）与 `OOD_1M`（`26.11.19–12.18`）。
