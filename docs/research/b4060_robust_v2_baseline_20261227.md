@@ -51,6 +51,7 @@
 | 路径 | 体积 / 权重数 | 状态 | 用途 |
 |---|---:|---|---|
 | `artifacts/baseline/b4060_robust_v2/` | `6.86 MB` / `28` 模型 | 当前主基线（已入库） | `B4060_robust_v2` 封包（20 选股树 + 5 雷达 1 树 + 3 雷达 2 `.pt` + `norm_stats.npz` + `manifest.json`） |
+| `artifacts/candidates/f1_rg_fs_v1/` | `<0.1 MB` / `1` 模型 | `F9+` 冻结候选（配套叠加，不覆盖主基线） | 85 维 `F1_no_chip_vp` `Ridge(alpha=5e4)` + 自由尺度滚动联合回归 `rg_fs_all_w30/w60`（`w∈[0,0.35], guard=11`）；[归档报告](snap_f1_full_5206_20270101.md) · [打包脚本](../../scripts/research/pack_f1_rg_fs_v1.py) |
 | `logs/final_model_b4060_robust_20261226/` | `6.18 MB` / `25` 模型 | 归档对照 | 单控仓树（`xgb5`）封包 |
 | `logs/research_cache_20261227/` | `64.56 MB` / `0` 权重 | 研究缓存 | GPU 控仓模型预测/统计、`C_attn_lam050` 与 `B4_custom_pw_cash_co` 14 折预测及汇总 JSON |
 | `logs/research_cache_20261226/` | `8.46 MB` / `0` 权重 | 研究缓存 | `tier2e_panel.parquet`、`tier2e_preds.json` 及超参/空仓汇总 |

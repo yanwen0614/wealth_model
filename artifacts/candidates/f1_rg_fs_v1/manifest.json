@@ -1,0 +1,60 @@
+{
+  "bundle_name": "F1_rg_fs_v1",
+  "role": "F9+ snapshot-enhanced candidate addon for B4060_robust_v2 (freeze for post-2026-12-18 forward test)",
+  "created_date": "2027-01-01",
+  "cutoff_date": "2026-12-18",
+  "guard_days": 11,
+  "base_baseline_manifest": "artifacts/baseline/b4060_robust_v2/manifest.json",
+  "base_baseline_manifest_sha256": "120f17f023496686667c0a3c2103fdd5009b2dcd0e0b8eee9a03f613f5ede149",
+  "model": {
+    "type": "Ridge",
+    "alpha": 50000.0,
+    "n_features": 85,
+    "feature_set": "F1_no_chip_vp (drops 4 raw chip/vp cols -> 5 derived cols)",
+    "min_snapshot_cols": 21,
+    "missing_fill": 0.0,
+    "train_start": "20240102",
+    "train_end": "20261203",
+    "n_train": 3611285,
+    "file": "rg_f1_no_chip_vp.npz",
+    "sha256": "73f98d3864a0d38a6f06bf159464010e7dce3948cc183e4dbd6fa0b2ec204fd8"
+  },
+  "dynamic_weighting_policy": {
+    "name": "free_scale_joint_ols",
+    "formula": "y_r ~ b1*rb + b2*rr; w_t = clip(b2/(b1+b2), 0.0, 0.35)",
+    "guard_days": 11,
+    "w_cap": 0.35,
+    "primary_window_days": 30,
+    "primary_arm": "rg_fs_all_w30",
+    "companion_window_days": 60,
+    "companion_arm": "rg_fs_all_w60",
+    "cold_start_min_days": {
+      "w30": 15,
+      "w60": 20
+    },
+    "cold_start_fallback_w": 0.0
+  },
+  "self_check_2026_12_18": {
+    "n_stocks": 3293,
+    "n_finite": 3293,
+    "pred_mean": 9e-05,
+    "pred_std": 0.036977,
+    "pred_p10": -0.0519,
+    "pred_p90": 0.044228,
+    "corr_vs_f13_post_oos_ridge": 0.97908
+  },
+  "open_gates": [
+    "st_verification=unverifiable",
+    "holding_period_dividend_tax_ledger_pending (static 20% stress only)",
+    "criterion_8_spearman_below_0.50",
+    "F12_adjusted_fallback",
+    "no_post_2026-12-18_forward_data (raw snapshots extracted through 2026-12-29)",
+    "c_attn_quantiles_from_oos_test_folds_not_train_oof",
+    "snapshot_history_starts_2024_01_02_only_covers_F9_plus",
+    "partial_snapshot_coverage_on_2026_12_17_18 (3293/5176 stocks; F13_POST 98.60%)",
+    "rg_fs_all_w30_w60_sharpe_med_slightly_below_base_on_radar_mean12"
+  ],
+  "files_sha256": {
+    "rg_f1_no_chip_vp.npz": "73f98d3864a0d38a6f06bf159464010e7dce3948cc183e4dbd6fa0b2ec204fd8"
+  }
+}

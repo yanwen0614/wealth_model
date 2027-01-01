@@ -57,11 +57,45 @@ class CorporateActionContext:
             if type(cash_tax_delegate) is not CashTaxDelegation or delegate is not None:
                 raise ValueError("cash delegation requires exact delegate type and no observer subdelegate")
             cash_tax_delegate.validate_context(self)
+        descriptors = snapshot.descriptors
+        self._prefixes = tuple(f"{period_id}:{item.event_id}" for item in descriptors)
+        self._record_ids = tuple(
+            f"{prefix}:record:{item.record_date}"
+            for prefix, item in zip(self._prefixes, descriptors)
+        )
+        self._descriptor_identities = frozenset(
+            (item.event_id, item.instrument_id, item.file_sha256) for item in descriptors
+        )
+        by_record_id: dict[str, list[int]] = {}
+        by_active_day: dict[date, list[int]] = {}
+        event_none_with_record: list[int] = []
+        for idx, item in enumerate(descriptors):
+            by_record_id.setdefault(self._record_ids[idx], []).append(idx)
+            if item.source_table == "right_issue":
+                continue
+            record = item.record_date
+            if record is not None:
+                by_active_day.setdefault(record, []).append(idx)
+            event = item.event
+            if event is None:
+                if record is not None:
+                    event_none_with_record.append(idx)
+                continue
+            for stage in {event.ex_date, event.pay_date, event.listing_date}:
+                if stage is None or (record is not None and stage <= record):
+                    continue
+                by_active_day.setdefault(stage, []).append(idx)
+        self._by_record_id = {
+            record_id: tuple(indices) for record_id, indices in by_record_id.items()
+        }
+        self._by_active_day = {
+            day: tuple(indices) for day, indices in by_active_day.items()
+        }
+        self._event_none_with_record = tuple(event_none_with_record)
 
     def guard_record_operation(self, item: ActionDescriptor) -> RecordPosition | None:
         """Public constructor for the context's existing probe identity; no alternate ID scheme."""
-        if not any(candidate.event_id == item.event_id and candidate.instrument_id == item.instrument_id
-                   and candidate.file_sha256 == item.file_sha256 for candidate in self.snapshot.descriptors):
+        if (item.event_id, item.instrument_id, item.file_sha256) not in self._descriptor_identities:
             raise ValueError("probe descriptor is not in this context snapshot")
         if item.record_date is None:
             return None
@@ -132,12 +166,39 @@ class CorporateActionContext:
                 self._issues.setdefault("observer", set()).add(
                     f"delegate_failed:{type(error).__name__}:{update.event_id}")
                 raise
-        for item in self.snapshot.descriptors:
-            quantity = self._quantity(item)
+        if self.cash_tax_delegate is not None:
+            for item in self.snapshot.descriptors:
+                quantity = self._quantity(item)
+                if quantity is not None and quantity > 0:
+                    self._validate_positive(item, quantity)
+                elif self.cash_tax_delegate.unresolved_position_exposure(item, update):
+                    self._issue(item, "unresolved_positive_ca_exposure")
+            return
+        post_state = self.post_state
+        if post_state is None or not post_state.record_positions:
+            return
+        record_positions = post_state.record_positions
+        descriptors = self.snapshot.descriptors
+        if len(record_positions) * 4 >= len(self._record_ids):
+            for idx, record_id in enumerate(self._record_ids):
+                if record_id in record_positions:
+                    quantity = record_positions.get(record_id)
+                    if quantity is not None and quantity > 0:
+                        self._validate_positive(descriptors[idx], quantity)
+            return
+        hit_indices: list[int] = []
+        for record_id, quantity in record_positions.items():
+            if quantity is None or quantity <= 0:
+                continue
+            matches = self._by_record_id.get(record_id)
+            if matches is not None:
+                hit_indices.extend(matches)
+        if len(hit_indices) > 1:
+            hit_indices.sort()
+        for idx in hit_indices:
+            quantity = record_positions.get(self._record_ids[idx])
             if quantity is not None and quantity > 0:
-                self._validate_positive(item, quantity)
-            elif self.cash_tax_delegate is not None and self.cash_tax_delegate.unresolved_position_exposure(item, update):
-                self._issue(item, "unresolved_positive_ca_exposure")
+                self._validate_positive(descriptors[idx], quantity)
 
     def account_actions_for_day(self, day: date) -> tuple[CorporateActionOperation, ...]:
         """core 开盘前请求操作，登记由 core 在开盘订单后执行。"""
@@ -146,13 +207,22 @@ class CorporateActionContext:
         if self.cash_tax_delegate is not None:
             return self.cash_tax_delegate.operations_for_day(self, day)
         operations: list[CorporateActionOperation] = []
-        for item in self.snapshot.descriptors:
-            if item.source_table == "right_issue":
-                continue
+        descriptors = self.snapshot.descriptors
+        day_indices = self._by_active_day.get(day, ())
+        if self._event_none_with_record:
+            extra = tuple(
+                idx for idx in self._event_none_with_record
+                if descriptors[idx].record_date is not None
+                and day > descriptors[idx].record_date
+            )
+            if extra:
+                day_indices = tuple(sorted(set(day_indices).union(extra)))
+        for idx in day_indices:
+            item = descriptors[idx]
             event, record = item.event, item.record_date
-            prefix = self._prefix(item)
+            prefix = self._prefixes[idx]
             if record == day:
-                operations.append(RecordPosition(self._record_id(item), item.event_id,
+                operations.append(RecordPosition(self._record_ids[idx], item.event_id,
                                                  item.instrument_id, day))
             if record is not None and day <= record:
                 continue
