@@ -12,7 +12,8 @@ CONSUMED_FILES = frozenset(['scripts/research/' + p for p in F1_FILES] +
     ['backtest/cnn_adapter/' + p for p in F1_ADAPTER] + ['scripts/research/' + p for p in
     ('four_arm_study.py', 'four_arm_reference.py', 'four_arm_reports.py', 'four_arm_scenarios.py',
      'four_arm_proof.py', 'walkforward_folds_v2.py', 'walkforward_folds.py', 'neighborhood_validation.py')])
-CONSUMED_FILES = CONSUMED_FILES | {'scripts/research/four_arm_benchmark.py', 'backtest/engine.py'}
+CONSUMED_FILES = CONSUMED_FILES | {'scripts/research/four_arm_benchmark.py', 'backtest/engine.py',
+                                    'scripts/research/halfyear_gate1_launch.py'}
 
 
 def source_blob(head, path):

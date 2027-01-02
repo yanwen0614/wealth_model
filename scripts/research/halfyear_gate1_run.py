@@ -10,7 +10,7 @@ import os
 import re
 import subprocess
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -26,7 +26,7 @@ ARMS = ("A", "A_deg")
 CODE_FILES = (
     "scripts/research/halfyear_gate1_run.py", "scripts/research/gate1_run.py",
     "scripts/research/halfyear_cpu_contract.py",
-    "scripts/research/halfyear_gate1_launch.ps1",
+    "scripts/research/halfyear_gate1_launch.ps1", "scripts/research/halfyear_gate1_launch.py",
     "scripts/research/gate1_compare.py", "scripts/research/c3_union_from_ledger.py",
     "scripts/research/walkforward_eval.py", "backtest/cnn_adapter/runner.py",
     "backtest/cnn_adapter/target_strategy.py", "backtest/cnn_adapter/batched_v2.py",
@@ -344,14 +344,45 @@ def assert_execution_inputs(snapshot):
     assert_access_bindings(snapshot.get("access_bindings", {}))
 
 
+def content_lock_description():
+    if os.name == "nt":
+        return "Windows GENERIC_READ / FILE_SHARE_READ; existing source files only"
+    return "POSIX flock(LOCK_SH); existing source files only; content re-verified around consumption"
+
+
 @contextmanager
 def lock_execution_inputs(snapshot):
-    """Windows read handles deny writes/replacement for the entire consumption interval."""
+    """Hold existing input files for the consumption interval on Windows and POSIX.
+
+    Windows opens read handles with FILE_SHARE_READ so concurrent writers/replacements fail.
+    POSIX uses advisory shared flock; cooperative writers fail, while non-cooperating writes
+    are still rejected by the digest checks before and after consumption.
+    """
+    if os.name != "nt":
+        import fcntl
+
+        with ExitStack() as stack:
+            for path, item in sorted(snapshot["files"].items()):
+                if not item["exists"]:
+                    continue
+                try:
+                    handle = stack.enter_context(Path(path).open("rb"))
+                except OSError as exc:
+                    raise EvidenceError("execution_input_not_frozen",
+                                        f"cannot open execution input: {path}; {exc}") from exc
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except OSError as exc:
+                    raise EvidenceError("execution_input_not_frozen",
+                                        f"cannot lock execution input: {path}; {exc}") from exc
+            assert_execution_inputs(snapshot)
+            yield
+            assert_execution_inputs(snapshot)
+        return
+
     import ctypes
     from ctypes import wintypes
 
-    require(os.name == "nt", "no enforced content-lock backend on this platform",
-            code="execution_input_not_frozen")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     open_file = kernel.CreateFileW
     open_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
@@ -731,7 +762,7 @@ def execute_cpu(args, out, inputs, code):
     cache = load_preds(inputs["preds"])
     active_guard()
     execution_inputs = execution_input_identity(identity_args, cache["codes"], access_bindings=bindings)
-    execution_inputs["content_lock"] = "Windows GENERIC_READ / FILE_SHARE_READ; existing source files only"
+    execution_inputs["content_lock"] = content_lock_description()
     write_json(out / "execution_inputs.json", execution_inputs)
     with lock_execution_inputs(execution_inputs):
         write_json(out / "execution_inputs_locked.json", {
