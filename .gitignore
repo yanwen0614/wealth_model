@@ -35,7 +35,6 @@ research/goal_repro/runs/
 # 临时脚本与试算产物（AGENTS.md 约定），不入库
 tmp/
 .opencode/*
-!.opencode/memory/
 .bluecode/
 
 # 跨平台路径兼容：Linux 上如手动建 Z: / data/test/kline_index 软链，不入库
