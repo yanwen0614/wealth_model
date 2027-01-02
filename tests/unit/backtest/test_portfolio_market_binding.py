@@ -2,6 +2,7 @@
 import importlib.metadata
 import json
 import os
+import sysconfig
 import tempfile
 import unittest
 from dataclasses import replace
@@ -59,12 +60,12 @@ class _CashPolicy:
 class PortfolioMarketBindingTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = Path("D:/code/cnn_full_20260905/cnn/.venv/Lib/site-packages").resolve()
+        target = Path(sysconfig.get_paths()["purelib"]).resolve()
         distribution = importlib.metadata.distribution("backtest-core")
         if not Path(backtest_core.__file__).resolve().is_relative_to(target):
             raise AssertionError("core module must originate from isolated final target")
-        if distribution.version != "0.3.1" or not Path(str(distribution.locate_file(""))).resolve().is_relative_to(target):
-            raise AssertionError("core metadata must originate from actual released 0.3.1 site")
+        if distribution.version != "0.3.2" or not Path(str(distribution.locate_file(""))).resolve().is_relative_to(target):
+            raise AssertionError("core metadata must originate from actual released 0.3.2 site")
 
     def setUp(self):
         root = Path(__file__).resolve().parents[3] / "tmp/portfolio_market_binding_fixtures"
