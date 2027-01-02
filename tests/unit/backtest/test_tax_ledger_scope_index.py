@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from datetime import date
 
-from backtest.cnn_adapter.tax_ledger.contracts import (
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import (
     CoverageResult,
     DayClose,
     LedgerSnapshot,
@@ -12,7 +12,7 @@ from backtest.cnn_adapter.tax_ledger.contracts import (
     PositionCoverage,
     canonical,
 )
-from backtest.cnn_adapter.tax_ledger.ledger import _close
+from backtest_core.ext.ashare_ca.tax_ledger.ledger import _close
 
 START, OLD, ON = date(2023, 6, 1), date(2023, 6, 2), date(2023, 6, 5)
 

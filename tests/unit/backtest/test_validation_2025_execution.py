@@ -15,9 +15,9 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import CorporateActionSnapshot
 from backtest_core.testing import SyntheticMarketProvider, make_bar
 
-from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import CorporateActionSnapshot
 from backtest.cnn_adapter.quantity_rules import MappingQuantityRuleResolver, QuantityRule
 from backtest.cnn_adapter.staged_allocation import Policy
 from backtest.cnn_adapter.staged_candidate_runner import WindowDefinition

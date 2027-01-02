@@ -11,8 +11,8 @@ from backtest.cnn_adapter.portfolio_collector import OccupancyAudit, prepare_dec
 def public_fixture(directory, names=('public-fixture',), *, main_days=5):
     import pandas as pd
     from backtest_core.contracts.config import CostConfig
+    from backtest_core.ext.ashare_ca.ashare_io.raw_market_provider import CnnRawMarketDataProvider
 
-    from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
     from backtest.cnn_adapter.historical_costs import build_cost_resolver
     from backtest.cnn_adapter.portfolio_collector import CollectorSpec
     from backtest.cnn_adapter.portfolio_market_binding import bind_episode_market

@@ -57,6 +57,6 @@
 
 ## Backtest-core wheel
 
-CNN 的 `pyproject.toml` 和 `uv.lock` 锁定 `wheels/backtest_core-0.3.1-py3-none-any.whl`。发布源码提交为 `4717d58`（`../backtest-core` 的本地 `main`，含 `ext/ashare_ca` 独立扩展 `EXT_VERSION = 0.2.0`；前序 `0.3.0` 合入点 `d38707f`、`0.2.3` 合入点 `8ad59b9`）。wheel 中 73 个 Python 模块与 `4717d58` 源码统一换行符后逐字节一致。wheel SHA-256 为 `43115d6a0b77b8d3aabf417685cb72d9b2e65a89d6c63c2f36d8c3a13e3ae796`。CNN 运行时从环境安装的 wheel 加载，编辑源码仓后需要重新发布才会影响 CNN。
+CNN 的 `pyproject.toml` 和 `uv.lock` 锁定 `wheels/backtest_core-0.3.1-py3-none-any.whl`。发布源码提交为 `4717d58`（`../backtest-core` 的本地 `main`，含 `ext/ashare_ca` 独立扩展 `EXT_VERSION = 0.2.0`；前序 `0.3.0` 合入点 `7c86e9d`、加固点 `d38707f`、`0.2.3` 合入点 `8ad59b9`）。wheel 中 73 个 Python 模块与 `4717d58` 源码统一换行符后逐字节一致。wheel SHA-256 为 `43115d6a0b77b8d3aabf417685cb72d9b2e65a89d6c63c2f36d8c3a13e3ae796`。CNN 运行时从环境安装的 wheel 加载，编辑源码仓后需要重新发布才会影响 CNN。旧 `backtest_core` wheel（`0.1.3`/`0.2.2`/`0.2.3`/`0.3.0`）与 17 个纯 re-export shim（`backtest/cnn_adapter/ca/` 10 个、`tax_ledger/` 5 个、`tax_execution.py`、`tax_cash_policy.py`）已退役删除，仅保留 `0.3.1` wheel 与 `tax_ca_runner.py` 适配器；`w1_prefix/prefix_attestor.py` 的冻结 SHA-256 清单保持原样。
 
 升级 wheel 时，先在独立开发环境中更新 core 的包版本，运行发布测试，并执行 `uv build --wheel` 生成 `dist/backtest_core-<版本>-py3-none-any.whl`。将新文件放入 CNN 的 `wheels/`，更新 `pyproject.toml` 的 `[tool.uv.sources]` 路径，用 `uv lock --upgrade-package backtest-core` 更新锁文件。随后在非共享验证环境同步依赖，核对 `backtest_core.__file__` 指向该环境的 `site-packages` 及版本，运行 CNN 定向回归。提交时一起纳入 wheel、配置与锁文件。历史报告仍以各自注明的 core 版本为准。

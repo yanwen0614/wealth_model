@@ -14,22 +14,20 @@ from backtest_core.contracts.order import OrderIntent
 from backtest_core.engine import run_account_backtest_from_orders
 from backtest_core.engine.cash import apply_cash_operation
 from backtest_core.engine.cash_preflight import RequiredCashOperationError
-from backtest_core.testing import SyntheticMarketProvider, make_bar
-
-from backtest.cnn_adapter.tax_cash_policy import (
+from backtest_core.ext.ashare_ca.tax_exec.tax_cash_policy import (
     DividendDeclaration,
     StatutoryTaxCashPolicy,
     plan_policy_cash,
     run_tax_account_backtest,
 )
-from backtest.cnn_adapter.tax_execution import (
+from backtest_core.ext.ashare_ca.tax_exec.tax_execution import (
     OWNER,
     TaxExecutionState,
     advance_tax,
     prepare_tax_plan,
     reconcile_tax_cash_journal,
 )
-from backtest.cnn_adapter.tax_ledger.contracts import (
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import (
     DayClose,
     DividendEvent,
     DividendReceipt,
@@ -38,6 +36,7 @@ from backtest.cnn_adapter.tax_ledger.contracts import (
     PositionCoverage,
     TaxLot,
 )
+from backtest_core.testing import SyntheticMarketProvider, make_bar
 
 FIRST, RECORD, LAST = date(2024, 2, 2), date(2024, 2, 5), date(2024, 2, 6)
 PAY, END = date(2024, 2, 7), date(2024, 2, 8)

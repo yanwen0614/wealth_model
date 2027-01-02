@@ -8,8 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-
-from backtest.cnn_adapter.ca.raw_market_inputs import (
+from backtest_core.ext.ashare_ca.ashare_io.raw_market_inputs import (
     normalize_raw_market_frame,
     read_raw_market_inputs,
 )

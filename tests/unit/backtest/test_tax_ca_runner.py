@@ -12,15 +12,12 @@ from backtest_core.contracts.cash_policy import CashPhase
 from backtest_core.contracts.execution_feedback import ExecutionPhase, ExecutionUpdate
 from backtest_core.contracts.order import OrderIntent
 from backtest_core.engine import run_account_backtest_from_orders
-from backtest_core.testing import SyntheticMarketProvider, make_bar
-
-from backtest.cnn_adapter.ca.corporate_action_context import CorporateActionContext
-from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import descriptor_from_row
-from backtest.cnn_adapter.ca.tax_delegation import build_tax_delegation_plan, execution_calendar_sha256
-from backtest.cnn_adapter.tax_ca_runner import run_statutory_ca_backtest
-from backtest.cnn_adapter.tax_cash_policy import StatutoryTaxCashPolicy
-from backtest.cnn_adapter.tax_execution import TaxExecutionState, advance_tax, calendar_binding_for
-from backtest.cnn_adapter.tax_ledger.contracts import (
+from backtest_core.ext.ashare_ca.ca_core.context import CorporateActionContext
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import descriptor_from_row
+from backtest_core.ext.ashare_ca.ca_core.tax_delegation import build_tax_delegation_plan, execution_calendar_sha256
+from backtest_core.ext.ashare_ca.tax_exec.tax_cash_policy import StatutoryTaxCashPolicy
+from backtest_core.ext.ashare_ca.tax_exec.tax_execution import TaxExecutionState, advance_tax, calendar_binding_for
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import (
     CalendarBinding,
     DayClose,
     DividendEvent,
@@ -31,12 +28,15 @@ from backtest.cnn_adapter.tax_ledger.contracts import (
     TaxLot,
     canonical,
 )
-from backtest.cnn_adapter.tax_ledger.serialization import (
+from backtest_core.ext.ashare_ca.tax_ledger.serialization import (
     checkpoint,
     checkpoint_v2,
     validated_snapshot,
     validated_snapshot_v2,
 )
+from backtest_core.testing import SyntheticMarketProvider, make_bar
+
+from backtest.cnn_adapter.tax_ca_runner import run_statutory_ca_backtest
 from tests.unit.backtest.test_tax_ca_delegation import DAYS, SH, fixture
 
 ZERO = CostConfig(commission_rate=0, min_commission=0, stamp_tax_rate=0, transfer_fee_rate=0, spread_floor=0)

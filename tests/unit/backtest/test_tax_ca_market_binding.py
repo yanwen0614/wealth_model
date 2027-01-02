@@ -14,22 +14,22 @@ from backtest_core.contracts.cash_policy import CashPhase
 from backtest_core.contracts.execution_feedback import ExecutionPhase
 from backtest_core.contracts.order import OrderIntent
 from backtest_core.engine import run_account_backtest_from_orders
-from backtest_core.testing import make_bar
-
-from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import CorporateActionSnapshot, descriptor_from_row
-from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
-from backtest.cnn_adapter.ca.tax_binding import BindingScope, CashSourceFact
-from backtest.cnn_adapter.ca.tax_delegation import (
+from backtest_core.ext.ashare_ca.ashare_io.raw_market_provider import CnnRawMarketDataProvider
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import CorporateActionSnapshot, descriptor_from_row
+from backtest_core.ext.ashare_ca.ca_core.tax_binding import BindingScope, CashSourceFact
+from backtest_core.ext.ashare_ca.ca_core.tax_delegation import (
     SourceCoverage,
     build_tax_delegation_plan,
     execution_calendar_sha256,
 )
+from backtest_core.ext.ashare_ca.tax_exec.tax_cash_policy import StatutoryTaxCashPolicy
+from backtest_core.ext.ashare_ca.tax_exec.tax_execution import TaxExecutionState
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import OpeningPosition
+from backtest_core.testing import make_bar
+
 from backtest.cnn_adapter.portfolio_market_binding import bind_episode_market, run_bound_market_account
 from backtest.cnn_adapter.quantity_rules import QuantityRule, to_core_quantity_rule
 from backtest.cnn_adapter.tax_ca_runner import run_statutory_ca_backtest
-from backtest.cnn_adapter.tax_cash_policy import StatutoryTaxCashPolicy
-from backtest.cnn_adapter.tax_execution import TaxExecutionState
-from backtest.cnn_adapter.tax_ledger.contracts import OpeningPosition
 
 DAYS = tuple(date(2024, 1, day) for day in (4, 5, 8, 9, 10))
 ANCHOR = date(2024, 1, 3)

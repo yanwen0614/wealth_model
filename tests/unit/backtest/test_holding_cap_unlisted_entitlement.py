@@ -17,10 +17,10 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 from backtest_core.contracts.config import ExecutionConfig
+from backtest_core.ext.ashare_ca.ca_core.corporate_actions import CorporateActionEvent, CorporateActionProvider
 from backtest_core.testing import build_market
 
 import backtest.cnn_adapter.runner as runner_mod
-from backtest.cnn_adapter.ca.corporate_actions import CorporateActionEvent, CorporateActionProvider
 from backtest.cnn_adapter.occupancy import ExecutionOccupancy
 from backtest.cnn_adapter.runner import run_cnn_backtest
 from tests.unit.backtest.test_cnn_adapter_target import (

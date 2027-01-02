@@ -9,10 +9,10 @@ from decimal import Decimal
 
 from backtest_core.contracts import Side
 from backtest_core.contracts.order import OrderIntent
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import descriptor_from_row
+from backtest_core.ext.ashare_ca.ca_core.tax_binding import _descriptor
+from backtest_core.ext.ashare_ca.ca_core.tax_delegation import build_tax_delegation_plan
 
-from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import descriptor_from_row
-from backtest.cnn_adapter.ca.tax_binding import _descriptor
-from backtest.cnn_adapter.ca.tax_delegation import build_tax_delegation_plan
 from tests.unit.backtest.test_tax_ca_delegation import DAYS, SH, fixture
 from tests.unit.backtest.test_tax_ca_runner import Reader, Strategy, make_policy, run
 
@@ -28,7 +28,7 @@ def original(cash=.02):
 
 def build(row=None, *, raw=None, implementation=True, known=True, extras=(), include_raw=True, raw_override=None,
           array_raw=False, raw_numeric_lexeme=None, hex_override=None, closed=True, protocol_columns=False):
-    api = importlib.import_module("backtest.cnn_adapter.ca.cached_dividend_view")
+    api = importlib.import_module("backtest_core.ext.ashare_ca.ca_core.cached_dividend_view")
     source, scope, coverage = original() if row is None else (row, original()[1], original()[2])
     raw = json.dumps([source], ensure_ascii=False, allow_nan=True).encode() if raw is None else raw
     digest = hashlib.sha256(raw).hexdigest()

@@ -11,9 +11,13 @@ from backtest_core.contracts.enums import Side
 from backtest_core.contracts.execution_feedback import ExecutionPhase, ExecutionUpdate
 from backtest_core.contracts.order import OrderIntent
 from backtest_core.ext.ashare_ca.tax_exec import tax_cash_policy as core_policy_module
-
-from backtest.cnn_adapter.tax_execution import KnownTaxFact, TaxExecutionState, advance_tax, prepare_tax_plan
-from backtest.cnn_adapter.tax_ledger.contracts import (
+from backtest_core.ext.ashare_ca.tax_exec.tax_execution import (
+    KnownTaxFact,
+    TaxExecutionState,
+    advance_tax,
+    prepare_tax_plan,
+)
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import (
     CalendarBinding,
     CAQuantityBinding,
     DayClose,
@@ -25,7 +29,8 @@ from backtest.cnn_adapter.tax_ledger.contracts import (
     TaxLot,
     canonical,
 )
-from backtest.cnn_adapter.tax_ledger.ledger import HoldingTaxLedger
+from backtest_core.ext.ashare_ca.tax_ledger.ledger import HoldingTaxLedger
+
 from tests.unit.backtest.test_tax_cash_policy import FIRST, LAST, RECORD, Orders, empty_state, policy_for, run_full
 
 

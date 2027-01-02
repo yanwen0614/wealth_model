@@ -12,8 +12,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
-
-from backtest.cnn_adapter.ca.raw_execution_states import (
+from backtest_core.ext.ashare_ca.ashare_io.raw_execution_states import (
     RawExecutionStateLookup,
     load_st_roster,
 )

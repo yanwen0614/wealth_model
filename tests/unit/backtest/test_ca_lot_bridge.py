@@ -9,25 +9,25 @@ from backtest_core.contracts import Side
 from backtest_core.contracts.account import AccountState
 from backtest_core.contracts.cash_policy import CashPhase, CashPolicyContext
 from backtest_core.contracts.order import OrderIntent
-
-from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import descriptor_from_row
-from backtest.cnn_adapter.ca.tax_delegation import build_tax_delegation_plan
-from backtest.cnn_adapter.tax_cash_policy import StatutoryTaxCashPolicy
-from backtest.cnn_adapter.tax_execution import TaxExecutionState
-from backtest.cnn_adapter.tax_ledger.contracts import (
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import descriptor_from_row
+from backtest_core.ext.ashare_ca.ca_core.tax_delegation import build_tax_delegation_plan
+from backtest_core.ext.ashare_ca.tax_exec.tax_cash_policy import StatutoryTaxCashPolicy
+from backtest_core.ext.ashare_ca.tax_exec.tax_execution import TaxExecutionState
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import (
     CalendarBinding,
     CAQuantityBinding,
     OpeningPosition,
     canonical,
     stable_id,
 )
-from backtest.cnn_adapter.tax_ledger.ledger import HoldingTaxLedger
-from backtest.cnn_adapter.tax_ledger.serialization import (
+from backtest_core.ext.ashare_ca.tax_ledger.ledger import HoldingTaxLedger
+from backtest_core.ext.ashare_ca.tax_ledger.serialization import (
     checkpoint,
     checkpoint_v2,
     validated_snapshot,
     validated_snapshot_v2,
 )
+
 from tests.unit.backtest.test_tax_ca_delegation import DAYS, SH, fixture
 from tests.unit.backtest.test_tax_ca_runner import Reader, Strategy, phase_clock, run
 

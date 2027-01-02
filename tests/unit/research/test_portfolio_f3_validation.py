@@ -118,7 +118,7 @@ class HandoffTests(unittest.TestCase):
 
 class ValidationCallerTests(unittest.TestCase):
     def setUp(self):
-        from backtest.cnn_adapter.ca.tax_delegation import FreshAccountReset
+        from backtest_core.ext.ashare_ca.ca_core.tax_delegation import FreshAccountReset
 
         self.start, self.end = map(date.fromisoformat, val.e1.F3_SPLITS["validation"])
         from backtest.cnn_adapter.benchmark import benchmark_window
@@ -164,7 +164,7 @@ class ValidationCallerTests(unittest.TestCase):
         return self.benchmark_raw if path == self.kwargs["benchmark_path"] else canonical(self.accepted)
 
     def test_fixed_accounts_share_phase_objects_without_optimizer(self):
-        from backtest.cnn_adapter.ca.tax_delegation import FreshAccountReset
+        from backtest_core.ext.ashare_ca.ca_core.tax_delegation import FreshAccountReset
 
         rows = NS(identity="rows", codes=("a", "b"))
         policy = {arm: object() for arm in val.e1.SUPPORTED_ARMS}
@@ -256,7 +256,7 @@ class ValidationCallerTests(unittest.TestCase):
                 val._bind_calendar(market, calendar, path, digest)
 
     def test_accepted_inventory_cannot_be_output_directory(self):
-        from backtest.cnn_adapter.ca.tax_delegation import FreshAccountReset
+        from backtest_core.ext.ashare_ca.ca_core.tax_delegation import FreshAccountReset
 
         self.kwargs["fresh_inventory_output"] = self.kwargs["accepted_inventory_ref"]
         with (patch.object(val, "VALIDATION_CALENDAR_SHA256", self.calendar_sha),
@@ -291,10 +291,10 @@ class TaxScoreTests(unittest.TestCase):
     def test_terminal_cash_checks_actual_core_record_and_booked_receivable(self):
         from backtest_core.contracts import Side
         from backtest_core.contracts.order import OrderIntent
+        from backtest_core.ext.ashare_ca.ca_core.tax_delegation import FreshAccountReset, build_tax_delegation_plan
+        from backtest_core.ext.ashare_ca.tax_exec.tax_cash_policy import StatutoryTaxCashPolicy
+        from backtest_core.ext.ashare_ca.tax_ledger.contracts import CalendarBinding
 
-        from backtest.cnn_adapter.ca.tax_delegation import FreshAccountReset, build_tax_delegation_plan
-        from backtest.cnn_adapter.tax_cash_policy import StatutoryTaxCashPolicy
-        from backtest.cnn_adapter.tax_ledger.contracts import CalendarBinding
         from tests.unit.backtest.test_tax_ca_delegation import fixture
         from tests.unit.backtest.test_tax_ca_runner import DAYS, Reader, Strategy, make_policy, run, same_day_fixture
 
@@ -374,8 +374,7 @@ class TaxScoreTests(unittest.TestCase):
 
     def test_retains_known_booked_liability_and_funding_status(self):
         from backtest_core.contracts.cash import CashOperationKind
-
-        from backtest.cnn_adapter.tax_execution import OWNER
+        from backtest_core.ext.ashare_ca.tax_exec.tax_execution import OWNER
 
         group = ("g", "UNDERFUNDED", "10.00", 1000, 1000)
         record = NS(accepted=True, operation=NS(owner=OWNER, liability_id="g", amount=10.,

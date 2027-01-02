@@ -8,9 +8,8 @@ from decimal import Decimal
 from backtest_core.contracts.cash import CashOperation, CashOperationKind
 from backtest_core.contracts.cash_policy import CashPhase, CashPolicyContext
 from backtest_core.engine.cash import apply_cash_operation
-
-from backtest.cnn_adapter.tax_cash_policy import StatutoryTaxCashPolicy, plan_policy_cash
-from backtest.cnn_adapter.tax_execution import (
+from backtest_core.ext.ashare_ca.tax_exec.tax_cash_policy import StatutoryTaxCashPolicy, plan_policy_cash
+from backtest_core.ext.ashare_ca.tax_exec.tax_execution import (
     OWNER,
     RESERVATION,
     TaxExecutionState,
@@ -21,7 +20,7 @@ from backtest.cnn_adapter.tax_execution import (
     reconcile_tax_cash_journal,
     tax_cash_source,
 )
-from backtest.cnn_adapter.tax_ledger.contracts import (
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import (
     CalendarBinding,
     DayClose,
     DividendEvent,
@@ -34,13 +33,14 @@ from backtest.cnn_adapter.tax_ledger.contracts import (
     TaxLot,
     canonical,
 )
-from backtest.cnn_adapter.tax_ledger.ledger import HoldingTaxLedger
-from backtest.cnn_adapter.tax_ledger.serialization import (
+from backtest_core.ext.ashare_ca.tax_ledger.ledger import HoldingTaxLedger
+from backtest_core.ext.ashare_ca.tax_ledger.serialization import (
     checkpoint,
     checkpoint_v2,
     validated_snapshot,
     validated_snapshot_v2,
 )
+
 from tests.unit.backtest.test_tax_cash_policy import Orders, fixture_clock, run_full
 from tests.unit.backtest.test_tax_execution import cash
 

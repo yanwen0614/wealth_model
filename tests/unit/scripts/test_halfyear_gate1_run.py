@@ -195,7 +195,7 @@ class MetadataTest(InputFixture):
         import sqlite3
         from datetime import date
 
-        from backtest.cnn_adapter.ca.raw_execution_states import load_st_roster
+        from backtest_core.ext.ashare_ca.ashare_io.raw_execution_states import load_st_roster
 
         folder = self.root / "sqlite access spaces"
         folder.mkdir()

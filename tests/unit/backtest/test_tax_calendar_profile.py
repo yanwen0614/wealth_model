@@ -6,10 +6,11 @@ from datetime import date, timedelta
 from decimal import Decimal
 from hashlib import sha256
 
-from backtest.cnn_adapter.tax_execution import prepare_tax_plan
-from backtest.cnn_adapter.tax_ledger.calendar import classify_holding
-from backtest.cnn_adapter.tax_ledger.contracts import canonical
-from backtest.cnn_adapter.tax_ledger.serialization import checkpoint
+from backtest_core.ext.ashare_ca.tax_exec.tax_execution import prepare_tax_plan
+from backtest_core.ext.ashare_ca.tax_ledger.calendar import classify_holding
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import canonical
+from backtest_core.ext.ashare_ca.tax_ledger.serialization import checkpoint
+
 from tests.unit.backtest.test_tax_execution import cash, disposed
 
 
@@ -37,8 +38,8 @@ class LegacyGoldenTests(unittest.TestCase):
 
 class CandidateCalendarTests(unittest.TestCase):
     def test_handwritten_candidate_date_table(self):
-        from backtest.cnn_adapter.tax_ledger.calendar import classify_holding_for
-        from backtest.cnn_adapter.tax_ledger.contracts import CalendarBinding
+        from backtest_core.ext.ashare_ca.tax_ledger.calendar import classify_holding_for
+        from backtest_core.ext.ashare_ca.tax_ledger.contracts import CalendarBinding
         # These are research convention oracles, including leap-day clamping, not CSDC evidence.
         rows = (
             ("2023-01-31", "2023-02-28", "2024-01-31"),
@@ -61,8 +62,8 @@ class CandidateCalendarTests(unittest.TestCase):
                                              date(2024, 7, 1))[0], Decimal("0.1"))
 
     def test_unknown_and_inconsistent_dates_stay_unknown(self):
-        from backtest.cnn_adapter.tax_ledger.calendar import classify_holding_for
-        from backtest.cnn_adapter.tax_ledger.contracts import CalendarBinding
+        from backtest_core.ext.ashare_ca.tax_ledger.calendar import classify_holding_for
+        from backtest_core.ext.ashare_ca.tax_ledger.contracts import CalendarBinding
         rows = ((date(2024, 1, 31), None, date(2024, 2, 29), "acquisition_date_unknown"),
                 (date(2015, 9, 8), date(2015, 1, 1), date(2015, 9, 9), "policy_record_date_unsupported"),
                 (date(2024, 1, 1), date(2024, 1, 31), date(2024, 2, 1), "inconsistent_holding_dates"),
@@ -75,7 +76,7 @@ class CandidateCalendarTests(unittest.TestCase):
                          (None, ("special_calendar_unconfirmed",)))
 
     def test_binding_metadata_is_canonical_and_strict(self):
-        from backtest.cnn_adapter.tax_ledger.contracts import CalendarBinding
+        from backtest_core.ext.ashare_ca.tax_ledger.contracts import CalendarBinding
         binding = CalendarBinding()
         self.assertIn("not an exact CSDC oracle", binding.interpretation)
         for changes in ({"profile": "official"}, {"version": "2"}, {"source_references": ()},
@@ -85,9 +86,9 @@ class CandidateCalendarTests(unittest.TestCase):
         self.assertNotEqual(binding.digest, replace(binding, source_references=("fixture alternative reference",)).digest)
 
     def test_explicit_ledger_entrypoint(self):
-        from backtest.cnn_adapter.tax_ledger.contracts import CalendarBinding
-        from backtest.cnn_adapter.tax_ledger.ledger import HoldingTaxLedger
-        from backtest.cnn_adapter.tax_ledger.serialization import checkpoint_v2, validated_snapshot_v2
+        from backtest_core.ext.ashare_ca.tax_ledger.contracts import CalendarBinding
+        from backtest_core.ext.ashare_ca.tax_ledger.ledger import HoldingTaxLedger
+        from backtest_core.ext.ashare_ca.tax_ledger.serialization import checkpoint_v2, validated_snapshot_v2
         binding = CalendarBinding()
         ledger = HoldingTaxLedger(date(2024, 1, 31), calendar_binding=binding)
         payload = checkpoint_v2(ledger.snapshot(), expected_calendar_binding=binding)

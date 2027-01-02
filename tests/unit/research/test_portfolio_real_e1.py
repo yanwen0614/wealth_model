@@ -754,10 +754,10 @@ class PhaseLocalAssemblyTests(unittest.TestCase):
                 stack.enter_context(patch.object(Path, "read_bytes", return_value=payload))
                 stack.enter_context(patch("pyarrow.parquet.read_table", return_value=table))
                 actions = stack.enter_context(patch("scripts.research.walkforward_actions.load_action_bundle", return_value=bundle))
-                stack.enter_context(patch("backtest.cnn_adapter.ca.corporate_action_snapshot_loader.load_corporate_action_snapshot",
+                stack.enter_context(patch("backtest_core.ext.ashare_ca.ca_core.snapshot_loader.load_corporate_action_snapshot",
                                           return_value=snapshot))
-                states = stack.enter_context(patch("backtest.cnn_adapter.ca.raw_execution_states.RawExecutionStateLookup"))
-                provider = stack.enter_context(patch("backtest.cnn_adapter.ca.raw_market_provider.CnnRawMarketDataProvider"))
+                states = stack.enter_context(patch("backtest_core.ext.ashare_ca.ashare_io.raw_execution_states.RawExecutionStateLookup"))
+                provider = stack.enter_context(patch("backtest_core.ext.ashare_ca.ashare_io.raw_market_provider.CnnRawMarketDataProvider"))
                 stack.enter_context(patch("backtest.cnn_adapter.quantity_rules.MappingQuantityRuleResolver"))
                 stack.enter_context(patch("backtest.cnn_adapter.historical_costs.build_cost_resolver"))
                 bind = stack.enter_context(patch("backtest.cnn_adapter.portfolio_market_binding.bind_episode_market"))

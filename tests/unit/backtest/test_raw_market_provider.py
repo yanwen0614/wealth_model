@@ -13,9 +13,8 @@ from backtest_core.contracts.config import CostConfig, ExecutionConfig, Portfoli
 from backtest_core.contracts.enums import ExecutionMode, ReasonCode, Side
 from backtest_core.contracts.order import OrderIntent
 from backtest_core.engine.account_runner import run_account_backtest_from_orders
-
-from backtest.cnn_adapter.ca.raw_market_inputs import read_raw_market_inputs
-from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
+from backtest_core.ext.ashare_ca.ashare_io.raw_market_inputs import read_raw_market_inputs
+from backtest_core.ext.ashare_ca.ashare_io.raw_market_provider import CnnRawMarketDataProvider
 
 
 class _Buy:

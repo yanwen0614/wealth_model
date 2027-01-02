@@ -11,9 +11,8 @@ from pathlib import Path
 
 from backtest_core.contracts.account import AccountState
 from backtest_core.engine.account import apply_account_actions, mark_to_market, release_pending_cash
-
-from backtest.cnn_adapter.ca.corporate_actions import CorporateActionEvent, CorporateActionProvider
-from backtest.cnn_adapter.ca.raw_market_inputs import read_raw_market_inputs
+from backtest_core.ext.ashare_ca.ashare_io.raw_market_inputs import read_raw_market_inputs
+from backtest_core.ext.ashare_ca.ca_core.corporate_actions import CorporateActionEvent, CorporateActionProvider
 
 EVENTS = (("000001.SZ", date(2021, 5, 14)), ("300896.SZ", date(2021, 3, 16)))
 

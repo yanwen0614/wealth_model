@@ -13,17 +13,17 @@ from backtest_core.contracts.account_actions import ShareEntitlement
 from backtest_core.contracts.cash import CashBook, cash_key
 from backtest_core.contracts.execution_feedback import ActiveOrderSnapshot, ExecutionUpdate
 from backtest_core.contracts.order import OrderIntent
+from backtest_core.ext.ashare_ca.ca_core import cached_dividend_view as view_api
+from backtest_core.ext.ashare_ca.ca_core import tax_delegation as delegation
+from backtest_core.ext.ashare_ca.ca_core.context import CorporateActionContext
+from backtest_core.ext.ashare_ca.ca_core.corporate_actions import CorporateActionEvent
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import CorporateActionSnapshot, descriptor_from_row
+from backtest_core.ext.ashare_ca.ca_core.tax_binding import BindingScope
+from backtest_core.ext.ashare_ca.tax_exec.tax_cash_policy import StatutoryTaxCashPolicy
+from backtest_core.ext.ashare_ca.tax_exec.tax_execution import TaxExecutionState
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import OpeningPosition, TaxLot
 
 from backtest.cnn_adapter import tax_ca_runner as runner
-from backtest.cnn_adapter.ca import cached_dividend_view as view_api
-from backtest.cnn_adapter.ca import tax_delegation as delegation
-from backtest.cnn_adapter.ca.corporate_action_context import CorporateActionContext
-from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import CorporateActionSnapshot, descriptor_from_row
-from backtest.cnn_adapter.ca.corporate_actions import CorporateActionEvent
-from backtest.cnn_adapter.ca.tax_binding import BindingScope
-from backtest.cnn_adapter.tax_cash_policy import StatutoryTaxCashPolicy
-from backtest.cnn_adapter.tax_execution import TaxExecutionState
-from backtest.cnn_adapter.tax_ledger.contracts import OpeningPosition, TaxLot
 from tests.unit.backtest.test_tax_ca_delegation import DAYS, SH
 from tests.unit.backtest.test_tax_ca_runner import Reader, Strategy, phase_clock, run
 
