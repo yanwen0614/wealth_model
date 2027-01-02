@@ -1,8 +1,8 @@
-"""Tax ledger foundation; importing this package does not install any execution policy."""
+"""兼容 shim：显式重新导出 backtest_core.ext.ashare_ca.tax_ledger。"""
 
-from .calendar import POLICY_RECORD_START, classify_holding
-from .contracts import (
+from backtest_core.ext.ashare_ca.tax_ledger import (
     FORMAL_ACTUAL,
+    POLICY_RECORD_START,
     SCHEMA_VERSION,
     CoverageResult,
     DayClose,
@@ -11,14 +11,15 @@ from .contracts import (
     DividendEvent,
     DividendReceipt,
     FillFact,
+    HoldingTaxLedger,
     LedgerSnapshot,
     OpeningPosition,
     PositionCoverage,
     TaxLot,
     TaxObligation,
+    checkpoint,
+    classify_holding,
 )
-from .ledger import HoldingTaxLedger
-from .serialization import checkpoint
 
 __all__ = [
     "FORMAL_ACTUAL", "POLICY_RECORD_START", "SCHEMA_VERSION", "CoverageResult", "DayClose",

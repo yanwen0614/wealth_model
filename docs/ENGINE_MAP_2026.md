@@ -57,6 +57,6 @@
 
 ## Backtest-core wheel
 
-CNN 的 `pyproject.toml` 和 `uv.lock` 锁定 `wheels/backtest_core-0.2.3-py3-none-any.whl`。发布源码提交为 `82340b6`，已合入相邻 `../backtest-core` 的 `main`（合入点 `8ad59b9`）。wheel 中 45 个 Python 模块与这两个提交的源码统一换行符后逐字节一致。wheel SHA-256 为 `83b017f2e614ef175fb7b22ad56f1ff800211085fc75faa3cdbdb3aeab4fee7c`。CNN 运行时从环境安装的 wheel 加载，编辑源码仓后需要重新发布才会影响 CNN。
+CNN 的 `pyproject.toml` 和 `uv.lock` 锁定 `wheels/backtest_core-0.3.0-py3-none-any.whl`。发布源码提交为 `d38707f`（`../backtest-core` 的本地 `main`，含 `ext/ashare_ca` 一期独立扩展 `EXT_VERSION = 0.1.0`；前序 `0.2.3` 合入点 `8ad59b9`）。wheel 中 68 个 Python 模块与 `d38707f` 源码统一换行符后逐字节一致。wheel SHA-256 为 `f14bcefb113987d3ead1c59a4e6fae0a76f3ed746ffbe4c97431b77ae02b79d1`。CNN 运行时从环境安装的 wheel 加载，编辑源码仓后需要重新发布才会影响 CNN。
 
 升级 wheel 时，先在独立开发环境中更新 core 的包版本，运行发布测试，并执行 `uv build --wheel` 生成 `dist/backtest_core-<版本>-py3-none-any.whl`。将新文件放入 CNN 的 `wheels/`，更新 `pyproject.toml` 的 `[tool.uv.sources]` 路径，用 `uv lock --upgrade-package backtest-core` 更新锁文件。随后在非共享验证环境同步依赖，核对 `backtest_core.__file__` 指向该环境的 `site-packages` 及版本，运行 CNN 定向回归。提交时一起纳入 wheel、配置与锁文件。历史报告仍以各自注明的 core 版本为准。
