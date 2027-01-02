@@ -1,9 +1,9 @@
 # `backtest-core` 独立扩展方案：A 股公司行动与税务账本下沉设计
 
-> **状态**：Phases 1–2 已落地（`backtest-core 0.3.0` / `0.3.1`，`v0.3.1 @ 4717d58`，`EXT_VERSION = "0.2.0"`）；`cnn` 侧旧 shim 与旧 wheel 已退役。  
+> **状态**：Phases 1–2 已落地（`backtest-core 0.3.0` / `0.3.1` / `0.3.2`，`v0.3.2 @ 1ba5fea`，`EXT_VERSION = "0.2.1"`）；`cnn` 侧旧 shim 与旧 wheel 已退役。  
 > **目标范围**：将 `cnn` 仓库 `backtest/cnn_adapter/ca/` 及其税务/账本依赖闭包，以**独立扩展（extension）**形式下沉至相邻 `../backtest-core` 仓库，供 `quant` / `cnn` / `goal` 三仓库按需复用。  
-> **版本基线**：设计起点为 `backtest-core == 0.2.3`（`cnn/wheels/backtest_core-0.2.3-py3-none-any.whl`，`quant/wheels/backtest_core-0.2.3-py3-none-any.whl`，`../backtest-core` `main @ 8ad59b9`）；当前行为 `backtest-core 0.3.1`。  
-> **完成摘要**：`ext/ashare_ca` Phases 1–2 已随 `backtest-core 0.3.0`/`0.3.1` 落地（`v0.3.1 @ 4717d58`，`EXT_VERSION = "0.2.0"`）；`cnn` 已删除全部 17 个纯 re-export shim 与 `0.1.3`–`0.3.0` 旧 `backtest_core` wheel，仅保留 `0.3.1` wheel、`tax_ca_runner.py` 适配器与 `w1_prefix/prefix_attestor.py` 冻结 SHA-256 pin。`ext/ashare_rules` 与 `quant` 接入仍为后续工作。
+> **版本基线**：设计起点为 `backtest-core == 0.2.3`（`cnn/wheels/backtest_core-0.2.3-py3-none-any.whl`，`quant/wheels/backtest_core-0.2.3-py3-none-any.whl`，`../backtest-core` `main @ 8ad59b9`）；当前行为 `backtest-core 0.3.2`。  
+> **完成摘要**：`ext/ashare_ca` Phases 1–2 已随 `backtest-core 0.3.0`/`0.3.1`/`0.3.2` 落地（`v0.3.2 @ 1ba5fea`，`EXT_VERSION = "0.2.1"`）；`cnn` 已删除全部 17 个纯 re-export shim 与 `0.1.3`–`0.3.1` 旧 `backtest_core` wheel，仅保留 `0.3.2` wheel、`tax_ca_runner.py` 适配器与 `w1_prefix/prefix_attestor.py` 冻结 SHA-256 pin。`ext/ashare_rules` 与 `quant` 接入仍为后续工作。
 >
 > **阅读提示**：下文第 1–9 节保留原始设计快照（当时基线 `0.2.3` 且规划先留薄 shim）；当前状态以上述摘要与 [ENGINE_MAP_2026.md](ENGINE_MAP_2026.md) 为准。
 

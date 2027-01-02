@@ -105,7 +105,7 @@ def run_referenced_synthetic(pilot: ReferencedPilot, market, calendar, decision_
     import backtest_core
 
     registration = pilot.batch.registrations[pilot.episode_id]
-    if (backtest_core.__version__ != '0.3.1' or not isinstance(market, SyntheticMarketProvider)
+    if (backtest_core.__version__ != '0.3.2' or not isinstance(market, SyntheticMarketProvider)
             or tuple(d.isoformat() for d in decision_dates) != registration.dates
             or terminal_day.isoformat() != registration.terminal_date
             or not calendar or calendar[-1] != terminal_day or decision_dates[-1] >= terminal_day):
