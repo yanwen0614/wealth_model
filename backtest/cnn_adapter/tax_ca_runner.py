@@ -76,7 +76,8 @@ class _BoundEpisodeMarketAdapter:
 
     def validate_binding(self):
         binding = self._binding
-        if (binding.provider.verified_states is not binding.states
+        if (not binding.calendar
+                or binding.provider.verified_states is not binding.states
                 or binding.provider.signal_start > binding.calendar[0]
                 or binding.provider.execution_end < binding.calendar[-1]
                 or not callable(binding.quantity_resolver)

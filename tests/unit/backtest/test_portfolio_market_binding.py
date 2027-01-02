@@ -63,8 +63,8 @@ class PortfolioMarketBindingTest(unittest.TestCase):
         distribution = importlib.metadata.distribution("backtest-core")
         if not Path(backtest_core.__file__).resolve().is_relative_to(target):
             raise AssertionError("core module must originate from isolated final target")
-        if distribution.version != "0.3.0" or not Path(str(distribution.locate_file(""))).resolve().is_relative_to(target):
-            raise AssertionError("core metadata must originate from actual released 0.3.0 site")
+        if distribution.version != "0.3.1" or not Path(str(distribution.locate_file(""))).resolve().is_relative_to(target):
+            raise AssertionError("core metadata must originate from actual released 0.3.1 site")
 
     def setUp(self):
         root = Path(__file__).resolve().parents[3] / "tmp/portfolio_market_binding_fixtures"

@@ -1,4 +1,4 @@
-"""Opt-in core 0.2.3 synthetic cash/CA closure; no real source or account IO."""
+"""Opt-in core 0.3.1 synthetic cash/CA closure; no real source or account IO."""
 import hashlib
 import json
 import unittest

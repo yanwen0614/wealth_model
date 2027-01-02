@@ -10,8 +10,8 @@ from backtest_core.contracts.cash_policy import BuyPreview, CashPhase, CashPolic
 from backtest_core.contracts.enums import Side
 from backtest_core.contracts.execution_feedback import ExecutionPhase, ExecutionUpdate
 from backtest_core.contracts.order import OrderIntent
+from backtest_core.ext.ashare_ca.tax_exec import tax_cash_policy as core_policy_module
 
-from backtest.cnn_adapter import tax_cash_policy as policy_module
 from backtest.cnn_adapter.tax_execution import KnownTaxFact, TaxExecutionState, advance_tax, prepare_tax_plan
 from backtest.cnn_adapter.tax_ledger.contracts import (
     CalendarBinding,
@@ -302,7 +302,7 @@ class FinalValidationTests(unittest.TestCase):
             def counted(ledger, payload, **kwargs):
                 calls.append((ledger, payload, kwargs))  # noqa: B023 - patch calls synchronously within this loop iteration
                 return original(ledger, payload, **kwargs)  # noqa: B023 - patch calls synchronously within this loop iteration
-            with patch.object(policy_module, "run_account_backtest_from_orders", return_value=StubResult({})) as core:
+            with patch.object(core_policy_module, "run_account_backtest_from_orders", return_value=StubResult({})) as core:
                 with patch.object(HoldingTaxLedger, name, counted):
                     result = run_full(policy, Orders({}), dates=(FIRST,))
             self.assertEqual(core.call_count, 1)
@@ -316,7 +316,7 @@ class FinalValidationTests(unittest.TestCase):
     def test_final_validator_failure_prevents_success_result_after_core_return(self):
         policy = policy_for()
         before = published(policy)
-        with patch.object(policy_module, "run_account_backtest_from_orders", return_value=StubResult({})) as core:
+        with patch.object(core_policy_module, "run_account_backtest_from_orders", return_value=StubResult({})) as core:
             with patch.object(HoldingTaxLedger, "restore", side_effect=ValueError("final-verifier")):
                 with self.assertRaisesRegex(ValueError, "final-verifier"):
                     run_full(policy, Orders({}), dates=(FIRST,))
