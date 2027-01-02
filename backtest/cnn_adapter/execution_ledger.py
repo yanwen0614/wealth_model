@@ -47,6 +47,10 @@ from pathlib import Path
 from typing import Any
 
 from backtest_core.contracts import ExecutionPhase, ExecutionUpdate, TradeEvent
+from backtest_core.ext.ashare_ca.tax_exec.observers import (  # noqa: F401
+    CompositeObserver,
+    _observer_on_update,
+)
 
 __all__ = [
     "CompositeObserver",
@@ -91,42 +95,6 @@ LAYER2_FIELDS: tuple[str, ...] = (
     "status",
     "reason",
 )
-
-
-def _observer_on_update(observer: object, label: str):
-    """observer 契约校验：回调必须可调用；缺回调显式失败而不是静默丢弃事件。"""
-    callback = getattr(observer, "on_update", None)
-    if not callable(callback):
-        raise TypeError(f"{label} must expose a callable on_update, got {type(observer).__name__}")
-    return callback
-
-
-class CompositeObserver:
-    """多个 ``ExecutionObserver`` 的顺序扇出；异常不吞、不重排、不短路后续注册。"""
-
-    __slots__ = ("_observers",)
-
-    def __init__(self, observers: Sequence[object]) -> None:
-        if isinstance(observers, (str, bytes)) or not isinstance(observers, Sequence):
-            raise TypeError(f"observers must be a sequence, got {type(observers).__name__}")
-        resolved = tuple(observers)
-        if not resolved:
-            raise ValueError("observers must not be empty; pass None instead of an empty fan-out")
-        for index, observer in enumerate(resolved):
-            _observer_on_update(observer, f"observers[{index}]")
-        self._observers = resolved
-
-    @property
-    def observers(self) -> tuple[object, ...]:
-        return self._observers
-
-    def on_update(self, update: ExecutionUpdate) -> None:
-        # 顺序回调：先注册先执行；某个 observer 抛错即停止并向上传播（引擎中止）。
-        for observer in self._observers:
-            observer.on_update(update)
-
-    def __len__(self) -> int:
-        return len(self._observers)
 
 
 def state_summary(state: Any) -> dict[str, Any]:

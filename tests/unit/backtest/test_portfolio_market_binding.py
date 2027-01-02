@@ -63,8 +63,8 @@ class PortfolioMarketBindingTest(unittest.TestCase):
         distribution = importlib.metadata.distribution("backtest-core")
         if not Path(backtest_core.__file__).resolve().is_relative_to(target):
             raise AssertionError("core module must originate from isolated final target")
-        if distribution.version != "0.2.3" or not Path(str(distribution.locate_file(""))).resolve().is_relative_to(target):
-            raise AssertionError("core metadata must originate from actual released 0.2.3 site")
+        if distribution.version != "0.3.0" or not Path(str(distribution.locate_file(""))).resolve().is_relative_to(target):
+            raise AssertionError("core metadata must originate from actual released 0.3.0 site")
 
     def setUp(self):
         root = Path(__file__).resolve().parents[3] / "tmp/portfolio_market_binding_fixtures"
@@ -351,6 +351,7 @@ class PortfolioMarketBindingTest(unittest.TestCase):
             "wrapper_error": error, "wrapper_returned": wrapped is not None,
             "scope": "SYNTHETIC_NO_ALPHA_FIXED_SHARE_CASH_GAP"}
         evidence = Path(__file__).resolve().parents[3] / "tmp/market_quantity_023_0001"
+        evidence.mkdir(parents=True, exist_ok=True)
         tag = os.environ.get("PORTFOLIO_MARKET_TEST_JOB", "manual")
         (evidence / f"cash_gap_{tag}.json").write_text(json.dumps(probe, indent=2))
         self.assertEqual(probe["native_filled_shares"], [0])

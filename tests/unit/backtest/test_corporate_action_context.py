@@ -323,6 +323,7 @@ class CoreRunnerContextTest(unittest.TestCase):
         self.run_fixture(ctx)
         self.assertIs(ctx.last_update, delegate.updates[-1])
         self.assertIs(ctx.post_state, delegate.updates[-1].post_state)
-        self.assertEqual({item.phase for item in delegate.updates}, set(ExecutionPhase))
+        # This fixture supplies no cash_policy, so core never emits CASH_OPERATION.
+        self.assertEqual({item.phase for item in delegate.updates}, set(ExecutionPhase) - {ExecutionPhase.CASH_OPERATION})
         sequences = [item.sequence_no for item in delegate.updates]
         self.assertEqual(sequences, list(range(1, len(sequences) + 1)))
