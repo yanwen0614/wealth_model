@@ -12,10 +12,10 @@ from backtest_core.contracts.config import CostConfig, ExecutionConfig, Portfoli
 from backtest_core.contracts.enums import ExecutionMode, ReasonCode, Side
 from backtest_core.contracts.order import OrderIntent, OrderStatus
 from backtest_core.engine.account_runner import run_account_backtest_from_orders
+from backtest_core.ext.ashare_ca.ashare_io.raw_market_provider import CnnRawMarketDataProvider
+from backtest_core.ext.ashare_ca.ca_core.corporate_actions import CorporateActionEvent, CorporateActionProvider
 from backtest_core.testing import build_market
 
-from backtest.cnn_adapter.ca.corporate_actions import CorporateActionEvent, CorporateActionProvider
-from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
 from backtest.cnn_adapter.execution_audit import ExitOnlyStrategy, audit_execution, build_terminal_plan
 from backtest.cnn_adapter.order_strategy import CnnOrderStrategy
 from backtest.cnn_adapter.predictions import CnnPredictionAdapter

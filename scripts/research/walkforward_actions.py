@@ -43,9 +43,8 @@ from typing import Any
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-
-from backtest.cnn_adapter.ca.corporate_actions import CorporateActionEvent, CorporateActionProvider
-from backtest.cnn_adapter.ca.raw_execution_states import StRoster, load_st_roster
+from backtest_core.ext.ashare_ca.ashare_io.raw_execution_states import StRoster, load_st_roster
+from backtest_core.ext.ashare_ca.ca_core.corporate_actions import CorporateActionEvent, CorporateActionProvider
 
 __all__ = [
     "ActionBundle",

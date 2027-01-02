@@ -80,7 +80,7 @@ def run_engine(cache, context):
 
 
 def _provider_market(context, days):
-    from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
+    from backtest_core.ext.ashare_ca.ashare_io.raw_market_provider import CnnRawMarketDataProvider
 
     corporate_dates = frozenset(
         (event.instrument_id, event.ex_date) for event in (context.actions.events

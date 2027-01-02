@@ -12,23 +12,23 @@ from backtest_core.contracts.account import AccountState
 from backtest_core.contracts.cash import CashBook, CashOperationKind, cash_key
 from backtest_core.contracts.cash_policy import CashPhase, CashPolicyContext
 from backtest_core.contracts.order import OrderIntent
-
-from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import descriptor_from_row
-from backtest.cnn_adapter.ca.tax_delegation import build_tax_delegation_plan
-from backtest.cnn_adapter.tax_cash_policy import (
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import descriptor_from_row
+from backtest_core.ext.ashare_ca.ca_core.tax_delegation import build_tax_delegation_plan
+from backtest_core.ext.ashare_ca.tax_exec.tax_cash_policy import (
     OWNER,
     RESERVATION,
     StatutoryTaxCashPolicy,
     plan_policy_cash,
 )
-from backtest.cnn_adapter.tax_execution import TaxExecutionState, receipt_entitlement_issues
-from backtest.cnn_adapter.tax_ledger import contracts as c
-from backtest.cnn_adapter.tax_ledger.serialization import (
+from backtest_core.ext.ashare_ca.tax_exec.tax_execution import TaxExecutionState, receipt_entitlement_issues
+from backtest_core.ext.ashare_ca.tax_ledger import contracts as c
+from backtest_core.ext.ashare_ca.tax_ledger.serialization import (
     checkpoint,
     checkpoint_v2,
     validated_snapshot,
     validated_snapshot_v2,
 )
+
 from tests.unit.backtest.test_tax_ca_delegation import DAYS, SH, fixture
 from tests.unit.backtest.test_tax_ca_runner import Reader, Strategy, make_policy, phase_clock, run
 
@@ -207,7 +207,7 @@ class MixedDeliveryTests(unittest.TestCase):
                 replace(q, **changes)
 
     def test_exact_income_oracle_conservation_stage_restore_and_zero_rate_release(self):
-        from backtest.cnn_adapter.tax_ledger.ledger import HoldingTaxLedger
+        from backtest_core.ext.ashare_ca.tax_ledger.ledger import HoldingTaxLedger
         for acquired in (date(2024, 1, 2), date(2020, 1, 2)):
             parts = mixed(base="0.12", bonus="0.5", capital="0", delayed=True)
             q, event = parts[-2], parts[-1].declarations[0].event

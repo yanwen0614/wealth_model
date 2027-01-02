@@ -163,8 +163,7 @@ def _check_fresh_source(source: Any, accepted: dict) -> None:
 def _score_tax_mark(result: Any, tax: e1.TaxEpisodeReceipt, state: Any, initial_nav: float, *,
                     terminal_cash_issues: tuple[e1.TerminalCashIssue, ...] = ()) -> float | None:
     from backtest_core.contracts.cash import CashOperationKind
-
-    from backtest.cnn_adapter.tax_execution import OWNER, ceil_cents
+    from backtest_core.ext.ashare_ca.tax_exec.tax_execution import OWNER, ceil_cents
 
     shortfall = tax.shortfall_cents
     if (terminal_cash_issues or tax.required_reserve_cents is None or shortfall is None or shortfall < 0
@@ -209,7 +208,8 @@ def run_validation(*, train_result: Path, result_sha256: str, train_manifest: Pa
     The owner verifies the terminal train result and authorizes all phase inputs
     before calling. For CUDA it owns pre-import environment and torch settings.
     """
-    from backtest.cnn_adapter.ca.tax_delegation import FreshAccountReset
+    from backtest_core.ext.ashare_ca.ca_core.tax_delegation import FreshAccountReset
+
     from backtest.cnn_adapter.portfolio_collector import CollectorSpec
 
     split = "validation"

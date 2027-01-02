@@ -312,10 +312,10 @@ def assemble_bound_market(runtime: dict[str, Any], split: str) -> Any:
     """Bind logical F3 dates to the benchmark's actual in-window trading dates."""
     import pyarrow.parquet as pq
     from backtest_core.contracts.config import CostConfig
+    from backtest_core.ext.ashare_ca.ashare_io.raw_execution_states import RawExecutionStateLookup
+    from backtest_core.ext.ashare_ca.ashare_io.raw_market_provider import CnnRawMarketDataProvider
+    from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import load_corporate_action_snapshot
 
-    from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import load_corporate_action_snapshot
-    from backtest.cnn_adapter.ca.raw_execution_states import RawExecutionStateLookup
-    from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
     from backtest.cnn_adapter.historical_costs import build_cost_resolver
     from backtest.cnn_adapter.portfolio_market_binding import bind_episode_market
     from backtest.cnn_adapter.quantity_rules import MappingQuantityRuleResolver, QuantityRule
@@ -384,13 +384,12 @@ def assemble_tax_account(runtime: dict[str, Any], account: dict[str, Any], marke
     from backtest_core.contracts.cash_policy import CashPhase
     from backtest_core.contracts.config import CostConfig, ExecutionConfig, PortfolioConfig
     from backtest_core.contracts.enums import ExecutionMode
-
-    from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import load_corporate_action_snapshot
-    from backtest.cnn_adapter.ca.tax_binding import BindingScope, CashSourceFact
-    from backtest.cnn_adapter.ca.tax_delegation import SourceCoverage, build_tax_delegation_plan
-    from backtest.cnn_adapter.tax_cash_policy import StatutoryTaxCashPolicy
-    from backtest.cnn_adapter.tax_execution import TaxExecutionState
-    from backtest.cnn_adapter.tax_ledger.contracts import OpeningPosition, TaxLot
+    from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import load_corporate_action_snapshot
+    from backtest_core.ext.ashare_ca.ca_core.tax_binding import BindingScope, CashSourceFact
+    from backtest_core.ext.ashare_ca.ca_core.tax_delegation import SourceCoverage, build_tax_delegation_plan
+    from backtest_core.ext.ashare_ca.tax_exec.tax_cash_policy import StatutoryTaxCashPolicy
+    from backtest_core.ext.ashare_ca.tax_exec.tax_execution import TaxExecutionState
+    from backtest_core.ext.ashare_ca.tax_ledger.contracts import OpeningPosition, TaxLot
 
     account_id = account["account_id"]
     scope = BindingScope(account_id, market.run_id, market.main_start, market.main_end,
@@ -420,7 +419,7 @@ def assemble_tax_account(runtime: dict[str, Any], account: dict[str, Any], marke
     baseline = date.fromordinal(market.main_start.toordinal()-1)
     calendar_binding = tax_config.get("calendar_binding")
     if calendar_binding is not None:
-        from backtest.cnn_adapter.tax_ledger.contracts import CalendarBinding
+        from backtest_core.ext.ashare_ca.tax_ledger.contracts import CalendarBinding
         calendar_binding = CalendarBinding(**{**calendar_binding,
             "source_references": tuple(calendar_binding["source_references"])})
     state = TaxExecutionState.open(baseline, tuple(openings), calendar_binding=calendar_binding)
@@ -703,7 +702,8 @@ class StatutoryAccountRunner:
 
     def __call__(self, *, bound_market, strategy, predecision_callback, observer, initial_cash):
         tax = self.tax
-        from backtest.cnn_adapter.ca.tax_delegation import execution_calendar_sha256
+        from backtest_core.ext.ashare_ca.ca_core.tax_delegation import execution_calendar_sha256
+
         from backtest.cnn_adapter.tax_ca_runner import run_statutory_ca_backtest
 
         fixed = dict(tax.engine_kwargs)
@@ -854,7 +854,7 @@ class TerminalCashIssue:
 
 def terminal_cash_issues(tax: TaxAccountInputs, result: Any) -> tuple[TerminalCashIssue, ...]:
     """Check scoped unpaid cash rights against the actual terminal core book."""
-    from backtest.cnn_adapter.tax_execution import receipt_amount_matches_entitlement
+    from backtest_core.ext.ashare_ca.tax_exec.tax_execution import receipt_amount_matches_entitlement
 
     account = result.final_account_state
     close = result.account_snapshots[-1]

@@ -11,10 +11,9 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import backtest_core
-
-from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import descriptor_from_row
-from backtest.cnn_adapter.ca.corporate_actions import CorporateActionProvider
-from backtest.cnn_adapter.ca.tax_binding import (
+from backtest_core.ext.ashare_ca.ca_core.corporate_actions import CorporateActionProvider
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import descriptor_from_row
+from backtest_core.ext.ashare_ca.ca_core.tax_binding import (
     ActionStream,
     BindingScope,
     CashSourceFact,

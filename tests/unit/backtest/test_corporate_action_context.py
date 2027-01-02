@@ -11,13 +11,13 @@ from backtest_core.contracts.execution_feedback import ExecutionPhase, Execution
 from backtest_core.contracts.order import OrderIntent
 from backtest_core.engine.account import apply_account_actions
 from backtest_core.engine.account_runner import run_account_backtest_from_orders
-from backtest_core.testing import SyntheticMarketProvider, make_bar
-
-from backtest.cnn_adapter.ca.corporate_action_context import CorporateActionContext
-from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import (
+from backtest_core.ext.ashare_ca.ca_core.context import CorporateActionContext
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import (
     CorporateActionSnapshot,
     descriptor_from_row,
 )
+from backtest_core.testing import SyntheticMarketProvider, make_bar
+
 from tests.unit.backtest.test_corporate_action_snapshot_loader import raw_row
 
 

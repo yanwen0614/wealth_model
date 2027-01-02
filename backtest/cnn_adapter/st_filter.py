@@ -2,7 +2,7 @@
 
 两层 ST 的区别（务必区分）
 --------------------------
-- ``st_policy``（执行层，``backtest/cnn_adapter/ca/raw_execution_states.py``）：
+- ``st_policy``（执行层，``backtest_core.ext.ashare_ca.ashare_io.raw_execution_states``）：
   core 裁决的拒单口径（``roster`` = 闭世界假设，``strict`` = fail-closed），作用于
   **成交**；它不决定候选名单，且两条分支都不解除正式执行门禁。
 - ``st_filter``（本模块，策略层）：只回答「该 code 在信号日是否**允许新买入**」，

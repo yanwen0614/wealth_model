@@ -39,14 +39,14 @@ from backtest_core.contracts.result import EvaluationResult
 from backtest_core.contracts.validation import ensure_calendar_date
 from backtest_core.engine import run_account_backtest_from_orders
 from backtest_core.evaluation import evaluate_account
-from pydantic import BaseModel
-
-from backtest.cnn_adapter.ca.corporate_action_context import CorporateActionContext
-from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import CorporateActionSnapshot
-from backtest.cnn_adapter.ca.corporate_actions import (
+from backtest_core.ext.ashare_ca.ca_core.context import CorporateActionContext
+from backtest_core.ext.ashare_ca.ca_core.corporate_actions import (
     CorporateActionProvider,
     TaxPolicy,
 )
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import CorporateActionSnapshot
+from pydantic import BaseModel
+
 from backtest.cnn_adapter.quantity_rules import QuantityRule, QuantityRuleError
 from backtest.cnn_adapter.staged_allocation import (
     AllocationRegistry,

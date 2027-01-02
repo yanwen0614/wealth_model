@@ -1,6 +1,7 @@
 """Byte parity for the default account runner against the frozen baseline."""
 
 import dataclasses
+import importlib
 import json
 import subprocess
 import sys
@@ -15,9 +16,9 @@ import numpy as np
 from backtest_core.contracts.config import ExecutionConfig
 from backtest_core.contracts.enums import ExecutionMode
 from backtest_core.contracts.market import MarketBar
+from backtest_core.ext.ashare_ca.ca_core.corporate_actions import CorporateActionEvent, CorporateActionProvider
 
 from backtest.cnn_adapter import runner
-from backtest.cnn_adapter.ca.corporate_actions import CorporateActionEvent, CorporateActionProvider
 
 ROOT = Path(__file__).resolve().parents[3]
 FROZEN = '8e7f92a9edc620b226be2a578f14e5fcc2f45d30'
@@ -79,6 +80,14 @@ class TestFrozenRunnerParity(unittest.TestCase):
             sys.modules[module.__name__] = module
             self.addCleanup(sys.modules.pop, module.__name__)
             aliases = ({'backtest.cnn_adapter.execution_audit': modules['execution_audit']} if name == 'runner' else {})
+            if name == 'runner':
+                legacy_ca = '.'.join(('backtest', 'cnn_adapter', 'ca'))
+                aliases.update({
+                    f'{legacy_ca}.corporate_actions': importlib.import_module(
+                        'backtest_core.ext.ashare_ca.ca_core.corporate_actions'),
+                    f'{legacy_ca}.raw_market_provider': importlib.import_module(
+                        'backtest_core.ext.ashare_ca.ashare_io.raw_market_provider'),
+                })
             with patch.dict(sys.modules, aliases):
                 exec(compile(source, f'<frozen_8e_{name}>', 'exec'), module.__dict__)
             modules[name] = module

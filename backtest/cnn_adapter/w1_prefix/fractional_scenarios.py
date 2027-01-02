@@ -11,9 +11,9 @@ from types import MappingProxyType
 from typing import Literal, cast
 
 from backtest_core.contracts.execution_feedback import ExecutionUpdate
+from backtest_core.ext.ashare_ca.ca_core.context import CorporateActionContext
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import ActionDescriptor, CorporateActionSnapshot
 
-from ..ca.corporate_action_context import CorporateActionContext
-from ..ca.corporate_action_snapshot_loader import ActionDescriptor, CorporateActionSnapshot
 from .fractional_prefix_gate import validate_prefix_proof
 
 Scenario = Literal["floor", "ceil"]

@@ -12,16 +12,22 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[3]
-TARGET = ROOT / "backtest/cnn_adapter/ca/phase_facts.py"
-SPEC = importlib.util.spec_from_file_location("_cnn_phase_facts_pure", TARGET)
+_BASE_SPEC = importlib.util.find_spec("backtest_core.ext.ashare_ca.ca_core.phase_facts")
+assert _BASE_SPEC is not None and _BASE_SPEC.origin is not None
+TARGET = Path(_BASE_SPEC.origin)
+_MODULE_NAME = "_ashare_ca_phase_facts_pure"
+SPEC = importlib.util.spec_from_file_location(_MODULE_NAME, TARGET)
 assert SPEC is not None and SPEC.loader is not None
 pf = importlib.util.module_from_spec(SPEC)
-sys.modules[SPEC.name] = pf
-SPEC.loader.exec_module(pf)
+sys.modules[_MODULE_NAME] = pf
+try:
+    SPEC.loader.exec_module(pf)
+except Exception:
+    sys.modules.pop(_MODULE_NAME, None)
+    raise
 module_file = pf.__file__
 assert module_file is not None
-assert Path(module_file).resolve() == TARGET
+assert Path(module_file).resolve() == TARGET.resolve()
 
 
 def event(**changes):

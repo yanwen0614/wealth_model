@@ -9,11 +9,11 @@ from backtest_core.contracts.account_actions import CashReceivable, ShareEntitle
 from backtest_core.contracts.cash_policy import CashPhase, CashPolicyContext
 from backtest_core.contracts.execution_feedback import ExecutionPhase, ExecutionUpdate
 from backtest_core.contracts.order import OrderIntent
+from backtest_core.ext.ashare_ca.ca_core.context import CorporateActionContext
+from backtest_core.ext.ashare_ca.ca_core.tax_delegation import CashTaxDelegation, build_tax_delegation_plan
+from backtest_core.ext.ashare_ca.tax_exec.tax_cash_policy import known_guard_actions
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import canonical
 
-from backtest.cnn_adapter.ca.corporate_action_context import CorporateActionContext
-from backtest.cnn_adapter.ca.tax_delegation import CashTaxDelegation, build_tax_delegation_plan
-from backtest.cnn_adapter.tax_cash_policy import known_guard_actions
-from backtest.cnn_adapter.tax_ledger.contracts import canonical
 from tests.unit.backtest.test_tax_ca_delegation import DAYS, SH, fixture
 from tests.unit.backtest.test_tax_ca_runner import Reader, Strategy, make_policy, run
 

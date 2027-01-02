@@ -82,9 +82,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from backtest_core.contracts.config import ExecutionConfig
+from backtest_core.ext.ashare_ca.ashare_io.raw_execution_states import RawExecutionStateLookup
 
 import scripts.eval_bins_mapping as eval_mod
-from backtest.cnn_adapter.ca.raw_execution_states import RawExecutionStateLookup
 from backtest.cnn_adapter.common import npz_fingerprint
 from backtest.cnn_adapter.predictions import PREDICTED_HORIZON, CnnPredictionAdapter
 from backtest.cnn_adapter.runner import run_cnn_backtest
@@ -147,7 +147,7 @@ DEFAULT_ST_FILTER_DB = ST_FILTER_DB
 DEFAULT_ST_FILTER_LOOKBACK_DAYS = 10
 # 期末清仓缓冲交易日数（runner 的 build_terminal_plan 硬编码 3，必须一致）
 TERMINAL_BUFFER_DAYS = 3
-# 现金分红税务口径（与 ``backtest.cnn_adapter.ca.corporate_actions.TaxPolicy`` 同值域）。
+# 现金分红税务口径（与 ``backtest_core.ext.ashare_ca.ca_core.corporate_actions.TaxPolicy`` 同值域）。
 # 默认 ``pretax``：现金分红按税前总额入账，历史结果逐位不变。
 # ``cash_dividend_20pct_stress`` 是**压力情景**（按毛股息 20% 预扣），不是实际个人税结果。
 DIVIDEND_TAX_POLICIES: tuple[str, ...] = ("pretax", "cash_dividend_20pct_stress")

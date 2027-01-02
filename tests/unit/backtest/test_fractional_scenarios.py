@@ -24,9 +24,9 @@ from backtest_core.contracts.order import OrderIntent
 from backtest_core.contracts.protocols import MarketDataProvider
 from backtest_core.engine.account import apply_account_actions, apply_sell, unlock_shares
 from backtest_core.engine.account_runner import run_account_backtest_from_orders
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import load_corporate_action_snapshot
 from backtest_core.testing import SyntheticMarketProvider, make_bar
 
-from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import load_corporate_action_snapshot
 from backtest.cnn_adapter.staged_allocation import Policy
 from backtest.cnn_adapter.staged_candidate_runner import StagedWindowConfig, WindowDefinition, run_staged_window
 from backtest.cnn_adapter.w1_prefix.fractional_scenario_cli import execute, validate_prefix_proof
@@ -75,7 +75,7 @@ class FractionalScenarioTests(unittest.TestCase):
             "2021-06-03", "2021-06-04", "2021-06-07", "2021-06-08",
             "2021-06-09", "2021-06-10", "2021-06-11"))
         context = W1FractionalScenarioContext.__new__(W1FractionalScenarioContext)
-        from backtest.cnn_adapter.ca.corporate_action_context import CorporateActionContext
+        from backtest_core.ext.ashare_ca.ca_core.context import CorporateActionContext
 
         snapshot = self.snapshot()
         pdf_sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
@@ -561,7 +561,7 @@ class FractionalScenarioTests(unittest.TestCase):
             self.assertNotIn("300502.SZ", closed.state.positions)
 
     def test_default_context_still_rejects_noninteger_event(self):
-        from backtest.cnn_adapter.ca.corporate_action_context import CorporateActionContext
+        from backtest_core.ext.ashare_ca.ca_core.context import CorporateActionContext
 
         context = CorporateActionContext(
             self.snapshot(), period_id="W1-production", reset_anchor=date(2021, 6, 3),

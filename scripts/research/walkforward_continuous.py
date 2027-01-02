@@ -35,9 +35,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from backtest_core.ext.ashare_ca.ashare_io.raw_execution_states import RawExecutionStateLookup
 
 from backtest.cnn_adapter.account_semantics import build_account_semantics
-from backtest.cnn_adapter.ca.raw_execution_states import RawExecutionStateLookup
 from backtest.cnn_adapter.runner import run_cnn_backtest
 from scripts.research import protocol_identity as pp
 from scripts.research.neighborhood_validation import INITIAL_CAPITAL, load_index
@@ -376,7 +376,7 @@ def continuous_account(
 
 def _provider_market(raw_market_dir, bundle, states, calendar, signal_start, signal_end):
     """构造与引擎同源的行情提供者，供语义模块判定陈旧估值（只读）。"""
-    from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
+    from backtest_core.ext.ashare_ca.ashare_io.raw_market_provider import CnnRawMarketDataProvider
 
     corporate_dates = frozenset(
         (event.instrument_id, event.ex_date) for event in (bundle.provider.events

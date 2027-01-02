@@ -28,11 +28,11 @@ from backtest_core.contracts.result import SCHEMA_VERSION, EvaluationResult, Met
 from backtest_core.contracts.validation import ensure_calendar_date
 from backtest_core.engine import run_account_backtest_from_orders
 from backtest_core.evaluation import evaluate_account
+from backtest_core.ext.ashare_ca.ashare_io.raw_market_provider import CnnRawMarketDataProvider
+from backtest_core.ext.ashare_ca.ca_core.corporate_actions import CorporateActionProvider, TaxPolicy
 from backtest_core.io import DEFAULT_CHUNK_SIZE, ResultStore, RunManifest
 
 from backtest.cnn_adapter.account_semantics import build_account_semantics
-from backtest.cnn_adapter.ca.corporate_actions import CorporateActionProvider, TaxPolicy
-from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
 from backtest.cnn_adapter.common import SHANGHAI_TZ, npz_fingerprint
 from backtest.cnn_adapter.execution_audit import (
     ExitOnlyStrategy,

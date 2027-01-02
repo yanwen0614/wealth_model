@@ -9,18 +9,17 @@ from backtest_core.contracts.account import AccountState
 from backtest_core.contracts.cash import CashOperation, CashOperationKind, cash_key
 from backtest_core.engine.account import account_nav
 from backtest_core.engine.cash import apply_cash_operation
-
-from backtest.cnn_adapter import tax_execution as execution
-from backtest.cnn_adapter.tax_execution import (
+from backtest_core.ext.ashare_ca.tax_exec import tax_execution as execution
+from backtest_core.ext.ashare_ca.tax_exec.tax_execution import (
     TaxExecutionState,
     accept_tax_plan,
     apply_tax_plan,
     prepare_tax_plan,
 )
-from backtest.cnn_adapter.tax_execution import (
+from backtest_core.ext.ashare_ca.tax_exec.tax_execution import (
     advance_tax as commit_tax,
 )
-from backtest.cnn_adapter.tax_ledger.contracts import (
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import (
     DayClose,
     DividendEvent,
     DividendReceipt,

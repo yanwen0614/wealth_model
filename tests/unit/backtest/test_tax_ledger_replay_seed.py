@@ -5,8 +5,8 @@ from dataclasses import replace
 from datetime import date
 from types import SimpleNamespace
 
-from backtest.cnn_adapter.tax_ledger import serialization
-from backtest.cnn_adapter.tax_ledger.contracts import (
+from backtest_core.ext.ashare_ca.tax_ledger import serialization
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import (
     CalendarBinding,
     FillFact,
     LedgerSnapshot,
@@ -14,7 +14,7 @@ from backtest.cnn_adapter.tax_ledger.contracts import (
     TaxLot,
     canonical,
 )
-from backtest.cnn_adapter.tax_ledger.ledger import HoldingTaxLedger
+from backtest_core.ext.ashare_ca.tax_ledger.ledger import HoldingTaxLedger
 
 START = date(2023, 6, 1)
 ACQUIRED = date(2023, 1, 10)

@@ -11,18 +11,21 @@ from zoneinfo import ZoneInfo
 
 from backtest_core.contracts.account import AccountState
 from backtest_core.contracts.account_actions import CashPayment, CashReceivable, CreateCashReceivable
-
-from backtest.cnn_adapter.ca.corporate_action_context import CorporateActionContext
-from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import CorporateActionSnapshot, descriptor_from_row
-from backtest.cnn_adapter.ca.tax_binding import BindingScope, CashSourceFact
-from backtest.cnn_adapter.ca.tax_delegation import CashTaxDelegation, SourceCoverage, build_tax_delegation_plan
-from backtest.cnn_adapter.tax_execution import (
+from backtest_core.ext.ashare_ca.ca_core.context import CorporateActionContext
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import CorporateActionSnapshot, descriptor_from_row
+from backtest_core.ext.ashare_ca.ca_core.tax_binding import BindingScope, CashSourceFact
+from backtest_core.ext.ashare_ca.ca_core.tax_delegation import (
+    CashTaxDelegation,
+    SourceCoverage,
+    build_tax_delegation_plan,
+)
+from backtest_core.ext.ashare_ca.tax_exec.tax_execution import (
     TaxExecutionState,
     advance_tax,
     receipt_amount_matches_entitlement,
     receipt_entitlement_issues,
 )
-from backtest.cnn_adapter.tax_ledger.contracts import (
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import (
     DayClose,
     DividendReceipt,
     FillFact,
@@ -146,7 +149,7 @@ class TaxBinary64ConsistencyTests(unittest.TestCase):
                         self.assertEqual(observed.ledger.receipts[0].actual_amount, Decimal("21.000000000000004"))
 
     def test_multiple_lots_reconcile_registered_total_after_partial_or_full_sale(self):
-        from backtest.cnn_adapter.tax_ledger.serialization import checkpoint, validated_snapshot
+        from backtest_core.ext.ashare_ca.tax_ledger.serialization import checkpoint, validated_snapshot
         for sold in (100, 300):
             with self.subTest(sold=sold):
                 state, _, declaration = self.history(sold)
@@ -245,8 +248,8 @@ class TaxSameDayGuardTests(unittest.TestCase):
 class TaxDelegationTests(unittest.TestCase):
     def test_default_context_still_rejects_positive_tax_unknown(self):
         from backtest_core.contracts.account import AccountState
+        from backtest_core.ext.ashare_ca.ca_core.context import CorporateActionContext
 
-        from backtest.cnn_adapter.ca.corporate_action_context import CorporateActionContext
         from tests.unit.backtest.test_tax_ca_observers import update
         snapshot, scope, _, _ = fixture()
         context = CorporateActionContext(snapshot, period_id=scope.period_id, reset_anchor=DAYS[0], empty_reset=True)
@@ -259,8 +262,8 @@ class TaxDelegationTests(unittest.TestCase):
 
     def test_delegate_requires_actual_provider_record_and_attached_unchanged_policy(self):
         from backtest_core.contracts.account import AccountState
+        from backtest_core.ext.ashare_ca.ca_core.tax_delegation import CashTaxDelegation
 
-        from backtest.cnn_adapter.ca.tax_delegation import CashTaxDelegation
         from tests.unit.backtest.test_tax_ca_observers import update
         from tests.unit.backtest.test_tax_ca_runner import ObserverClock, make_policy
         snapshot, scope, facts, coverage = fixture()

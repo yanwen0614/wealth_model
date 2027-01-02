@@ -23,10 +23,10 @@ from backtest_core.contracts.predecision import PredecisionSnapshot
 from backtest_core.contracts.protocols import AccountView, ExecutionObserver, MarketView, OrderStrategy
 from backtest_core.contracts.result import EvaluationResult
 from backtest_core.engine import run_account_backtest_from_orders
+from backtest_core.ext.ashare_ca.ashare_io.raw_market_provider import CnnRawMarketDataProvider
+from backtest_core.ext.ashare_ca.ca_core.corporate_actions import CorporateActionProvider
 
 from backtest.cnn_adapter.benchmark import benchmark_window
-from backtest.cnn_adapter.ca.corporate_actions import CorporateActionProvider
-from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
 from backtest.cnn_adapter.quantity_rules import QuantityRule, to_core_quantity_rule
 from scripts.research.walkforward_actions import build_execution_calendar
 

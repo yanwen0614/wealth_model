@@ -14,16 +14,16 @@ import pandas as pd
 import pyarrow.parquet as pq
 from backtest_core.contracts.config import CostConfig
 from backtest_core.contracts.protocols import MarketDataProvider
-
-from backtest.cnn_adapter.ca.corporate_action_snapshot_loader import (
-    CorporateActionSnapshot,
-    load_corporate_action_snapshot,
-)
-from backtest.cnn_adapter.ca.raw_market_inputs import (
+from backtest_core.ext.ashare_ca.ashare_io.raw_market_inputs import (
     normalize_raw_market_frame,
     read_raw_market_inputs,
 )
-from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
+from backtest_core.ext.ashare_ca.ashare_io.raw_market_provider import CnnRawMarketDataProvider
+from backtest_core.ext.ashare_ca.ca_core.snapshot_loader import (
+    CorporateActionSnapshot,
+    load_corporate_action_snapshot,
+)
+
 from backtest.cnn_adapter.historical_costs import resolve_historical_costs
 from backtest.cnn_adapter.quantity_rules import QuantityRule
 from backtest.cnn_adapter.staged_allocation import Policy, budget_per_episode

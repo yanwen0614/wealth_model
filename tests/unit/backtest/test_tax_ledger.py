@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
 from typing import cast
 
-from backtest.cnn_adapter.tax_ledger import (
+from backtest_core.ext.ashare_ca.tax_ledger import (
     DayClose,
     DividendEvent,
     DividendReceipt,
@@ -21,7 +21,7 @@ from backtest.cnn_adapter.tax_ledger import (
     checkpoint,
     classify_holding,
 )
-from backtest.cnn_adapter.tax_ledger.contracts import decimal_value, exact_tax
+from backtest_core.ext.ashare_ca.tax_ledger.contracts import decimal_value, exact_tax
 
 START = date(2023, 6, 1)
 ACQUIRED = date(2023, 1, 10)
@@ -239,7 +239,7 @@ class CalendarAndDecimalTest(unittest.TestCase):
                          Decimal("0.1"))
 
     def test_decimal_calculation_and_wire_ignore_hostile_context(self):
-        from backtest.cnn_adapter.tax_ledger.contracts import decimal_wire
+        from backtest_core.ext.ashare_ca.tax_ledger.contracts import decimal_wire
         gross, rate = Decimal("0.12345"), Decimal("0.1")
         for trapped in (True, False):
             with localcontext() as ctx:
