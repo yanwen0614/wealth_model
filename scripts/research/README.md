@@ -78,7 +78,9 @@ F80 列序与 centers 来自 config，不要求旧 meta 存在这些顶层键。
 
 ### 先做 dry-run
 
-退化门的真实运行比较两种策略的净值、成交和意图。默认 dry-run 只校验输入的结构、路径与字节身份。准备完整日历预测及其配套身份文件、用于解析训练产物的源码根、原价行情目录、状态库和指数目录。非 F1 还需该折的 `--study-plan`。将下面的路径替换为本机可读位置，状态库使用绝对盘符路径。
+退化门的真实运行比较两种策略的净值、成交和意图。默认 dry-run 只校验输入的结构、路径与字节身份。准备完整日历预测及其配套身份文件、用于解析训练产物的源码根、原价行情目录、状态库和指数目录。非 F1 还需该折的 `--study-plan`。将下面的路径替换为本机可读位置；Windows 的状态库使用绝对盘符路径，Linux 使用本地绝对路径。
+
+Windows PowerShell（`halfyear_gate1_launch.ps1`）：
 
 ```powershell
 $tree = (git rev-parse --show-toplevel).Trim()
@@ -92,16 +94,27 @@ $generation = 'f1_gate1_dry_' + [DateTime]::UtcNow.ToString('yyyyMMdd_HHmmss') +
   -IndexDir 'Z:/prd/kline_index/day' -PythonExe "$sourceRepo\.venv\Scripts\python.exe"
 ```
 
+Windows 与 Linux 通用（Python launcher，无需 PowerShell）：
+
+```bash
+generation="f1_gate1_dry_$(date -u +%Y%m%d_%H%M%S)_$(python -c 'import uuid; print(uuid.uuid4().hex[:8])')"
+uv run --project . python -m scripts.research.halfyear_gate1_launch \
+  --preds /path/to/preds.npz --source-repo /path/to/source_repo --generation "$generation" \
+  --raw-market-dir /path/to/kline/day --status-db /path/to/quant_data_dev.db \
+  --index-dir /path/to/kline_index/day --python-exe .venv/bin/python
+```
+
 结果见 `tmp/halfyear_gate1/<generation>/verdict.json`。`DRY_RUN_VALIDATED` 表示预检通过，退化一致性须由账户运行验证。错误详情也写入该文件。
 
 <details>
 <summary>真实账户执行的条件与台账</summary>
 
-真实执行须显式传 `--execute`（PowerShell 为 `-Execute`），使用干净的执行树和全新 generation。`SourceRepo` 是 checkpoint 与训练身份的只读解析根，独立于执行树的干净检查。已有本地 `.venv` 时 launcher 优先使用它，须确认与预期环境一致。
+真实执行须显式传 `--execute`（PowerShell 为 `-Execute`），使用干净的执行树和全新 generation。`SourceRepo` 是 checkpoint 与训练身份的只读解析根，独立于执行树的干净检查。已有本地 `.venv` 时 launcher 优先使用它（Windows 为 `.venv/Scripts/python.exe`，Linux 为 `.venv/bin/python`），须确认与预期环境一致。
 执行固定 CPU/frozen-NPZ/model-inference=false；GPU 查询仅诊断，不写 idle。
 原有三次有效内存采样最小值至少 4 GiB、可读进程信息且无竞争入口、输入身份与锁等门仍有效，无 skip 开关。
 
-StatusDb 传有效绝对 drive locator（如 Z:），不自行换成 UNC 或带 URI 元字符的路径。
+内容锁在 Windows 上以 `GENERIC_READ / FILE_SHARE_READ` 只读句柄拒绝并发写与替换；在 POSIX 上以 `flock(LOCK_SH)` 共享锁拒绝协作写者，并在消费前后以内容摘要复核非协作写者造成的漂移。
+StatusDb 在 Windows 传有效绝对 drive locator（如 Z:），不自行换成 UNC 或带 URI 元字符的路径；Linux 传本地绝对路径。
 consumer access 与 canonical 身份分开；输入 manifest/锁保留物理身份，消费和漂移检查验证映射未变。
 真实长任务经 tmux 后台、显式进入执行 tree 并保留退出 pane；stdout/stderr 与 launcher 台账位于
 `<tree>/tmp/halfyear_gate1_launch/<generation>`，账户及比较证据位于 `<tree>/tmp/halfyear_gate1/<generation>`。

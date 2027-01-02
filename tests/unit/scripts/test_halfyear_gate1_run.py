@@ -6,6 +6,7 @@ import io
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -935,7 +936,6 @@ class ResourceTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "execution_input_missing"):
                 driver.execution_input_identity(args, ["AAA"])
 
-    @unittest.skipUnless(os.name == "nt", "Windows enforced read sharing")
     def test_readonly_sqlite_consumes_prehashed_locked_database(self):
         import sqlite3
         with temporary_directory() as tmp:
@@ -962,7 +962,6 @@ class ResourceTest(unittest.TestCase):
             self.assertEqual(db.stat().st_size, old_size)
             with self.assertRaisesRegex(ValueError, "execution_input_drift"):
                 driver.assert_execution_inputs(snapshot)
-    @unittest.skipUnless(os.name == "nt", "Windows enforced read sharing")
     def test_content_lock_denies_writers_and_releases_handles(self):
         with temporary_directory() as tmp:
             file = Path(tmp) / "source"
@@ -970,10 +969,21 @@ class ResourceTest(unittest.TestCase):
             snapshot = {"files": {str(file): driver.execution_file_identity(file, required=True)}}
             with driver.lock_execution_inputs(snapshot):
                 self.assertEqual(file.read_bytes(), b"original")
-                with self.assertRaises(PermissionError):
-                    file.write_bytes(b"mutated!")
+                if os.name == "nt":
+                    with self.assertRaises(PermissionError):
+                        file.write_bytes(b"mutated!")
+                else:
+                    import fcntl
+                    with file.open("rb") as other, self.assertRaises(BlockingIOError):
+                        fcntl.flock(other.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             file.write_bytes(b"mutated!")
-            with file.open("r+b"):
+            if os.name == "nt":
+                writer = file.open("r+b")
+            else:
+                import fcntl
+                writer = file.open("r+b")
+                fcntl.flock(writer.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with writer:
                 with self.assertRaisesRegex(ValueError, "execution_input_not_frozen"):
                     with driver.lock_execution_inputs(snapshot):
                         self.fail("writer must prevent lock acquisition")
@@ -1281,6 +1291,83 @@ class CpuContractTest(unittest.TestCase):
 
 
 class LauncherTest(unittest.TestCase):
+    def test_python_launcher_children_exit_zero_and_nonzero(self):
+        import sys
+
+        from scripts.research import halfyear_gate1_launch as launcher
+        for code in (0, 7):
+            with temporary_directory() as tmp:
+                out = Path(tmp)
+                child_code = f'import os,sys; print(123); print(os.environ.get("CUDA_VISIBLE_DEVICES")); sys.exit({code})'
+                old = os.environ.get("CUDA_VISIBLE_DEVICES")
+                os.environ["CUDA_VISIBLE_DEVICES"] = "0,1"
+                try:
+                    result = launcher.invoke_halfyear_child(
+                        sys.executable, ["-c", child_code], out, driver.REPO_ROOT)
+                    self.assertEqual(os.environ.get("CUDA_VISIBLE_DEVICES"), "0,1")
+                finally:
+                    if old is None:
+                        os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+                    else:
+                        os.environ["CUDA_VISIBLE_DEVICES"] = old
+                self.assertEqual(result, code)
+                record = driver.read_json(out / "launcher.json")
+                self.assertEqual(record["child_exit_code"], code)
+                self.assertGreater(record["pid"], 0)
+                self.assertEqual(record["status"], "EXITED")
+                self.assertIn("123", (out / "stdout.log").read_text())
+                self.assertIn("-1", (out / "stdout.log").read_text())
+                self.assertEqual(record["environment"]["CUDA_VISIBLE_DEVICES"], "-1")
+
+    def test_python_launcher_absent_exit_code_is_incomplete(self):
+        from scripts.research import halfyear_gate1_launch as launcher
+        with temporary_directory() as tmp:
+            with patch.object(launcher.subprocess, "Popen",
+                              return_value=SimpleNamespace(pid=123, wait=lambda: None)):
+                result = launcher.invoke_halfyear_child("fake", ["-c", "pass"], Path(tmp), driver.REPO_ROOT)
+            self.assertEqual(result, 1)
+            record = driver.read_json(Path(tmp) / "launcher.json")
+            self.assertIsNone(record["child_exit_code"])
+            self.assertEqual(record["status"], "INCOMPLETE")
+
+    def test_python_launcher_cli_claims_generation_and_builds_argv(self):
+        import sys
+
+        from scripts.research import halfyear_gate1_launch as launcher
+        with temporary_directory() as tmp:
+            root = Path(tmp)
+            captured = {}
+            class FakeProcess:
+                pid = 123
+
+                def wait(self):
+                    return 0
+
+            def fake_popen(args, **kwargs):
+                captured["args"] = args
+                captured["kwargs"] = kwargs
+                return FakeProcess()
+
+            argv = ["--preds", "preds.npz", "--source-repo", "source", "--generation", "gen1",
+                    "--python-exe", sys.executable, "--study-plan", "plan.json", "--replay-a", "--execute"]
+            with patch.object(launcher, "REPO_ROOT", root), \
+                 patch.object(launcher.subprocess, "Popen", side_effect=fake_popen):
+                self.assertEqual(launcher.launch_main(argv), 0)
+                with self.assertRaises(FileExistsError):
+                    launcher.launch_main(argv)
+            output = root / "tmp/halfyear_gate1_launch/gen1"
+            self.assertTrue((root / "tmp/halfyear_gate1_launch/gen1.claim").is_file())
+            self.assertEqual(captured["args"][0], sys.executable)
+            self.assertEqual(captured["args"][1:4], ["-m", "scripts.research.halfyear_gate1_run", "--preds"])
+            self.assertIn("--study-plan", captured["args"])
+            self.assertIn("--replay-a", captured["args"])
+            self.assertIn("--execute", captured["args"])
+            self.assertEqual(captured["kwargs"]["cwd"], str(root.resolve()))
+            record = driver.read_json(output / "launcher.json")
+            self.assertEqual(record["status"], "EXITED")
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("pwsh"),
+                         "PowerShell 7 (pwsh) on Windows")
     def test_actual_fake_children_exit_zero_and_nonzero(self):
         import sys
         launcher = driver.REPO_ROOT / "scripts/research/halfyear_gate1_launch.ps1"
@@ -1303,6 +1390,8 @@ class LauncherTest(unittest.TestCase):
                 self.assertIn("-1", (out / "stdout.log").read_text())
                 self.assertEqual(record["environment"]["CUDA_VISIBLE_DEVICES"], "-1")
 
+    @unittest.skipUnless(os.name == "nt" and shutil.which("pwsh"),
+                         "PowerShell 7 (pwsh) on Windows")
     def test_absent_exit_code_is_incomplete(self):
         launcher = driver.REPO_ROOT / "scripts/research/halfyear_gate1_launch.ps1"
         with temporary_directory() as tmp:
