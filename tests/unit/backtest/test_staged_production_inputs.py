@@ -242,14 +242,14 @@ class ProductionIntegrationTests(unittest.TestCase):
         from backtest.cnn_adapter.ca.raw_market_inputs import RawMarketWindow
         from backtest.cnn_adapter.ca.raw_market_provider import CnnRawMarketDataProvider
         day = date(2021, 1, 4)
-        with patch("backtest.cnn_adapter.ca.raw_market_provider.read_raw_market_inputs") as read:
+        with patch("backtest_core.ext.ashare_ca.ashare_io.raw_market_provider.read_raw_market_inputs") as read:
             read.return_value = RawMarketWindow("AAA", (), (), ())
             provider = CnnRawMarketDataProvider("fake", signal_start=day, signal_end=day,
                 execution_end=day, history_bars=21, allow_empty_window=frozenset({"AAA"}))
             self.assertIsNone(provider.get_bar("AAA", day))
             self.assertEqual(read.call_args.kwargs["history_bars"], 21)
             self.assertTrue(read.call_args.kwargs["allow_empty_window"])
-        with patch("backtest.cnn_adapter.ca.raw_market_provider.read_raw_market_inputs",
+        with patch("backtest_core.ext.ashare_ca.ashare_io.raw_market_provider.read_raw_market_inputs",
                    side_effect=ValueError("损坏 schema")):
             with self.assertRaisesRegex(ValueError, "schema"):
                 provider._records.clear()

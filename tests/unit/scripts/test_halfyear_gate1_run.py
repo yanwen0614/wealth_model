@@ -211,7 +211,7 @@ class MetadataTest(InputFixture):
                                    raw_market_dir=str(self.root), index_dir=str(self.root)))
         access = bindings["status_db"]["access"]
         original_hash = driver.sha(database)
-        with patch("backtest.cnn_adapter.ca.raw_execution_states.sqlite3.connect", wraps=sqlite3.connect) as connect:
+        with patch("backtest_core.ext.ashare_ca.ashare_io.raw_execution_states.sqlite3.connect", wraps=sqlite3.connect) as connect:
             roster = load_st_roster(access, codes=["AAA"], start=date(2020, 10, 9), end=date(2020, 10, 9))
         self.assertEqual(roster.row_count, 1)
         self.assertEqual(roster.covered_codes, frozenset({"AAA"}))

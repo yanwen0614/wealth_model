@@ -87,7 +87,7 @@ class RawMarketProviderTest(unittest.TestCase):
             directory, signal_start=self.days[0], signal_end=self.days[2], execution_end=self.days[3],
         )
         with patch(
-            "backtest.cnn_adapter.ca.raw_market_provider.read_raw_market_inputs",
+            "backtest_core.ext.ashare_ca.ashare_io.raw_market_provider.read_raw_market_inputs",
             wraps=read_raw_market_inputs,
         ) as reader:
             self.assertIsNotNone(provider.get_bar("A.SZ", self.days[1]))
